@@ -71,6 +71,10 @@ class SetupActivity : Activity() {
         }
         root.addView(group)
 
+        root.addView(stepButton(R.string.setup_sync) {
+            startActivity(Intent(this, SyncActivity::class.java))
+        })
+
         val scroll = ScrollView(this)
         scroll.fitsSystemWindows = true  // edge to edge since Android 15
         scroll.addView(root)

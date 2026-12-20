@@ -19,6 +19,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onCreate() {
         super.onCreate()
+        ClipboardSync.start(this)
         session = TypingSession()
         Dictionaries.load(this) { loaded ->
             if (loaded != 0L) session?.setEngine(loaded)

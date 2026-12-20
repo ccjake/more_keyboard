@@ -76,7 +76,12 @@ target_link_libraries(mk_sync_app_test PRIVATE mk_sync_win user32 gdi32)
 add_test(NAME sync_app COMMAND mk_sync_app_test)
 set_tests_properties(sync_app PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
 
-foreach(target mk_sync_win mk_sync_test mk_node_test mk_discovery_test mk_sync_app_test)
+# The other side for the sync tests on Android, started by hand.
+add_executable(mk_sync_peer tests/sync_peer.cpp)
+target_link_libraries(mk_sync_peer PRIVATE mk_sync_win)
+
+foreach(target mk_sync_win mk_sync_test mk_node_test mk_discovery_test mk_sync_app_test
+               mk_sync_peer)
   target_compile_definitions(${target} PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
   if(MSVC)
     target_compile_options(${target} PRIVATE /W4 /utf-8 /permissive-)

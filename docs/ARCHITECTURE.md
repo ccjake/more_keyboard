@@ -57,15 +57,23 @@ Windows 和安卓输入法：界面简洁，中文和德语不切换就能混输
 | `KeyboardView.kt` | 键盘和候选栏，不知道输入内容 |
 | `MoreKeyboardService.kt` | 输入法服务：按键规则、写入编辑框 |
 | `SetupActivity.kt` | 启用、选择输入法和键盘布局 |
+| `cpp/jni_sync.cpp`、`NativeSync.kt` | `mk::sync` 的桥，和 Windows 使用同一份协议代码 |
+| `SyncCrypto.kt` | 用系统的加密库实现 `mk::sync::Crypto` |
+| `SyncNode.kt` | 连接、配对和重连，一个自己的线程，空闲时不唤醒 |
+| `DeviceStore.kt` | 本机编号和已配对设备，用系统密钥库里的密钥加密 |
+| `Discovery.kt` | 用 `NsdManager` 发现设备 |
+| `ClipboardSync.kt`、`SyncActivity.kt` | 开关、剪贴板监听和设置页面 |
 
 - 支持安卓 8.0（API 26）起的 64 位设备。词库和 Windows 相同，直接打包 `data/dict/`。
 - 长按 `a o u s` 得到 `ä ö ü ß`，长按空格切换输入法。
 - 密码、邮箱、网址、数字等输入框不组词，按键直接写入。
-- 输入内容不写日志，也不保存。应用没有申请任何权限。
+- 输入内容不写日志，也不保存。权限只有网络访问和网络状态（安卓 13 及更早还有组播），只用于剪贴板同步。
 
 构建需要 Android SDK 36.1、NDK 30.0.16248370、CMake 3.22 或更新和 Ninja：在 `android/` 里运行 `./gradlew assembleDebug`。`./gradlew connectedDebugAndroidTest` 会在连接的设备上打字，并把本输入法设为当前输入法。模拟器带有实体键盘时，要先打开“显示屏幕键盘”（`adb shell settings put secure show_ime_with_hard_keyboard 1`）。
 
-已知限制：还没有 32 位版本；没有表情符号键盘；剪贴板同步尚未实现。
+和 Windows 的互通测试：在电脑上运行 `mk_sync_peer <文件夹>`，用 `adb reverse tcp:47999 tcp:<它显示的端口>` 转发，再以参数 `peerPort 47999` 运行 `SyncTest#windowsPeer`。没有这个参数时跳过。
+
+已知限制：还没有 32 位版本；没有表情符号键盘。
 
 ## 剪贴板同步
 

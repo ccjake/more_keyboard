@@ -1,0 +1,437 @@
+package io.github.ccjake.morekeyboard
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.PersistableBundle
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Crypto, stored devices, connections, discovery and the sync screen. */
+@RunWith(AndroidJUnit4::class)
+class SyncTest {
+    private val folder = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "sync_test")
+        .apply { deleteRecursively(); mkdirs() }
+    private val sides = mutableListOf<Side>()
+
+    @After
+    fun clean() {
+        sides.forEach { it.node.stop() }
+        folder.deleteRecursively()
+    }
+
+    private fun hex(text: String) = text.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+    private fun waitFor(what: String, ms: Long = 8000, done: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + ms
+        while (!done()) {
+            assertTrue("timeout: $what", SystemClock.uptimeMillis() < end)
+            SystemClock.sleep(5)
+        }
+    }
+
+    private inner class Side(name: String) : SyncCallbacks {
+        val store = DeviceStore(File(folder, name), "Gerät $name")
+        val texts = CopyOnWriteArrayList<String>()
+        val codes = ConcurrentHashMap<Long, String>()
+        val ended = CopyOnWriteArrayList<Pair<Long, Boolean>>()
+        var stopOnText = false
+        val node = SyncNode(store, this)
+        val id get() = store.self.id
+
+        init { sides += this }
+
+        override fun onText(text: String) {
+            texts += text
+            if (stopOnText) node.stop() else node.localText(text, false)  // as the clipboard listener does
+        }
+        override fun onCode(pairing: Long, code: String, peer: SyncDevice) { codes[pairing] = code }
+        override fun onPairingEnded(pairing: Long, success: Boolean) { ended += pairing to success }
+        override fun onDevicesChanged() = Unit
+
+        fun start() = apply { assertTrue(node.start("127.0.0.1", 0)) }
+        fun found() = FoundDevice(store.self, "127.0.0.1", node.port)
+        fun results(pairing: Long) = ended.filter { it.first == pairing }.map { it.second }
+    }
+
+    private fun pair(a: Side, b: Side, answerA: Boolean = true, answerB: Boolean = true) {
+        a.codes.clear(); b.codes.clear()
+        b.node.allowPairing(true)
+        val pairing = a.node.pair("127.0.0.1", b.node.port)
+        assertNotEquals(0L, pairing)
+        assertEquals("one at a time", 0L, a.node.pair("127.0.0.1", b.node.port))
+        waitFor("codes") { a.codes.isNotEmpty() && b.codes.isNotEmpty() }
+        val other = b.codes.keys.first()
+        assertEquals(a.codes[pairing], b.codes[other])
+        assertTrue(a.codes[pairing]!!.matches(Regex("[0-9]{6}")))
+        a.node.answer(pairing, answerA)
+        b.node.answer(other, answerB)
+        waitFor("end") { a.results(pairing).isNotEmpty() && b.results(other).isNotEmpty() }
+        SystemClock.sleep(50)
+        assertEquals(listOf(answerA && answerB), a.results(pairing))
+        assertEquals(listOf(answerA && answerB), b.results(other))
+    }
+
+    private fun waitConnected(a: Side, b: Side) =
+        waitFor("connection") { b.id in a.node.connected() && a.id in b.node.connected() }
+
+    @Test
+    fun crypto() {
+        assertArrayEquals(
+            hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            SyncCrypto.sha256("abc".toByteArray()),
+        )
+        assertArrayEquals(  // RFC 4231, case 2
+            hex("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"),
+            SyncCrypto.hmacSha256("Jefe".toByteArray(), "what do ya want for nothing?".toByteArray()),
+        )
+        assertArrayEquals(
+            hex("b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"),
+            SyncCrypto.hmacSha256(ByteArray(0), ByteArray(0)),
+        )
+        val key = ByteArray(32)
+        val nonce = ByteArray(12)
+        // GCM specification, test cases 13 and 14
+        assertArrayEquals(hex("530f8afbc74536b9a963b4f1c4cb738b"), SyncCrypto.seal(key, nonce, ByteArray(0), ByteArray(0)))
+        val sealed = SyncCrypto.seal(key, nonce, ByteArray(0), ByteArray(16))!!
+        assertArrayEquals(hex("cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919"), sealed)
+        assertArrayEquals(ByteArray(16), SyncCrypto.open(key, nonce, ByteArray(0), sealed))
+        assertNull(SyncCrypto.open(key, nonce, ByteArray(1), sealed))
+        assertNull(SyncCrypto.open(key, nonce, ByteArray(0), sealed.also { it[3]++ }))
+        assertNull(SyncCrypto.open(key, nonce, ByteArray(0), ByteArray(5)))
+
+        val (privateA, publicA) = SyncCrypto.generateKeyPair()!!
+        val (privateB, publicB) = SyncCrypto.generateKeyPair()!!
+        assertEquals(65, publicA.size)
+        assertNotNull(SyncCrypto.agree(privateA, publicB))
+        assertArrayEquals(SyncCrypto.agree(privateA, publicB), SyncCrypto.agree(privateB, publicA))
+        assertNull(SyncCrypto.agree(privateA, publicB.copyOf().also { it[64] = (it[64] + 1).toByte() }))
+        assertNull(SyncCrypto.agree(privateA, byteArrayOf(4) + ByteArray(64)))
+        assertNull(SyncCrypto.agree(privateA, ByteArray(0)))
+    }
+
+    @Test
+    fun store() {
+        val file = File(folder, "store")
+        val peer = SyncDevice("b".repeat(32), "Händy")
+        val key = ByteArray(32) { (it + 65).toByte() }
+        val store = DeviceStore(file, "手".repeat(40))
+        assertTrue(store.ok)
+        assertTrue(store.self.id.matches(Regex("[0-9a-f]{32}")))
+        assertEquals("手".repeat(21), store.self.name)  // 64 bytes at most
+        assertTrue(store.paired().isEmpty())
+        assertNull(store.key(peer.id))
+        assertFalse(store.add(SyncDevice("x", "x"), key))
+        assertFalse(store.add(peer, ByteArray(31)))
+        assertFalse(store.add(store.self, key))
+        assertTrue(store.add(peer, key))
+
+        val again = DeviceStore(file, "other")
+        assertEquals(store.self, again.self)
+        assertEquals(listOf(peer), again.paired())
+        assertArrayEquals(key, again.key(peer.id))
+        val raw = file.readBytes()
+        assertFalse(String(raw, Charsets.ISO_8859_1).contains(String(key, Charsets.ISO_8859_1)))
+        assertFalse(String(raw, Charsets.ISO_8859_1).contains(peer.id))
+        assertTrue(again.remove(peer.id))
+        assertFalse(again.remove(peer.id))
+        assertEquals(32, (0 until 40).count { again.add(SyncDevice("%032x".format(it), "n"), key) })
+
+        for (bad in listOf(file.readBytes().also { it[it.size / 2]++ }, file.readBytes().copyOf(20), ByteArray(0))) {
+            file.writeBytes(bad)
+            val damaged = DeviceStore(file, "new")
+            assertFalse(damaged.ok)
+            assertFalse(damaged.add(peer, key))
+            assertArrayEquals(bad, file.readBytes())
+        }
+    }
+
+    @Test
+    fun pairingAndTexts() {
+        val a = Side("a").start()
+        val b = Side("b").start()
+        val refused = a.node.pair("127.0.0.1", b.node.port)
+        waitFor("refusal") { a.results(refused) == listOf(false) }
+        assertTrue("pairing is off by default", b.codes.isEmpty())
+        pair(a, b, answerB = false)
+        assertTrue(a.node.connected().isEmpty() && b.node.connected().isEmpty())
+        pair(a, b)
+        waitConnected(a, b)
+        a.node.localText("Grüße 你好 😀", false)
+        waitFor("text") { b.texts == listOf("Grüße 你好 😀") }
+        b.node.localText("zurück", false)
+        waitFor("text back") { a.texts == listOf("zurück") }
+        val big = "x".repeat(256 * 1024)
+        a.node.localText(big, false)
+        waitFor("largest text") { b.texts.lastOrNull() == big }
+        a.node.localText("geheim", true)
+        a.node.localText(big + "x", false)
+        SystemClock.sleep(300)
+        assertEquals("no echo, nothing sensitive, nothing too long", 2, b.texts.size)
+        assertEquals(1, a.texts.size)
+
+        val d = Side("d").start()
+        pair(d, b)
+        waitConnected(d, b)
+        a.node.localText("nur b", false)
+        waitFor("text for b") { b.texts.lastOrNull() == "nur b" }
+        SystemClock.sleep(200)
+        assertTrue("not passed on", d.texts.isEmpty())
+        b.node.localText("beide", false)
+        waitFor("text for both") { a.texts.lastOrNull() == "beide" && d.texts.lastOrNull() == "beide" }
+
+        b.node.unpair(a.id)
+        waitFor("unpaired") { b.id !in a.node.connected() && a.id !in b.node.connected() }
+        a.node.deviceFound(b.found())
+        SystemClock.sleep(600)
+        assertFalse(b.id in a.node.connected() || a.id in b.node.connected())
+        assertTrue(d.id in b.node.connected())
+    }
+
+    @Test
+    fun reconnects() {
+        val a = Side("a").start()
+        val b = Side("b").start()
+        pair(a, b)
+        waitConnected(a, b)
+        b.node.stop()
+        b.node.stop()
+        assertTrue(b.node.connected().isEmpty())
+        waitFor("loss") { a.node.connected().isEmpty() }
+        b.start()
+        a.node.deviceFound(b.found())
+        b.node.deviceFound(a.found())
+        waitConnected(a, b)
+        SystemClock.sleep(3500)  // the delayed attempt of the larger id
+        waitConnected(a, b)
+        a.node.localText("wieder da", false)
+        waitFor("text") { b.texts.lastOrNull() == "wieder da" }
+        SystemClock.sleep(100)
+        assertEquals(1, b.texts.size)
+
+        b.stopOnText = true
+        a.node.localText("stopp", false)
+        waitFor("stop inside a callback") { a.node.connected().isEmpty() }
+        b.node.stop()
+    }
+
+    @Test
+    fun strangersAndStop() {
+        val a = Side("a").start()
+        val b = Side("b").start()
+        pair(a, b)
+        waitConnected(a, b)
+        val raw = (0 until 30).mapNotNull { i ->
+            runCatching {
+                Socket("127.0.0.1", b.node.port).also { if (i % 2 == 1) it.getOutputStream().write(ByteArray(50) { 0x7F }) }
+            }.getOrNull()
+        }
+        a.node.localText("trotzdem", false)
+        waitFor("text beside strangers") { b.texts.lastOrNull() == "trotzdem" }
+        raw.forEach(Socket::close)
+
+        val d = Side("d").start()
+        b.codes.clear()
+        waitFor("a free place") {
+            b.node.allowPairing(true)
+            val pairing = d.node.pair("127.0.0.1", b.node.port)
+            waitFor("code or end") { d.codes.containsKey(pairing) || d.results(pairing).isNotEmpty() }
+            d.codes.containsKey(pairing) && b.codes.isNotEmpty()
+        }
+        val open = d.codes.keys.first()
+        d.node.stop()
+        assertEquals(listOf(false), d.results(open))
+        waitFor("the other side notices") { b.results(b.codes.keys.first()) == listOf(false) }
+        assertEquals(0, d.node.port)
+        assertEquals(0L, d.node.pair("127.0.0.1", b.node.port))
+        assertFalse(Side("e").node.start("127.0.0.1", b.node.port))
+    }
+
+    @Test
+    fun pairingEndsOnceAlsoOnStop() {
+        val a = Side("a").start()
+        val b = Side("b").start()
+        repeat(40) { round ->
+            val refused = a.node.pair("127.0.0.1", b.node.port)
+            waitFor("refusal") { a.results(refused) == listOf(false) }
+            val pairing = a.node.pair("127.0.0.1", b.node.port)
+            if (round % 2 == 1) Thread.yield()
+            a.node.stop()
+            assertNotEquals(0L, pairing)
+            assertEquals(listOf(false), a.results(pairing))
+            a.start()
+        }
+    }
+
+    @Test
+    fun idleNodeSleeps() {
+        val a = Side("a").start()
+        val b = Side("b").start()
+        pair(a, b)
+        waitConnected(a, b)
+        a.node.allowPairing(false)
+        b.node.allowPairing(false)
+        SystemClock.sleep(300)
+        fun switches() = File("/proc/self/task").listFiles()!!
+            .filter { File(it, "comm").readText().trim() == "sync-node" }
+            .sumOf { task ->
+                File(task, "status").readLines().first { it.startsWith("voluntary_ctxt") }
+                    .substringAfter(':').trim().toInt()
+            }
+        val before = switches()
+        assertTrue(before > 0)
+        SystemClock.sleep(3000)
+        assertTrue("woke up ${switches() - before} times", switches() - before <= 4)
+    }
+
+    @Test
+    fun discovery() {
+        val parsed = Discovery.parse("a".repeat(32), "Händy\n", "192.168.1.5", 80)!!
+        assertEquals(FoundDevice(SyncDevice("a".repeat(32), "Händy"), "192.168.1.5", 80), parsed)
+        for (address in listOf("8.8.8.8", "127.0.0.1", "0.0.0.0", "172.32.0.1", "1.2.3", "::1", "host"))
+            assertNull(address, Discovery.parse("a".repeat(32), "x", address, 80))
+        assertNull(Discovery.parse("A".repeat(32), "x", "10.0.0.1", 80))
+        assertNull(Discovery.parse("a".repeat(32), "x", "10.0.0.1", 0))
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        fun device(name: String) = SyncDevice(SyncCrypto.random(16)!!.joinToString("") { "%02x".format(it) }, name)
+        val one = device("Gerät 1")
+        val two = device("手机")
+        val seenByOne = CopyOnWriteArrayList<FoundDevice>()
+        val seenByTwo = CopyOnWriteArrayList<FoundDevice>()
+        val first = Discovery(context) { seenByOne += it }
+        val second = Discovery(context) { seenByTwo += it }
+        try {
+            assertTrue(first.start(one, 40001))
+            assertTrue(second.start(two, 40002))
+            waitFor("both found", 20000) {
+                seenByOne.any { it.device == two && it.port == 40002 } &&
+                    seenByTwo.any { it.device == one && it.port == 40001 }
+            }
+            assertTrue(seenByOne.none { it.device.id == one.id })
+            seenByOne.clear()
+            first.refresh()
+            waitFor("found again", 20000) { seenByOne.any { it.device == two } }
+        } finally {
+            first.stop()
+            second.stop()
+        }
+        seenByOne.clear()
+        first.stop()
+        SystemClock.sleep(300)
+        assertTrue(seenByOne.isEmpty())
+    }
+
+    /** The whole app against a node: switch, pairing in the dialog, clipboard in both directions. */
+    @Test
+    fun appAndClipboard() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        fun <T> main(block: () -> T): T {
+            var result: Result<T>? = null
+            instrumentation.runOnMainSync { result = runCatching(block) }
+            return result!!.getOrThrow()
+        }
+        main { ClipboardSync.start(context) }
+        assumeTrue("sync is in use on this device", !main { ClipboardSync.enabled })
+        val peer = Side("peer").start()
+        val intent = Intent(context, SyncActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = instrumentation.startActivitySync(intent)
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        fun clip() = main { clipboard.primaryClip?.getItemAt(0)?.text?.toString() }
+        try {
+            waitFor("focus") { activity.hasWindowFocus() }
+            main { ClipboardSync.enabled = true }
+            assertTrue(main { ClipboardSync.running })
+            peer.node.allowPairing(true)
+            assertNotEquals(0L, main { ClipboardSync.pair(peer.found()) })
+            waitFor("codes") { peer.codes.isNotEmpty() && main { ClipboardSync.pairingState } != null }
+            assertEquals(peer.codes.values.first(), main { ClipboardSync.pairingState!!.code })
+            waitFor("dialog") { !activity.hasWindowFocus() }
+            File(context.cacheDir, "sync_dialog.png").outputStream().use {
+                SystemClock.sleep(600)
+                instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            peer.node.answer(peer.codes.keys.first(), true)
+            val same = instrumentation.uiAutomation.rootInActiveWindow
+                .findAccessibilityNodeInfosByText(context.getString(R.string.sync_pair_same)).single { it.isClickable }
+            assertTrue(same.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            waitFor("paired and connected") { main { ClipboardSync.pairedDevices() }.any { it.device.id == peer.id && it.connected } }
+            waitFor("dialog closed") { activity.hasWindowFocus() }
+
+            main { clipboard.setPrimaryClip(ClipData.newPlainText("", "vom Handy 你好")) }
+            waitFor("text at the peer") { peer.texts.lastOrNull() == "vom Handy 你好" }
+            peer.node.localText("vom PC 再见", false)
+            waitFor("text on the clipboard") { clip() == "vom PC 再见" }
+            val secret = ClipData.newPlainText("", "geheim")
+            secret.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+            main { clipboard.setPrimaryClip(secret) }
+            main { clipboard.setPrimaryClip(ClipData.newRawUri("", Uri.parse("content://x/y"))) }
+            SystemClock.sleep(400)
+            assertEquals("no echo, nothing sensitive", 1, peer.texts.size)
+            File(context.cacheDir, "sync_page.png").outputStream().use {
+                instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+
+            main { ClipboardSync.enabled = false }
+            waitFor("off") { peer.node.connected().isEmpty() }
+            main { clipboard.setPrimaryClip(ClipData.newPlainText("", "aus")) }
+            SystemClock.sleep(300)
+            assertEquals(1, peer.texts.size)
+            assertNull("no message after switching off", main { ClipboardSync.pairingResult })
+        } finally {
+            main {
+                ClipboardSync.unpair(peer.id)
+                ClipboardSync.enabled = false
+                activity.finish()
+            }
+        }
+    }
+
+    /**
+     * With the Windows program mk_sync_peer, reached through "adb reverse":
+     * `am instrument -e peerPort <port>`. It accepts every pairing and answers texts.
+     */
+    @Test
+    fun windowsPeer() {
+        val port = InstrumentationRegistry.getArguments().getString("peerPort")?.toInt() ?: 0
+        assumeTrue("no peer", port != 0)
+        val a = Side("a").start()
+        val pairing = a.node.pair("127.0.0.1", port)
+        waitFor("code") { a.codes.containsKey(pairing) }
+        a.node.answer(pairing, true)
+        waitFor("end") { a.results(pairing) == listOf(true) }
+        waitFor("connection") { a.node.connected().size == 1 }
+        val peer = a.store.paired().single()
+        for (text in listOf("Grüße 你好 😀", "x".repeat(200_000))) {
+            a.node.localText(text, false)
+            waitFor("answer") { a.texts.lastOrNull() == "Windows: $text" }
+        }
+        // Again, now with the stored key.
+        a.node.stop()
+        a.start()
+        a.node.deviceFound(FoundDevice(peer, "127.0.0.1", port))
+        waitFor("connection with the stored key") { peer.id in a.node.connected() }
+        a.node.localText("noch einmal", false)
+        waitFor("answer") { a.texts.lastOrNull() == "Windows: noch einmal" }
+    }
+}
