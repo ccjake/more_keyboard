@@ -47,16 +47,23 @@ foreach(target mk_tsf_parts more_keyboard mk_tsf_parts_test mk_service_test)
   endif()
 endforeach()
 
-add_library(mk_sync_win STATIC sync/crypto_cng.cpp)
+add_library(mk_sync_win STATIC
+  sync/crypto_cng.cpp sync/device_store.cpp sync/clipboard.cpp sync/sync_node.cpp)
 target_include_directories(mk_sync_win PUBLIC sync)
-target_link_libraries(mk_sync_win PUBLIC mk_core PRIVATE bcrypt)
+target_link_libraries(mk_sync_win PUBLIC mk_core PRIVATE bcrypt crypt32 ws2_32 user32)
 
 add_executable(mk_sync_test tests/sync_test.cpp)
 target_link_libraries(mk_sync_test PRIVATE mk_sync_win)
 add_test(NAME sync COMMAND mk_sync_test)
 set_tests_properties(sync PROPERTIES TIMEOUT 60)
 
-foreach(target mk_sync_win mk_sync_test)
+# Uses 127.0.0.1 only and a clipboard of its own.
+add_executable(mk_node_test tests/node_test.cpp)
+target_link_libraries(mk_node_test PRIVATE mk_sync_win user32 ws2_32)
+add_test(NAME node COMMAND mk_node_test)
+set_tests_properties(node PROPERTIES TIMEOUT 120)
+
+foreach(target mk_sync_win mk_sync_test mk_node_test)
   target_compile_definitions(${target} PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
   if(MSVC)
     target_compile_options(${target} PRIVATE /W4 /utf-8 /permissive-)

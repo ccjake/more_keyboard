@@ -463,6 +463,7 @@ struct Channel::Impl {
     wipeBytes(pairKey);
     Event readyEv;
     readyEv.kind = Event::Kind::Ready;
+    readyEv.peer = peer;
     out.events.push_back(std::move(readyEv));
     ready = true;
     phase = Phase::Ready;
@@ -472,6 +473,7 @@ struct Channel::Impl {
   void emitReady(Output& out) {
     Event e;
     e.kind = Event::Kind::Ready;
+    e.peer = peer;
     out.events.push_back(std::move(e));
     ready = true;
     phase = Phase::Ready;

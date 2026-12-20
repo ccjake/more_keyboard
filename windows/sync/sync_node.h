@@ -1,0 +1,46 @@
+// Connections to other devices in the local network. One thread of its own.
+#pragma once
+
+#include "device_store.h"
+#include "mk/sync.h"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace mk::win {
+
+struct SyncCallbacks {  // all run on the node's thread and must return quickly
+  std::function<void(const std::string& text)> text;  // put it on the clipboard
+  std::function<void(std::uint64_t pairing, const std::string& code, const mk::sync::Device& peer)> code;
+  std::function<void(std::uint64_t pairing, bool success)> pairingEnded;
+  std::function<void()> devicesChanged;  // paired or connected devices changed
+};
+
+class SyncNode {
+ public:
+  // `store` belongs to the node from start() to stop().
+  SyncNode(mk::sync::Crypto& crypto, DeviceStore& store, SyncCallbacks callbacks);
+  ~SyncNode();
+
+  // Listens on `address` (IPv4). Port 0 chooses a free one.
+  bool start(const std::string& address, std::uint16_t port);
+  void stop();  // closes everything; callable twice
+  std::uint16_t port() const;
+
+  // All of these may be called from any thread.
+  void allowPairing(bool allow);  // off at first, and off again after one pairing
+  std::uint64_t pair(const std::string& address, std::uint16_t port);
+  void answer(std::uint64_t pairing, bool sameCode);
+  void deviceFound(const std::string& deviceId, const std::string& address, std::uint16_t port);
+  void unpair(const std::string& deviceId);
+  void localText(const std::string& text, bool sensitive);
+  std::vector<std::string> connected() const;  // ids
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace mk::win

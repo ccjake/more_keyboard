@@ -47,7 +47,7 @@ struct Event {
   enum class Kind {
     Code,    // pairing: show `text` (6 digits) and `peer`; the user compares both screens
     Paired,  // pairing confirmed on both sides: store `key` for `peer.id`
-    Ready,   // texts can be sent
+    Ready,   // texts can be sent to `peer`, whose identity is proven now
     Text,    // `text` was received
     Failed,  // the channel is dead; close the connection
   };

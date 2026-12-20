@@ -183,6 +183,8 @@ void connecting(Crypto& c, const Bytes& key) {
     l.toB = a.take(a.ch.start());
     l.run();
     check(a.ch.ready() && b.ch.ready() && a.count(Kind::Code) == 0 && b.count(Kind::Paired) == 0, "connected");
+    check(a.find(Kind::Ready) && a.find(Kind::Ready)->peer.id == kB && b.find(Kind::Ready) &&
+              b.find(Kind::Ready)->peer.id == kA && b.find(Kind::Ready)->peer.name == "PC", "both know the other");
     const std::string big(kMaxText, 'x');
     for (const std::string& t : {std::string("a"), std::string("Zeile 1\r\nZeile 2\0!", 18), std::string("😀"), big}) {
       if (chunk == 1 && t.size() > 1000) continue;
