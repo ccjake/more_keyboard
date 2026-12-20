@@ -14,6 +14,7 @@ add_library(mk_core STATIC
   core/src/german.cpp
   core/src/pinyin.cpp
   core/src/session.cpp
+  core/src/sync.cpp
 )
 target_include_directories(mk_core
   PUBLIC
