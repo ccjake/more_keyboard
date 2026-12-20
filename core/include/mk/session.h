@@ -1,0 +1,81 @@
+// Key handling shared by all front ends. Has no platform dependency.
+#pragma once
+
+#include "mk/engine.h"
+
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace mk {
+
+// Where a session gets its candidates from.
+class CandidateSource {
+ public:
+  virtual ~CandidateSource() = default;
+  // An empty result means "not available"; it must not throw.
+  virtual std::vector<Candidate> query(std::string_view input, std::size_t limit, Lang last) = 0;
+};
+
+enum class Key {
+  Char,  // any character the key produces, passed as a code point
+  Space,
+  Enter,
+  Backspace,
+  Escape,
+  Left,
+  Right,
+  Up,
+  Down,
+  PageUp,
+  PageDown,
+  Tab
+};
+
+struct KeyResult {
+  // False: the application must get the key as if there were no input method.
+  bool handled = false;
+  // Text to insert now (UTF-8). It comes before the remaining composition.
+  std::string commit;
+};
+
+class Session {
+ public:
+  static constexpr std::size_t kPageSize = 5;
+  static constexpr std::size_t kMaxInput = 64;  // bytes
+
+  // The source must outlive the session.
+  explicit Session(CandidateSource& source);
+
+  KeyResult onKey(Key key, char32_t ch = 0);
+
+  // Same decision as onKey(...).handled, without changing anything.
+  bool wouldHandle(Key key, char32_t ch = 0) const;
+
+  // Takes the candidate at `index` on the current page, as a click does.
+  KeyResult choose(std::size_t index);
+
+  // Focus moved or the application ended the composition: forget everything.
+  void reset();
+
+  bool composing() const { return !input_.empty(); }
+  const std::string& input() const { return input_; }
+  std::vector<Candidate> page() const;
+  std::size_t selected() const { return selected_ % kPageSize; }  // on the page
+  std::size_t pageIndex() const { return selected_ / kPageSize; }
+  std::size_t pageCount() const;
+
+ private:
+  void refresh();
+  std::string take(std::size_t index);
+
+  CandidateSource* source_;
+  std::string input_;
+  std::vector<Candidate> candidates_;
+  std::size_t selected_ = 0;  // in candidates_
+  Lang last_ = Lang::None;
+  bool afterDigit_ = false;
+};
+
+}  // namespace mk

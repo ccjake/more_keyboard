@@ -1,0 +1,262 @@
+#include "mk/session.h"
+
+#include <iostream>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace mk;
+
+namespace {
+
+int checks = 0;
+int failures = 0;
+
+void check(bool ok, const std::string& name) {
+  ++checks;
+  if (ok) return;
+  ++failures;
+  std::cout << "FAIL " << name << "\n";
+}
+
+void same(const std::string& got, const std::string& want, const std::string& name) {
+  check(got == want, name + ": got \"" + got + "\", want \"" + want + "\"");
+}
+
+Candidate zh(const char* text, std::size_t consumed) { return {text, Lang::Chinese, consumed, 1.0}; }
+Candidate de(const char* text, std::size_t consumed) { return {text, Lang::German, consumed, 1.0}; }
+
+struct Fake : CandidateSource {
+  std::map<std::string, std::vector<Candidate>> answers;
+  Lang last = Lang::None;
+  int calls = 0;
+  std::vector<Candidate> query(std::string_view input, std::size_t, Lang l) override {
+    ++calls;
+    last = l;
+    auto it = answers.find(std::string(input));
+    return it == answers.end() ? std::vector<Candidate>{} : it->second;
+  }
+};
+
+// Every key goes through here, so wouldHandle is compared in every state.
+KeyResult press(Session& s, Fake& f, Key key, char32_t ch = 0) {
+  int calls = f.calls;
+  bool would = s.wouldHandle(key, ch);
+  check(f.calls == calls, "wouldHandle does not query");
+  KeyResult r = s.onKey(key, ch);
+  check(would == r.handled, "wouldHandle agrees, key " + std::to_string(static_cast<int>(key)) +
+                                " char " + std::to_string(static_cast<unsigned>(ch)));
+  if (!r.handled) check(r.commit.empty(), "unhandled key commits nothing");
+  return r;
+}
+
+std::string type(Session& s, Fake& f, const std::u32string& text) {
+  std::string out;
+  for (char32_t c : text) {
+    KeyResult r = press(s, f, c == U' ' ? Key::Space : Key::Char, c == U' ' ? 0 : c);
+    if (r.handled) out += r.commit;
+    else out += static_cast<char>(c);  // the application inserts it
+  }
+  return out;
+}
+
+void fill(Fake& f) {
+  f.answers["nihao"] = {zh("你好", 5), zh("拟好", 5), zh("你", 2)};
+  f.answers["hao"] = {zh("好", 3), zh("号", 3)};
+  f.answers["haus"] = {de("Haus", 4), de("haus", 4), zh("哈", 2)};
+  f.answers["us"] = {};
+  f.answers["ich"] = {de("ich", 3)};
+  f.answers["Ich"] = {de("ich", 3)};
+  f.answers["gehe"] = {de("gehe", 4)};
+  f.answers["über"] = {de("über", 5)};
+  f.answers["Über"] = {de("über", 5), de("Über", 5)};
+  std::vector<Candidate> many;
+  static const std::vector<std::string> names{"a1", "a2", "a3", "a4", "a5", "a6",
+                                              "a7", "a8", "a9", "b1", "b2", "b3"};
+  for (const auto& n : names) many.push_back(zh(n.c_str(), 2));
+  f.answers["ma"] = many;
+}
+
+void typing() {
+  Fake f;
+  fill(f);
+  Session s(f);
+  same(type(s, f, U"nihao "), "你好", "space takes the first candidate");
+  check(!s.composing() && s.page().empty() && s.pageCount() == 0, "nothing left");
+  same(type(s, f, U"ich gehe "), "ich gehe ", "German words get their space");
+  same(type(s, f, U"nihao haus "), "你好Haus ", "mixed without switching");
+  same(type(s, f, U"haus."), "Haus.", "punctuation directly after a word");
+  same(type(s, f, U"nihao,"), "你好，", "Chinese punctuation after Chinese");
+  same(type(s, f, U"haus,nihao?"), "Haus,你好？", "punctuation follows the language");
+  same(type(s, f, U"Ich "), "Ich ", "typed capital is kept");
+  same(type(s, f, U"über Über "), "über Über ", "umlaut input");
+  same(type(s, f, U"qwx "), "qwx ", "unknown word is typed as it is");
+  same(type(s, f, U"haus1"), "Haus", "digit adds no space");
+  same(type(s, f, U"nihao3"), "你", "partial candidate");
+  same(s.input(), "hao", "rest stays in the composition");
+  same(type(s, f, U" "), "好", "rest can be taken");
+  same(type(s, f, U"nihao3)"), "你好）", "punctuation takes everything");
+}
+
+void contextPassing() {
+  Fake f;
+  fill(f);
+  Session s(f);
+  type(s, f, U"n");
+  check(f.last == Lang::None, "no language at first");
+  press(s, f, Key::Escape);
+  type(s, f, U"nihao h");
+  check(f.last == Lang::Chinese, "Chinese is passed on");
+  press(s, f, Key::Escape);
+  type(s, f, U"haus h");
+  check(f.last == Lang::German, "German is passed on");
+  press(s, f, Key::Escape);
+  type(s, f, U"nihao h");
+  s.reset();
+  check(!s.composing(), "reset drops the composition");
+  type(s, f, U"n");
+  check(f.last == Lang::None, "reset forgets the language");
+}
+
+void editing() {
+  Fake f;
+  fill(f);
+  Session s(f);
+  type(s, f, U"haü");
+  press(s, f, Key::Backspace);
+  same(s.input(), "ha", "backspace removes a whole character");
+  press(s, f, Key::Backspace);
+  press(s, f, Key::Backspace);
+  check(!s.composing(), "backspace to empty");
+  check(!press(s, f, Key::Backspace).handled, "then it belongs to the application");
+  type(s, f, U"nihao");
+  KeyResult r = press(s, f, Key::Escape);
+  check(r.handled && r.commit.empty() && !s.composing(), "escape drops the input");
+  check(!press(s, f, Key::Escape).handled, "escape while idle");
+  type(s, f, U"NiHao");
+  r = press(s, f, Key::Enter);
+  check(r.handled && !s.composing(), "enter ends the composition");
+  same(r.commit, "NiHao", "enter commits the input as typed");
+  check(!press(s, f, Key::Enter).handled, "enter while idle");
+  type(s, f, U"xi'an");
+  same(s.input(), "xi'an", "separator while composing");
+  s.reset();
+  check(!press(s, f, Key::Char, U'\'').handled, "apostrophe while idle");
+  for (Key k : {Key::Space, Key::Left, Key::Right, Key::Up, Key::Down, Key::PageUp, Key::PageDown, Key::Tab}) {
+    check(!press(s, f, k).handled, "navigation while idle");
+  }
+  type(s, f, std::u32string(70, U'a'));
+  check(s.input().size() == Session::kMaxInput, "input is limited");
+  s.reset();
+  type(s, f, std::u32string(63, U'a') + U"ü");
+  check(s.input().size() == 63, "no half character at the limit");
+  s.reset();
+  type(s, f, U"a");
+  r = press(s, f, Key::Char, U'\x01');
+  check(r.handled && r.commit.empty() && s.input() == "a", "control character is ignored");
+}
+
+void paging() {
+  Fake f;
+  fill(f);
+  Session s(f);
+  type(s, f, U"ma");
+  check(s.pageCount() == 3 && s.page().size() == 5 && s.pageIndex() == 0, "13 candidates, 3 pages");
+  press(s, f, Key::PageUp);
+  check(s.pageIndex() == 0 && s.selected() == 0, "no page before the first");
+  for (int i = 0; i < 5; ++i) press(s, f, Key::Right);
+  check(s.pageIndex() == 1 && s.selected() == 0, "right moves across pages");
+  press(s, f, Key::Left);
+  check(s.pageIndex() == 0 && s.selected() == 4, "left moves back");
+  press(s, f, Key::Down);
+  check(s.pageIndex() == 1 && s.selected() == 0, "down goes to the next page");
+  press(s, f, Key::PageDown);
+  check(s.pageIndex() == 2 && s.page().size() == 3, "last page is short");
+  check(s.page().back().text == "ma" && s.page().back().lang == Lang::Raw, "raw input is added last");
+  press(s, f, Key::PageDown);
+  check(s.pageIndex() == 2, "no page after the last");
+  KeyResult r = press(s, f, Key::Char, U'5');
+  check(r.handled && r.commit.empty() && s.composing(), "missing candidate is ignored");
+  for (char32_t c : {U'6', U'9', U'0'}) {
+    r = press(s, f, Key::Char, c);
+    check(r.handled && r.commit.empty() && s.composing(), "other digits are ignored");
+  }
+  check(!s.choose(3).handled && !s.choose(99).handled, "choose out of range");
+  for (int i = 0; i < 5; ++i) press(s, f, Key::Right);
+  check(s.pageIndex() == 2 && s.selected() == 2, "right stops at the end");
+  press(s, f, Key::Tab);
+  check(s.pageIndex() == 0 && s.selected() == 0, "tab wraps around");
+  press(s, f, Key::PageDown);
+  same(s.choose(1).commit, "a7", "choose on the second page");
+  check(!s.choose(0).handled, "choose while idle");
+  type(s, f, U"ma");
+  press(s, f, Key::PageDown);
+  type(s, f, U"x");
+  check(s.pageIndex() == 0 && s.selected() == 0, "new input goes back to the first candidate");
+}
+
+void punctuation() {
+  Fake f;
+  fill(f);
+  Session s(f);
+  check(!press(s, f, Key::Char, U',').handled, "no mapping at first");
+  type(s, f, U"nihao ");
+  same(type(s, f, U",.?!:;()"), "，。？！：；（）", "all mapped characters");
+  check(!press(s, f, Key::Char, U'-').handled, "unmapped character");
+  same(type(s, f, U"3.14"), "3.14", "decimal point stays");
+  same(type(s, f, U" ."), " 。", "digit rule ends with the next key");
+  same(type(s, f, U"10:30,5"), "10:30,5", "time and comma stay");
+  same(type(s, f, U"5!"), "5！", "other marks after a digit");
+  type(s, f, U"haus ");
+  check(!press(s, f, Key::Char, U'.').handled, "no mapping after German");
+  type(s, f, U"nihao ");
+  press(s, f, Key::Enter);
+  check(!press(s, f, Key::Char, U'.').handled, "a new line starts fresh");
+  same(type(s, f, U"nihao-"), "你好-", "unmapped character ends a composition");
+}
+
+void badSource() {
+  Fake f;
+  f.answers["haü"] = {zh("坏", 3), zh("空", 0), zh("长", 9), zh("", 2), zh("哈", 2), zh("哈", 2)};
+  Session s(f);
+  type(s, f, U"haü");
+  auto p = s.page();
+  check(p.size() == 2 && p[0].text == "哈" && p[1].text == "haü", "broken candidates are dropped");
+  same(type(s, f, U"1"), "哈", "valid one works");
+  same(s.input(), "ü", "rest is whole characters");
+  s.reset();
+  same(type(s, f, U"abc def."), "abc def.", "typing works without a server");
+}
+
+void realEngine() {
+  struct Local : CandidateSource {
+    Engine& e;
+    explicit Local(Engine& engine) : e(engine) {}
+    std::vector<Candidate> query(std::string_view i, std::size_t n, Lang l) override {
+      e.setLastLang(l);
+      return e.query(i, n);
+    }
+  };
+  Engine e;
+  Local source(e);
+  Session s(source);
+  for (int n = 0; n < 2000; ++n) {
+    s.onKey(Key::Char, static_cast<char32_t>(U'a' + n % 26));
+    if (n % 7 == 0) s.onKey(Key::Space);
+  }
+  check(s.input().size() <= Session::kMaxInput, "empty engine is harmless");
+}
+
+}  // namespace
+
+int main() {
+  typing();
+  contextPassing();
+  editing();
+  paging();
+  punctuation();
+  badSource();
+  realEngine();
+  std::cout << checks - failures << "/" << checks << " checks passed\n";
+  return failures == 0 ? 0 : 1;
+}

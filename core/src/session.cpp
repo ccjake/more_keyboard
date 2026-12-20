@@ -1,0 +1,370 @@
+#include "mk/session.h"
+
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace mk {
+namespace {
+
+constexpr std::size_t kQueryLimit = 45;
+
+bool isAsciiLetter(char32_t ch) {
+  return (ch >= U'A' && ch <= U'Z') || (ch >= U'a' && ch <= U'z');
+}
+
+bool isInputLetter(char32_t ch) {
+  if (isAsciiLetter(ch)) return true;
+  return ch == 0x00E4 || ch == 0x00F6 || ch == 0x00FC || ch == 0x00DF || ch == 0x00C4 ||
+         ch == 0x00D6 || ch == 0x00DC;
+}
+
+bool isAsciiDigit(char32_t ch) { return ch >= U'0' && ch <= U'9'; }
+
+bool isControl(char32_t ch) { return ch < 0x20 || ch == 0x7F; }
+
+bool isMappedPunct(char32_t ch) {
+  return ch == U',' || ch == U'.' || ch == U'?' || ch == U'!' || ch == U':' || ch == U';' ||
+         ch == U'(' || ch == U')';
+}
+
+bool isDigitRulePunct(char32_t ch) { return ch == U'.' || ch == U',' || ch == U':'; }
+
+std::size_t utf8Len(char32_t ch) {
+  if (ch < 0x80) return 1;
+  if (ch < 0x800) return 2;
+  if (ch < 0x10000) return 3;
+  return 4;
+}
+
+void appendUtf8(std::string& out, char32_t ch) {
+  if (ch < 0x80) {
+    out.push_back(static_cast<char>(ch));
+  } else if (ch < 0x800) {
+    out.push_back(static_cast<char>(0xC0 | (ch >> 6)));
+    out.push_back(static_cast<char>(0x80 | (ch & 0x3F)));
+  } else if (ch < 0x10000) {
+    out.push_back(static_cast<char>(0xE0 | (ch >> 12)));
+    out.push_back(static_cast<char>(0x80 | ((ch >> 6) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | (ch & 0x3F)));
+  } else {
+    out.push_back(static_cast<char>(0xF0 | (ch >> 18)));
+    out.push_back(static_cast<char>(0x80 | ((ch >> 12) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | ((ch >> 6) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | (ch & 0x3F)));
+  }
+}
+
+std::string utf8Char(char32_t ch) {
+  std::string out;
+  appendUtf8(out, ch);
+  return out;
+}
+
+void removeLastChar(std::string& s) {
+  if (s.empty()) return;
+  std::size_t i = s.size() - 1;
+  while (i > 0 && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) --i;
+  s.erase(i);
+}
+
+bool consumedSplitsChar(std::string_view input, std::size_t consumed) {
+  if (consumed == 0 || consumed >= input.size()) return false;
+  unsigned char b = static_cast<unsigned char>(input[consumed]);
+  return (b & 0xC0) == 0x80;
+}
+
+bool startsWithUppercase(std::string_view input) {
+  if (input.empty()) return false;
+  unsigned char c = static_cast<unsigned char>(input[0]);
+  if (c >= 'A' && c <= 'Z') return true;
+  if (input.size() >= 2 && c == 0xC3) {
+    unsigned char c1 = static_cast<unsigned char>(input[1]);
+    return c1 == 0x84 || c1 == 0x96 || c1 == 0x9C;
+  }
+  return false;
+}
+
+void capitalizeGerman(std::string& text) {
+  if (text.empty()) return;
+  unsigned char c = static_cast<unsigned char>(text[0]);
+  if (c >= 'a' && c <= 'z') {
+    text[0] = static_cast<char>(c - 'a' + 'A');
+    return;
+  }
+  if (text.size() >= 2 && c == 0xC3) {
+    unsigned char c1 = static_cast<unsigned char>(text[1]);
+    if (c1 == 0xA4) {
+      text[1] = static_cast<char>(0x84);
+    } else if (c1 == 0xB6) {
+      text[1] = static_cast<char>(0x96);
+    } else if (c1 == 0xBC) {
+      text[1] = static_cast<char>(0x9C);
+    }
+  }
+}
+
+std::string mapPunct(char32_t ch, Lang last) {
+  if (last == Lang::Chinese) {
+    switch (ch) {
+      case U',':
+        return std::string("\xEF\xBC\x8C");
+      case U'.':
+        return std::string("\xE3\x80\x82");
+      case U'?':
+        return std::string("\xEF\xBC\x9F");
+      case U'!':
+        return std::string("\xEF\xBC\x81");
+      case U':':
+        return std::string("\xEF\xBC\x9A");
+      case U';':
+        return std::string("\xEF\xBC\x9B");
+      case U'(':
+        return std::string("\xEF\xBC\x88");
+      case U')':
+        return std::string("\xEF\xBC\x89");
+      default:
+        break;
+    }
+  }
+  return utf8Char(ch);
+}
+
+}  // namespace
+
+Session::Session(CandidateSource& source) : source_(&source) {}
+
+void Session::refresh() {
+  selected_ = 0;
+  candidates_.clear();
+  if (input_.empty() || source_ == nullptr) return;
+
+  std::vector<Candidate> incoming = source_->query(input_, kQueryLimit, last_);
+  std::vector<Candidate> kept;
+  kept.reserve(incoming.size() + 1);
+  for (Candidate& cand : incoming) {
+    if (cand.text.empty()) continue;
+    if (cand.consumed == 0) continue;
+    if (cand.consumed > input_.size()) continue;
+    if (consumedSplitsChar(input_, cand.consumed)) continue;
+    kept.push_back(std::move(cand));
+  }
+
+  if (startsWithUppercase(input_)) {
+    for (Candidate& cand : kept) {
+      if (cand.lang == Lang::German) capitalizeGerman(cand.text);
+    }
+  }
+
+  candidates_.reserve(kept.size() + 1);
+  for (Candidate& cand : kept) {
+    bool duplicate = false;
+    for (const Candidate& earlier : candidates_) {
+      if (earlier.text == cand.text) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) candidates_.push_back(std::move(cand));
+  }
+
+  bool hasInput = false;
+  for (const Candidate& cand : candidates_) {
+    if (cand.text == input_) {
+      hasInput = true;
+      break;
+    }
+  }
+  if (!hasInput) {
+    Candidate raw;
+    raw.text = input_;
+    raw.lang = Lang::Raw;
+    raw.consumed = input_.size();
+    candidates_.push_back(std::move(raw));
+  }
+}
+
+std::string Session::take(std::size_t index) {
+  Candidate chosen = candidates_[index];
+  input_.erase(0, chosen.consumed);
+  if (chosen.lang == Lang::Chinese) {
+    last_ = Lang::Chinese;
+  } else {
+    last_ = Lang::German;
+  }
+  afterDigit_ = false;
+  selected_ = 0;
+  if (input_.empty()) {
+    candidates_.clear();
+  } else {
+    refresh();
+  }
+  return chosen.text;
+}
+
+std::vector<Candidate> Session::page() const {
+  if (!composing() || candidates_.empty()) return {};
+  const std::size_t start = pageIndex() * kPageSize;
+  if (start >= candidates_.size()) return {};
+  std::size_t end = start + kPageSize;
+  if (end > candidates_.size()) end = candidates_.size();
+  return std::vector<Candidate>(candidates_.begin() + static_cast<std::ptrdiff_t>(start),
+                                candidates_.begin() + static_cast<std::ptrdiff_t>(end));
+}
+
+std::size_t Session::pageCount() const {
+  if (!composing() || candidates_.empty()) return 0;
+  return (candidates_.size() + kPageSize - 1) / kPageSize;
+}
+
+void Session::reset() {
+  input_.clear();
+  candidates_.clear();
+  selected_ = 0;
+  last_ = Lang::None;
+  afterDigit_ = false;
+}
+
+bool Session::wouldHandle(Key key, char32_t ch) const {
+  if (composing()) return true;
+  if (key != Key::Char) return false;
+  if (isInputLetter(ch)) return true;
+  if (last_ != Lang::Chinese || !isMappedPunct(ch)) return false;
+  if (afterDigit_ && isDigitRulePunct(ch)) return false;
+  return true;
+}
+
+KeyResult Session::choose(std::size_t index) {
+  KeyResult result;
+  if (!composing()) return result;
+  const std::vector<Candidate> current = page();
+  if (index >= current.size()) return result;
+  result.handled = true;
+  result.commit = take(pageIndex() * kPageSize + index);
+  return result;
+}
+
+KeyResult Session::onKey(Key key, char32_t ch) {
+  KeyResult result;
+
+  if (composing()) {
+    result.handled = true;
+    afterDigit_ = false;
+
+    if (key == Key::Char) {
+      if (isInputLetter(ch) || ch == U'\'') {
+        if (input_.size() + utf8Len(ch) <= kMaxInput) {
+          appendUtf8(input_, ch);
+          refresh();
+        }
+        return result;
+      }
+      if (ch >= U'1' && ch <= U'5') {
+        const std::size_t index = static_cast<std::size_t>(ch - U'1');
+        const std::vector<Candidate> current = page();
+        if (index < current.size()) {
+          result.commit = take(pageIndex() * kPageSize + index);
+        }
+        return result;
+      }
+      if (isAsciiDigit(ch)) return result;
+      if (isControl(ch)) return result;
+
+      if (!candidates_.empty()) {
+        result.commit += take(selected_);
+        while (!input_.empty() && !candidates_.empty()) {
+          result.commit += take(0);
+        }
+      }
+      result.commit += mapPunct(ch, last_);
+      return result;
+    }
+
+    switch (key) {
+      case Key::Space: {
+        if (candidates_.empty()) return result;
+        const Lang lang = candidates_[selected_].lang;
+        result.commit = take(selected_);
+        if ((lang == Lang::German || lang == Lang::Raw) && input_.empty()) {
+          result.commit.push_back(' ');
+        }
+        return result;
+      }
+      case Key::Enter:
+        result.commit = input_;
+        input_.clear();
+        candidates_.clear();
+        selected_ = 0;
+        last_ = Lang::German;
+        return result;
+      case Key::Backspace:
+        removeLastChar(input_);
+        if (input_.empty()) {
+          candidates_.clear();
+          selected_ = 0;
+        } else {
+          refresh();
+        }
+        return result;
+      case Key::Escape:
+        input_.clear();
+        candidates_.clear();
+        selected_ = 0;
+        return result;
+      case Key::Left:
+        if (selected_ > 0) --selected_;
+        return result;
+      case Key::Right:
+        if (selected_ + 1 < candidates_.size()) ++selected_;
+        return result;
+      case Key::Tab:
+        if (!candidates_.empty()) {
+          selected_ = (selected_ + 1) % candidates_.size();
+        }
+        return result;
+      case Key::Up:
+      case Key::PageUp: {
+        const std::size_t page = pageIndex();
+        if (page > 0) selected_ = (page - 1) * kPageSize;
+        return result;
+      }
+      case Key::Down:
+      case Key::PageDown: {
+        const std::size_t page = pageIndex();
+        if (page + 1 < pageCount()) selected_ = (page + 1) * kPageSize;
+        return result;
+      }
+      case Key::Char:
+        break;
+    }
+    return result;
+  }
+
+  if (key == Key::Char && isInputLetter(ch)) {
+    result.handled = true;
+    afterDigit_ = false;
+    appendUtf8(input_, ch);
+    refresh();
+    return result;
+  }
+
+  if (key == Key::Char && last_ == Lang::Chinese && isMappedPunct(ch) &&
+      !(afterDigit_ && isDigitRulePunct(ch))) {
+    result.handled = true;
+    result.commit = mapPunct(ch, last_);
+    afterDigit_ = false;
+    return result;
+  }
+
+  if (key == Key::Enter) last_ = Lang::None;
+  if (key == Key::Char && isAsciiDigit(ch)) {
+    afterDigit_ = true;
+  } else {
+    afterDigit_ = false;
+  }
+  return result;
+}
+
+}  // namespace mk

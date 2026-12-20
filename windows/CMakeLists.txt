@@ -1,0 +1,48 @@
+add_library(mk_ipc STATIC ipc/protocol.cpp ipc/client.cpp ipc/server.cpp)
+target_include_directories(mk_ipc PUBLIC ipc)
+target_link_libraries(mk_ipc PUBLIC mk_core PRIVATE advapi32)
+
+add_executable(mk_server WIN32 server/main.cpp)
+target_link_libraries(mk_server PRIVATE mk_ipc)
+
+add_executable(mk_ipc_test tests/ipc_test.cpp)
+target_link_libraries(mk_ipc_test PRIVATE mk_ipc)
+add_test(NAME ipc COMMAND mk_ipc_test)
+set_tests_properties(ipc PROPERTIES TIMEOUT 60)
+
+foreach(target mk_ipc mk_server mk_ipc_test)
+  target_compile_definitions(${target} PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /utf-8 /permissive-)
+  endif()
+endforeach()
+
+add_library(mk_tsf_parts STATIC tsf/key_map.cpp tsf/candidate_view.cpp)
+target_include_directories(mk_tsf_parts PUBLIC tsf)
+target_link_libraries(mk_tsf_parts PUBLIC mk_core PRIVATE user32 gdi32)
+
+# Loaded into other programs, so it must not depend on runtime DLLs.
+add_library(more_keyboard MODULE
+  tsf/dll.cpp tsf/registration.cpp tsf/text_service.cpp tsf/candidate_window.cpp
+  tsf/more_keyboard.def)
+target_link_libraries(more_keyboard PRIVATE mk_tsf_parts mk_ipc
+  user32 gdi32 ole32 oleaut32 advapi32 uuid dwmapi)
+
+add_executable(mk_tsf_parts_test tests/tsf_parts_test.cpp)
+target_link_libraries(mk_tsf_parts_test PRIVATE mk_tsf_parts user32 gdi32)
+add_test(NAME tsf_parts COMMAND mk_tsf_parts_test)
+set_tests_properties(tsf_parts PROPERTIES TIMEOUT 60)
+
+# Loads the DLL as a program does; nothing is registered.
+add_executable(mk_service_test tests/service_test.cpp)
+target_link_libraries(mk_service_test PRIVATE mk_core mk_ipc user32 ole32 oleaut32 uuid)
+add_dependencies(mk_service_test more_keyboard)
+add_test(NAME service COMMAND mk_service_test $<TARGET_FILE:more_keyboard>)
+set_tests_properties(service PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+
+foreach(target mk_tsf_parts more_keyboard mk_tsf_parts_test mk_service_test)
+  target_compile_definitions(${target} PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /utf-8 /permissive-)
+  endif()
+endforeach()

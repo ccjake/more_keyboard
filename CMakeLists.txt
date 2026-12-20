@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
+cmake_policy(SET CMP0091 NEW)
 project(more_keyboard LANGUAGES CXX)
+
+# Static runtime: the input method is loaded into programs of all kinds.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,6 +13,7 @@ add_library(mk_core STATIC
   core/src/engine.cpp
   core/src/german.cpp
   core/src/pinyin.cpp
+  core/src/session.cpp
 )
 target_include_directories(mk_core
   PUBLIC
@@ -28,4 +33,8 @@ endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/core/tests/CMakeLists.txt")
   enable_testing()
   add_subdirectory(core/tests)
+endif()
+
+if(WIN32)
+  add_subdirectory(windows)
 endif()

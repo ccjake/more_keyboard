@@ -1,0 +1,204 @@
+// Tests the parts of the input method that work without registering it.
+// With a folder as argument it also writes the candidate bar as bitmaps.
+#include "candidate_view.h"
+#include "key_map.h"
+
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+using namespace mk;
+using namespace mk::win;
+
+namespace {
+
+int checks = 0;
+int failures = 0;
+
+void check(bool ok, const std::string& name) {
+  ++checks;
+  if (ok) return;
+  ++failures;
+  std::cout << "FAIL " << name << "\n";
+}
+
+struct Keys {
+  BYTE state[256] = {};
+  HKL layout;
+  std::optional<MappedKey> map(WPARAM vk, bool extended = false) const {
+    UINT scan = MapVirtualKeyExW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC, layout);
+    LPARAM l = 1 | (static_cast<LPARAM>(scan) << 16) | (extended ? (1 << 24) : 0);
+    return mapKey(vk, l, state, layout);
+  }
+  char32_t ch(WPARAM vk) const {
+    auto m = map(vk);
+    return m && m->key == Key::Char ? m->ch : 0xFFFFFFFF;
+  }
+};
+
+void keys(HKL german) {
+  Keys k;
+  k.layout = german;
+  check(k.ch('A') == U'a' && k.ch('Z') == U'z' && k.ch('Y') == U'y', "letters");
+  check(k.ch(VK_OEM_1) == U'ü' && k.ch(VK_OEM_3) == U'ö' && k.ch(VK_OEM_7) == U'ä', "umlauts");
+  check(k.ch(VK_OEM_4) == U'ß' && k.ch('1') == U'1', "sharp s and digit");
+  check(k.ch(VK_OEM_COMMA) == U',' && k.ch(VK_OEM_PERIOD) == U'.', "punctuation");
+  k.state[VK_SHIFT] = k.state[VK_LSHIFT] = 0x80;
+  check(k.ch('A') == U'A' && k.ch(VK_OEM_1) == U'Ü' && k.ch('7') == U'/', "shift");
+  k = Keys{};
+  k.layout = german;
+  k.state[VK_CAPITAL] = 1;
+  check(k.ch('A') == U'A', "caps lock");
+
+  k = Keys{};
+  k.layout = german;
+  // A dead key must not leave an accent behind for the next letter.
+  auto dead = k.map(VK_OEM_6);
+  check(dead && dead->key == Key::Char && dead->ch == 0, "dead key");
+  check(k.ch('E') == U'e', "letter after a dead key");
+  BYTE none[256] = {};
+  wchar_t buffer[8] = {};
+  int n = ToUnicodeEx('E', MapVirtualKeyExW('E', MAPVK_VK_TO_VSC, german), none, buffer, 8, 0, german);
+  check(n == 1 && buffer[0] == L'e', "keyboard state is unchanged");
+
+  struct Named { WPARAM vk; Key key; bool extended; };
+  for (const Named& x : {Named{VK_SPACE, Key::Space, false}, Named{VK_RETURN, Key::Enter, false},
+                         Named{VK_BACK, Key::Backspace, false}, Named{VK_ESCAPE, Key::Escape, false},
+                         Named{VK_LEFT, Key::Left, true}, Named{VK_RIGHT, Key::Right, true},
+                         Named{VK_UP, Key::Up, true}, Named{VK_DOWN, Key::Down, true},
+                         Named{VK_PRIOR, Key::PageUp, true}, Named{VK_NEXT, Key::PageDown, true},
+                         Named{VK_TAB, Key::Tab, false}}) {
+    auto m = k.map(x.vk, x.extended);
+    check(m && m->key == x.key, "named key " + std::to_string(x.vk));
+  }
+  for (WPARAM vk : {VK_SHIFT, VK_CONTROL, VK_MENU, VK_CAPITAL, VK_LWIN, VK_F1, VK_F12, VK_DELETE, VK_HOME,
+                    VK_END, VK_INSERT, VK_VOLUME_UP}) {
+    check(!k.map(vk), "no meaning for key " + std::to_string(vk));
+  }
+  check(k.ch(VK_NUMPAD5) == U'5' || !k.map(VK_NUMPAD5), "number pad");
+
+  check(!isShortcut(k.state), "no shortcut");
+  for (int vk : {VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN}) {
+    Keys s;
+    s.layout = german;
+    s.state[vk] = 0x80;
+    if (vk == VK_CONTROL) s.state[VK_LCONTROL] = 0x80;
+    if (vk == VK_MENU) s.state[VK_LMENU] = 0x80;
+    check(isShortcut(s.state) && !s.map('C') && !s.map(VK_SPACE), "shortcut with " + std::to_string(vk));
+  }
+  Keys g;
+  g.layout = german;
+  g.state[VK_CONTROL] = g.state[VK_LCONTROL] = g.state[VK_MENU] = g.state[VK_RMENU] = 0x80;
+  check(!isShortcut(g.state) && g.ch('Q') == U'@' && g.ch('E') == U'€', "AltGr");
+}
+
+void saveBitmap(const std::string& path, HDC dc, HBITMAP bitmap, SIZE size) {
+  BITMAPINFOHEADER h{};
+  h.biSize = sizeof(h);
+  h.biWidth = size.cx;
+  h.biHeight = size.cy;
+  h.biPlanes = 1;
+  h.biBitCount = 32;
+  std::vector<char> pixels(static_cast<std::size_t>(size.cx) * size.cy * 4);
+  GetDIBits(dc, bitmap, 0, size.cy, pixels.data(), reinterpret_cast<BITMAPINFO*>(&h), DIB_RGB_COLORS);
+  BITMAPFILEHEADER f{};
+  f.bfType = 0x4D42;
+  f.bfOffBits = sizeof(f) + sizeof(h);
+  f.bfSize = static_cast<DWORD>(f.bfOffBits + pixels.size());
+  std::ofstream out(path, std::ios::binary);
+  out.write(reinterpret_cast<char*>(&f), sizeof(f));
+  out.write(reinterpret_cast<char*>(&h), sizeof(h));
+  out.write(pixels.data(), static_cast<std::streamsize>(pixels.size()));
+}
+
+void view(const std::string& folder) {
+  HDC screen = GetDC(nullptr);
+  HDC dc = CreateCompatibleDC(screen);
+  CandidateViewModel m{{L"我们", L"Straße", L"明天", L"Entschuldigung", L"w"}, 1, false, true};
+  SIZE normal{};
+  for (UINT dpi : {96u, 144u, 192u}) {
+    CandidateLayout l = layoutCandidates(dc, m, dpi, 4000);
+    check(l.items.size() == 5 && l.size.cx > 0 && l.size.cy > 0, "layout");
+    LONG right = 0;
+    for (std::size_t i = 0; i < l.items.size(); ++i) {
+      const RECT& r = l.items[i];
+      check(r.left >= right && r.right > r.left && r.right <= l.size.cx && r.top >= 0 && r.bottom <= l.size.cy,
+            "items are in order and inside");
+      right = r.right;
+      check(hitTest(l, {(r.left + r.right) / 2, (r.top + r.bottom) / 2}) == static_cast<int>(i), "hit");
+    }
+    check(hitTest(l, {-1, -1}) == -1 && hitTest(l, {l.size.cx + 5, 1}) == -1, "no hit outside");
+    if (dpi == 96) normal = l.size;
+    if (dpi == 192) {
+      check(l.size.cx > normal.cx * 3 / 2 && l.size.cx < normal.cx * 5 / 2, "width follows dpi");
+      check(l.size.cy > normal.cy * 3 / 2 && l.size.cy < normal.cy * 5 / 2, "height follows dpi");
+    }
+    for (bool dark : {false, true}) {
+      HBITMAP b = CreateCompatibleBitmap(screen, l.size.cx, l.size.cy);
+      HGDIOBJ old = SelectObject(dc, b);
+      drawCandidates(dc, m, l, dpi, dark);
+      COLORREF corner = GetPixel(dc, l.size.cx / 2, 2);
+      check(dark ? GetRValue(corner) < 0x60 : GetRValue(corner) > 0xC0, "background");
+      GdiFlush();
+      SelectObject(dc, old);
+      if (!folder.empty()) {
+        saveBitmap(folder + "/bar_" + std::to_string(dpi) + (dark ? "_dark" : "_light") + ".bmp", dc, b, l.size);
+      }
+      DeleteObject(b);
+    }
+  }
+  CandidateViewModel wide{{std::wstring(400, L'长'), std::wstring(400, L'w'), L"a", L"b", L"c"}, 0, true, true};
+  check(layoutCandidates(dc, wide, 96, 600).size.cx <= 600, "never wider than allowed");
+  CandidateLayout empty = layoutCandidates(dc, {}, 96, 600);
+  check(empty.items.empty() && hitTest(empty, {0, 0}) == -1, "empty model");
+
+  HBITMAP b = CreateCompatibleBitmap(screen, 700, 100);
+  HGDIOBJ old = SelectObject(dc, b);
+  CandidateLayout l = layoutCandidates(dc, m, 96, 700);
+  drawCandidates(dc, m, l, 96, false);
+  DWORD before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+  for (int i = 0; i < 300; ++i) {
+    l = layoutCandidates(dc, m, 96, 700);
+    drawCandidates(dc, m, l, 96, i % 2 == 0);
+  }
+  check(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) <= before + 5, "no GDI leaks");
+  SelectObject(dc, old);
+  DeleteObject(b);
+  DeleteDC(dc);
+  ReleaseDC(nullptr, screen);
+}
+
+void placement() {
+  RECT work{0, 0, 1920, 1040};
+  SIZE bar{400, 40};
+  POINT p = placeBar({100, 100, 102, 120}, bar, work, 96);
+  check(p.x == 100 && p.y >= 120 && p.y <= 130, "below the caret");
+  p = placeBar({100, 1010, 102, 1030}, bar, work, 96);
+  check(p.y + bar.cy <= 1010 && p.y + bar.cy >= 1000, "above at the bottom");
+  for (const RECT& caret : {RECT{1900, 500, 1902, 520}, RECT{-50, -50, -48, -30}, RECT{5000, 5000, 5002, 5020}}) {
+    p = placeBar(caret, bar, work, 96);
+    check(p.x >= 0 && p.y >= 0 && p.x + bar.cx <= 1920 && p.y + bar.cy <= 1040, "stays on the screen");
+  }
+  RECT left{-1920, 0, 0, 1040};
+  p = placeBar({-1000, 200, -998, 220}, bar, left, 96);
+  check(p.x == -1000, "second monitor on the left");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  // Uses a loaded layout only; loading one would change the user's settings.
+  HKL list[32];
+  int n = GetKeyboardLayoutList(32, list);
+  HKL german = nullptr;
+  for (int i = 0; i < n; ++i) {
+    if (HIWORD(reinterpret_cast<ULONG_PTR>(list[i])) == 0x0407) german = list[i];
+  }
+  if (german) keys(german);
+  else std::cout << "SKIPPED key tests: no German keyboard layout is loaded\n";
+  view(argc > 1 ? argv[1] : "");
+  placement();
+  std::cout << checks - failures << "/" << checks << " checks passed\n";
+  return failures == 0 ? 0 : 1;
+}
