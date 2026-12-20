@@ -2,7 +2,7 @@ add_library(mk_ipc STATIC ipc/protocol.cpp ipc/client.cpp ipc/server.cpp)
 target_include_directories(mk_ipc PUBLIC ipc)
 target_link_libraries(mk_ipc PUBLIC mk_core PRIVATE advapi32)
 
-add_executable(mk_server WIN32 server/main.cpp server/sync_app.cpp)
+add_executable(mk_server WIN32 server/main.cpp server/sync_app.cpp tsf/more_keyboard.rc)
 target_link_libraries(mk_server PRIVATE mk_ipc mk_sync_win)
 
 add_executable(mk_ipc_test tests/ipc_test.cpp)
@@ -24,7 +24,7 @@ target_link_libraries(mk_tsf_parts PUBLIC mk_core PRIVATE user32 gdi32)
 # Loaded into other programs, so it must not depend on runtime DLLs.
 add_library(more_keyboard MODULE
   tsf/dll.cpp tsf/registration.cpp tsf/text_service.cpp tsf/candidate_window.cpp
-  tsf/more_keyboard.def)
+  tsf/more_keyboard.def tsf/more_keyboard.rc)
 target_link_libraries(more_keyboard PRIVATE mk_tsf_parts mk_ipc
   user32 gdi32 ole32 oleaut32 advapi32 uuid dwmapi)
 
