@@ -14,8 +14,9 @@ android {
         applicationId = "io.github.ccjake.morekeyboard"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1"
+        // A release passes the number of commits and the tag, so that every version updates the previous one.
+        versionCode = (findProperty("mk.versionCode") as String?)?.toInt() ?: 1
+        versionName = findProperty("mk.versionName") as String? ?: "0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild {
@@ -24,6 +25,25 @@ android {
                 // The dictionaries are too slow in an unoptimised build.
                 arguments += "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
             }
+        }
+    }
+    // The release key comes from the environment (GitHub Actions secrets) and is never in the repository.
+    val keystore = System.getenv("MK_KEYSTORE")
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("MK_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("MK_KEY_ALIAS")
+                keyPassword = System.getenv("MK_KEY_PASSWORD") ?: System.getenv("MK_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            // Code names are used by JNI; shrinking would break them.
+            isMinifyEnabled = false
+            if (keystore != null) signingConfig = signingConfigs.getByName("release")
         }
     }
     externalNativeBuild {

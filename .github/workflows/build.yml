@@ -1,0 +1,100 @@
+# Builds and tests both platforms on every push. A tag such as v0.2.0 also
+# publishes a GitHub release with the Windows package and the Android app.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          set "PATH=%VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;%VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;%PATH%"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1
+          cmake --build build || exit /b 1
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --timeout 300
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { 'dev' }
+          windows/install/package.ps1 -BinFolder build/windows -Zip "more_keyboard-windows-x64-$version.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: more_keyboard-windows-x64-*.zip
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # the number of commits is the version code
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: SDK packages
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36.1" "build-tools;36.1.0" "ndk;30.0.16248370" "cmake;3.22.1" > /dev/null
+      - name: Signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            if [ "$GITHUB_REF_TYPE" = tag ]; then echo "::error::The secret ANDROID_KEYSTORE_BASE64 is missing; a release needs a signed app."; exit 1; fi
+            echo "No signing key: the app is built unsigned."; exit 0
+          fi
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          alias=$(keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$PASSWORD" | grep -m1 PrivateKeyEntry | cut -d, -f1)
+          { echo "MK_KEYSTORE=$RUNNER_TEMP/release.keystore"; echo "MK_KEY_ALIAS=$alias"; } >> "$GITHUB_ENV"
+      - name: Build
+        working-directory: android
+        env:
+          MK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          version=dev; [ "$GITHUB_REF_TYPE" = tag ] && version="${GITHUB_REF_NAME#v}"
+          ./gradlew --no-daemon --console=plain assembleRelease lintRelease \
+            -Pmk.versionCode="$(git rev-list --count HEAD)" -Pmk.versionName="$version"
+          apk=app/build/outputs/apk/release/app-release.apk
+          [ -f "$apk" ] || apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          cp "$apk" "$GITHUB_WORKSPACE/more_keyboard-android-$version.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: more_keyboard-android-*.apk
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [windows, android]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The notes are the message of the tag.
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "more_keyboard $GITHUB_REF_NAME" --notes-file notes.md

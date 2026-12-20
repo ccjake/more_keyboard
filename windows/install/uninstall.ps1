@@ -1,5 +1,7 @@
 # Reverts install.ps1. Run as administrator.
+param([switch]$Pause)
 $ErrorActionPreference = 'Stop'
+try {
 
 $identity = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -42,4 +44,7 @@ if ($left) {
   $left
 } else {
   'Uninstalled.'
+}
+} finally {
+  if ($Pause) { Read-Host 'Press Enter to close' | Out-Null }
 }

@@ -1,22 +1,23 @@
 # Installs the input method for all users. Run as administrator.
 # Changes: files in "C:\Program Files\more_keyboard" and the registration done
 # by more_keyboard.dll. uninstall.ps1 reverts both.
-param([Parameter(Mandatory)][string]$BuildFolder)
+# Without -BuildFolder it installs the files next to it, as in the release package.
+param([string]$BuildFolder, [switch]$Pause)
 $ErrorActionPreference = 'Stop'
+try {
 
 $identity = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   throw 'Please run this script as administrator.'
 }
 
-$repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $target = Join-Path $env:ProgramFiles 'more_keyboard'
-$files = [ordered]@{
-  'more_keyboard.dll' = Join-Path $BuildFolder 'windows\more_keyboard.dll'
-  'mk_server.exe'     = Join-Path $BuildFolder 'windows\mk_server.exe'
-  'dict\pinyin.tsv'   = Join-Path $repo 'data\dict\pinyin.tsv'
-  'dict\german.tsv'   = Join-Path $repo 'data\dict\german.tsv'
-  'dict\README.md'    = Join-Path $repo 'data\dict\README.md'
+$names = 'more_keyboard.dll', 'mk_server.exe', 'dict\pinyin.tsv', 'dict\german.tsv', 'dict\README.md'
+$files = [ordered]@{}
+foreach ($name in $names) {
+  if (-not $BuildFolder) { $files[$name] = Join-Path $PSScriptRoot $name }
+  elseif ($name -like 'dict\*') { $files[$name] = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) "data\$name" }
+  else { $files[$name] = Join-Path $BuildFolder "windows\$name" }
 }
 foreach ($source in $files.Values) {
   if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing file: $source" }
@@ -38,9 +39,14 @@ foreach ($name in $files.Keys) {
     Rename-Item -LiteralPath $path "$name.$([DateTime]::Now.Ticks).old"
   }
   Copy-Item -LiteralPath $files[$name] $path -Force
+  # Files from a downloaded zip carry a "from the internet" mark.
+  Unblock-File -LiteralPath $path
 }
 
 $p = Start-Process regsvr32.exe -ArgumentList '/s', "`"$(Join-Path $target 'more_keyboard.dll')`"" -Wait -PassThru
 if ($p.ExitCode -ne 0) { throw "Registration failed (regsvr32 exit code $($p.ExitCode))." }
 "Installed in $target."
 'Add it under Settings > Time & language > Language & region > (German or Chinese) > Language options > Keyboards.'
+} finally {
+  if ($Pause) { Read-Host 'Press Enter to close' | Out-Null }
+}

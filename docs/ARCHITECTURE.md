@@ -116,3 +116,12 @@ Windows 和安卓输入法：界面简洁，中文和德语不切换就能混输
 3. Windows 输入法
 4. 安卓输入法
 5. 剪贴板同步
+
+## 发布
+
+`.github/workflows/build.yml` 在每次推送时编译并测试两个平台。推送 `v0.2.0` 这样的标签时，还会在 GitHub Releases 发布：
+
+- `more_keyboard-windows-x64-<版本>.zip`：解压后双击 `install.cmd` 安装（需要管理员权限），`uninstall.cmd` 卸载。由 `windows/install/package.ps1` 打包。
+- `more_keyboard-android-<版本>.apk`：正式版，版本号取自标签，`versionCode` 是提交数，因此新版总能覆盖旧版。
+
+发布说明取自标签的说明文字（`git tag -a v0.2.0 -m "..."`）。安卓签名密钥放在仓库的 Actions secrets 里：`ANDROID_KEYSTORE_BASE64`（keystore 文件的 base64）和 `ANDROID_KEYSTORE_PASSWORD`；没有密钥时，推送标签会失败，不会发布未签名的应用。
