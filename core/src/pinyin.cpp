@@ -88,6 +88,68 @@ bool coversWhole(const std::vector<Unit>& units, std::size_t endUnit) {
   return true;
 }
 
+constexpr double kInitialFactor = 1.0 / 20.0;
+constexpr double kSwapFactor = 1.0 / 50.0;
+constexpr int kFuzzyStateCap = 192;
+// For a whole query: odd input such as 64 times "z" must not make a key slow.
+constexpr int kFuzzyQueryBudget = 2500;
+constexpr std::uint32_t kFuzzyWords = 4;
+
+char packedLetter(std::uint8_t packed) {
+  return packed == kUe ? 'v' : static_cast<char>('a' + packed);
+}
+
+bool vowelOnlyLetter(char c) { return c == 'a' || c == 'e' || c == 'o'; }
+
+double fuzzyPenalty(int initials, int swaps) {
+  double p = 0.0;
+  if (initials > 0) p += static_cast<double>(initials) * std::log(kInitialFactor);
+  if (swaps > 0) p += static_cast<double>(swaps) * std::log(kSwapFactor);
+  return p;
+}
+
+int fuzzyCost(int initials, int swaps) { return initials * 300 + swaps * 391; }
+
+bool spanHasSep(const std::vector<Unit>& units, std::size_t pos, std::size_t len) {
+  for (std::size_t i = 0; i < len; ++i) {
+    if (units[pos + i].kind == UnitKind::Sep) return true;
+  }
+  return false;
+}
+
+bool matchSwapLetters(const std::vector<Unit>& units, std::size_t pos, const std::uint8_t* letters,
+                      std::uint8_t len) {
+  if (len < 2 || pos + len > units.size() || spanHasSep(units, pos, len)) return false;
+  bool used = false;
+  std::uint8_t i = 0;
+  while (i < len) {
+    if (unitMatchesLetter(letters[i], units[pos + i])) {
+      ++i;
+      continue;
+    }
+    if (used || static_cast<std::uint8_t>(i + 1) >= len) return false;
+    if (letters[i] == letters[i + 1]) return false;
+    if (!unitMatchesLetter(letters[i + 1], units[pos + i]) ||
+        !unitMatchesLetter(letters[i], units[pos + i + 1])) {
+      return false;
+    }
+    used = true;
+    i = static_cast<std::uint8_t>(i + 2);
+  }
+  return used;
+}
+
+bool syllableInitial1(const std::uint8_t* letters, std::uint8_t len, char c) {
+  if (len == 0 || vowelOnlyLetter(c)) return false;
+  return packedLetter(letters[0]) == c;
+}
+
+bool syllableInitial2(const std::uint8_t* letters, std::uint8_t len, char c) {
+  if (len < 2) return false;
+  if (c != 'z' && c != 'c' && c != 's') return false;
+  return packedLetter(letters[0]) == c && packedLetter(letters[1]) == 'h';
+}
+
 constexpr std::uint64_t kHashBase = 1099511628211ull;
 
 std::uint64_t extendHash(std::uint64_t hash, std::string_view text) {
@@ -279,8 +341,10 @@ void PinyinDict::rebuild() {
 
 void PinyinDict::collectFrom(const std::vector<Unit>& units, std::size_t start, bool allowIncomplete,
                              const std::vector<std::vector<SylMatch>>& complete,
+                             const std::vector<std::vector<SylMatch>>& swapped,
                              const std::vector<std::vector<std::uint16_t>>& prefixes,
-                             const std::vector<char>& suffixClean, std::vector<Match>& out) const {
+                             const std::vector<char>& suffixClean, int& fuzzyBudget,
+                             std::vector<Match>& out) const {
   out.clear();
   if (nodes_.empty() || start >= units.size()) return;
   if (units[start].kind == UnitKind::Sep) return;
@@ -290,50 +354,143 @@ void PinyinDict::collectFrom(const std::vector<Unit>& units, std::size_t start, 
     std::size_t pos;
     int syllables;
     bool afterSep;
+    int nInit;
+    int nSwap;
   };
-  std::vector<State> stack;
-  stack.push_back(State{0, start, 0, false});
+  std::vector<State> queue;
   auto keyOf = [&](int node, std::size_t pos, bool afterSep) {
     return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(node)) << 32) |
            (static_cast<std::uint64_t>(pos) << 1) | (afterSep ? 1ull : 0ull);
   };
-  std::unordered_set<std::uint64_t> seenKeys;
-  auto already = [&](std::uint64_t k) { return !seenKeys.insert(k).second; };
+  std::unordered_map<std::uint64_t, int> bestCost;
+  std::vector<int> fuzzyAt(units.size() + 1, 0);
 
-  while (!stack.empty()) {
-    State st = stack.back();
-    stack.pop_back();
-    if (already(keyOf(st.node, st.pos, st.afterSep))) continue;
+  auto pushState = [&](State st) {
+    const bool fuzzy = st.nInit > 0 || st.nSwap > 0;
+    const std::uint64_t key = keyOf(st.node, st.pos, st.afterSep);
+    const int cost = fuzzyCost(st.nInit, st.nSwap);
+    auto it = bestCost.find(key);
+    if (it != bestCost.end() && it->second <= cost) return;
+    const bool isNew = it == bestCost.end();
+    if (fuzzy && isNew && (fuzzyBudget <= 0 || (st.pos <= units.size() && fuzzyAt[st.pos] >= kFuzzyStateCap))) return;
+    bestCost[key] = cost;
+    if (fuzzy && isNew) {
+      --fuzzyBudget;
+      if (st.pos <= units.size()) ++fuzzyAt[st.pos];
+    }
+    queue.push_back(st);
+  };
+
+  auto emitWords = [&](int node, std::size_t endUnit, bool incomplete, int nInit, int nSwap) {
+    const Node& nd = nodes_[static_cast<std::size_t>(node)];
+    // Words of a node are sorted by count. A guess only needs the common ones;
+    // all of them would make queries of initials slow.
+    const std::uint32_t words = (nInit > 0 || nSwap > 0) ? std::min(nd.wordCount, kFuzzyWords) : nd.wordCount;
+    for (std::uint32_t w = 0; w < words; ++w) {
+      Match m;
+      m.entry = words_[nd.wordOff + w];
+      m.endUnit = endUnit;
+      m.incomplete = incomplete;
+      m.initials = nInit;
+      m.swaps = nSwap;
+      out.push_back(m);
+    }
+  };
+
+  pushState(State{0, start, 0, false, 0, 0});
+
+  for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+    const State st = queue[qi];
+    const std::uint64_t key = keyOf(st.node, st.pos, st.afterSep);
+    auto it = bestCost.find(key);
+    if (it == bestCost.end() || it->second < fuzzyCost(st.nInit, st.nSwap)) continue;
 
     if (st.syllables > 0 && !st.afterSep) {
-      const Node& node = nodes_[static_cast<std::size_t>(st.node)];
-      for (std::uint32_t w = 0; w < node.wordCount; ++w) {
-        out.push_back(Match{words_[node.wordOff + w], st.pos, false});
-      }
+      emitWords(st.node, st.pos, false, st.nInit, st.nSwap);
     }
 
     if (st.pos == units.size()) continue;
 
     if (units[st.pos].kind == UnitKind::Sep) {
       if (st.syllables > 0 && !st.afterSep) {
-        stack.push_back(State{st.node, st.pos + 1, st.syllables, true});
+        pushState(State{st.node, st.pos + 1, st.syllables, true, st.nInit, st.nSwap});
       }
       continue;
     }
 
-    for (const SylMatch& m : complete[st.pos]) {
+    auto follow = [&](const SylMatch& m, int addInit, int addSwap) {
       int child = childOf(st.node, m.id);
-      if (child >= 0) stack.push_back(State{child, m.end, st.syllables + 1, false});
+      if (child >= 0) {
+        pushState(State{child, m.end, st.syllables + 1, false, st.nInit + addInit, st.nSwap + addSwap});
+      }
+    };
+    for (const SylMatch& m : complete[st.pos]) follow(m, 0, 0);
+    for (const SylMatch& m : swapped[st.pos]) follow(m, 0, 1);
+
+    const Node& node = nodes_[static_cast<std::size_t>(st.node)];
+    if (units[st.pos].kind == UnitKind::Letter) {
+      const char lead = units[st.pos].letter;
+      const bool twoInit = (lead == 'z' || lead == 'c' || lead == 's') && st.pos + 1 < units.size() &&
+                           units[st.pos + 1].kind == UnitKind::Letter && units[st.pos + 1].letter == 'h';
+      for (std::uint32_t ei = 0; ei < node.edgeCount; ++ei) {
+        const Edge& edge = edges_[node.edgeOff + ei];
+        const std::uint8_t len = sylLen_[edge.syl];
+        const std::uint8_t* letters = sylLetters_.data() + sylOff_[edge.syl];
+        if (syllableInitial1(letters, len, lead)) {
+          pushState(State{static_cast<int>(edge.child), st.pos + 1, st.syllables + 1, false,
+                          st.nInit + 1, st.nSwap});
+        }
+        if (twoInit && syllableInitial2(letters, len, lead)) {
+          pushState(State{static_cast<int>(edge.child), st.pos + 2, st.syllables + 1, false,
+                          st.nInit + 1, st.nSwap});
+        }
+      }
+    }
+
+    for (std::uint32_t ei = 0; ei < node.edgeCount; ++ei) {
+      const Edge& ea = edges_[node.edgeOff + ei];
+      const std::uint8_t lenA = sylLen_[ea.syl];
+      const std::uint32_t offA = sylOff_[ea.syl];
+      if (lenA == 0) continue;
+      if (lenA >= 2) {
+        if (st.pos + static_cast<std::size_t>(lenA) - 1 >= units.size()) continue;
+        if (spanHasSep(units, st.pos, static_cast<std::size_t>(lenA) - 1)) continue;
+        bool prefixOk = true;
+        for (std::uint8_t k = 0; k + 1 < lenA; ++k) {
+          if (!unitMatchesLetter(sylLetters_[offA + k], units[st.pos + k])) {
+            prefixOk = false;
+            break;
+          }
+        }
+        if (!prefixOk) continue;
+      }
+      const Node& mid = nodes_[ea.child];
+      for (std::uint32_t ej = 0; ej < mid.edgeCount; ++ej) {
+        const Edge& eb = edges_[mid.edgeOff + ej];
+        const std::uint8_t lenB = sylLen_[eb.syl];
+        const std::uint32_t offB = sylOff_[eb.syl];
+        if (lenB == 0) continue;
+        const std::size_t len = static_cast<std::size_t>(lenA) + static_cast<std::size_t>(lenB);
+        if (st.pos + len > units.size() || spanHasSep(units, st.pos, len)) continue;
+        const std::uint8_t lastA = sylLetters_[offA + lenA - 1];
+        const std::uint8_t firstB = sylLetters_[offB];
+        if (lastA == firstB) continue;
+        bool ok = unitMatchesLetter(firstB, units[st.pos + lenA - 1]) &&
+                  unitMatchesLetter(lastA, units[st.pos + lenA]);
+        for (std::uint8_t k = 1; k < lenB && ok; ++k) {
+          if (!unitMatchesLetter(sylLetters_[offB + k], units[st.pos + lenA + k])) ok = false;
+        }
+        if (!ok) continue;
+        pushState(State{static_cast<int>(eb.child), st.pos + len, st.syllables + 2, false, st.nInit,
+                        st.nSwap + 1});
+      }
     }
 
     if (allowIncomplete && suffixClean[st.pos]) {
       for (std::uint16_t syl : prefixes[st.pos]) {
         int child = childOf(st.node, syl);
         if (child < 0) continue;
-        const Node& node = nodes_[static_cast<std::size_t>(child)];
-        for (std::uint32_t w = 0; w < node.wordCount; ++w) {
-          out.push_back(Match{words_[node.wordOff + w], units.size(), true});
-        }
+        emitWords(child, units.size(), true, st.nInit, st.nSwap);
       }
     }
   }
@@ -357,6 +514,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
 
   const std::size_t n = units.size();
   std::vector<std::vector<SylMatch>> complete(n);
+  std::vector<std::vector<SylMatch>> swapped(n);
   std::vector<std::vector<std::uint16_t>> prefixes(n);
   std::vector<char> suffixClean(n, 0);
   bool clean = true;
@@ -370,6 +528,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
       std::uint16_t id = static_cast<std::uint16_t>(sid);
       std::uint8_t len = sylLen_[sid];
       std::uint32_t off = sylOff_[sid];
+      const std::uint8_t* letters = sylLetters_.data() + off;
       bool full = true;
       if (pos + len > n) full = false;
       std::size_t matched = 0;
@@ -388,28 +547,40 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
       } else if (suffixClean[pos] && matched > 0 && matched < len && pos + matched == n) {
         prefixes[pos].push_back(id);
       }
+      if (!(full && matched == len) && matchSwapLetters(units, pos, letters, len)) {
+        swapped[pos].push_back(SylMatch{id, static_cast<std::uint32_t>(pos + len)});
+      }
     }
   }
 
   const double total = total_ > 0 ? static_cast<double>(total_) : 1.0;
   std::vector<Match> matches;
-  collectFrom(units, 0, true, complete, prefixes, suffixClean, matches);
+  int fuzzyBudget = kFuzzyQueryBudget;
+  collectFrom(units, 0, true, complete, swapped, prefixes, suffixClean, fuzzyBudget, matches);
   for (const Match& m : matches) {
     const Entry& e = entries_[static_cast<std::size_t>(m.entry)];
     ChineseHit hit;
     hit.text = e.text;
     hit.count = e.count;
     hit.consumed = inputSize;
-    hit.pathScore = std::log(static_cast<double>(e.count) / total);
+    const bool fuzzy = m.initials > 0 || m.swaps > 0;
+    hit.pathScore = std::log(static_cast<double>(e.count) / total) + fuzzyPenalty(m.initials, m.swaps);
     if (m.incomplete) {
-      hit.kind = ZhKind::Completion;
+      if (fuzzy) {
+        hit.kind = ZhKind::Fuzzy;
+        hit.pathScore += std::log(0.5);
+      } else {
+        hit.kind = ZhKind::Completion;
+      }
       out.push_back(std::move(hit));
     } else if (coversWhole(units, m.endUnit)) {
-      hit.kind = ZhKind::Exact;
+      hit.kind = fuzzy ? ZhKind::Fuzzy : ZhKind::Exact;
       out.push_back(std::move(hit));
     } else {
       hit.kind = ZhKind::Partial;
       hit.consumed = consumedBytes(units, m.endUnit, inputSize);
+      // A guess for only a part of the input is noise ("nu" would give 女 for n).
+      if (fuzzy) continue;
       if (hit.consumed > 0 && hit.consumed < inputSize) out.push_back(std::move(hit));
     }
   }
@@ -422,6 +593,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
     int entry = 0;
     std::size_t endUnit = 0;
     double logp = 0.0;
+    bool guessedSingle = false;  // one syllable, given by an initial or a swap
   };
   std::vector<std::vector<DpMatch>> from(n);
   auto pruneMatches = [&](std::vector<Match>& src, std::vector<DpMatch>& dst) {
@@ -443,6 +615,11 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
       std::sort(group.begin(), group.end(), [&](const Match& a, const Match& b) {
         const Entry& ea = entries_[static_cast<std::size_t>(a.entry)];
         const Entry& eb = entries_[static_cast<std::size_t>(b.entry)];
+        const double sa =
+            std::log(static_cast<double>(ea.count) / total) + fuzzyPenalty(a.initials, a.swaps);
+        const double sb =
+            std::log(static_cast<double>(eb.count) / total) + fuzzyPenalty(b.initials, b.swaps);
+        if (sa != sb) return sa > sb;
         if (ea.count != eb.count) return ea.count > eb.count;
         return ea.text < eb.text;
       });
@@ -451,7 +628,9 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
       for (const Match& m : group) {
         const Entry& e = entries_[static_cast<std::size_t>(m.entry)];
         if (!seenText.insert(e.text).second) continue;
-        dst.push_back(DpMatch{m.entry, m.endUnit, std::log(static_cast<double>(e.count) / total)});
+        dst.push_back(DpMatch{m.entry, m.endUnit,
+                              std::log(static_cast<double>(e.count) / total) + fuzzyPenalty(m.initials, m.swaps),
+                              e.sylCount == 1 && (m.initials > 0 || m.swaps > 0)});
         if (++taken >= beam) break;
       }
       i = j;
@@ -468,7 +647,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
       continue;
     }
     if (i == 0) scratch = matches;
-    else collectFrom(units, i, true, complete, prefixes, suffixClean, scratch);
+    else collectFrom(units, i, true, complete, swapped, prefixes, suffixClean, fuzzyBudget, scratch);
     pruneMatches(scratch, from[i]);
     for (const DpMatch& m : from[i]) {
       if (m.endUnit <= n) reachable[m.endUnit] = 1;
@@ -490,6 +669,8 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
     int prevPos = -1;
     int prevIndex = -1;
     int entries = 0;
+    int guessedSingles = 0;
+    int longWords = 0;
     int order = 0;
     std::uint32_t textLen = 0;
     std::uint64_t hash = 0;
@@ -575,6 +756,8 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
         nh.prevPos = static_cast<int>(i);
         nh.prevIndex = static_cast<int>(hi);
         nh.entries = prev.entries + 1;
+        nh.guessedSingles = prev.guessedSingles + (m.guessedSingle ? 1 : 0);
+        nh.longWords = prev.longWords + (e.sylCount >= 2 ? 1 : 0);
         nh.textLen = prev.textLen + static_cast<std::uint32_t>(e.text.size());
         nh.hash = extendHash(prev.hash, e.text);
         addHyp(j, nh);
@@ -585,6 +768,8 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
   std::size_t sentences = 0;
   for (const Hyp& h : hyps[n]) {
     if (h.entries < 2) continue;
+    // Single characters guessed from initials only make sense between real words ("qqqq" is no sentence).
+    if (h.guessedSingles > h.longWords) continue;
     ChineseHit hit;
     hit.text = buildText(h);
     if (hit.text.empty()) continue;

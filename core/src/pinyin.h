@@ -10,7 +10,7 @@
 namespace mk {
 namespace detail {
 
-enum class ZhKind { Exact, Sentence, Completion, Partial };
+enum class ZhKind { Exact, Sentence, Completion, Fuzzy, Partial };
 
 struct ChineseHit {
   std::string text;
@@ -67,13 +67,16 @@ class PinyinDict {
     int entry = 0;
     std::size_t endUnit = 0;
     bool incomplete = false;
+    int initials = 0;
+    int swaps = 0;
   };
 
   int childOf(int node, std::uint16_t syl) const;
   void collectFrom(const std::vector<Unit>& units, std::size_t start, bool allowIncomplete,
                    const std::vector<std::vector<SylMatch>>& complete,
+                   const std::vector<std::vector<SylMatch>>& swapped,
                    const std::vector<std::vector<std::uint16_t>>& prefixes,
-                   const std::vector<char>& suffixClean, std::vector<Match>& out) const;
+                   const std::vector<char>& suffixClean, int& fuzzyBudget, std::vector<Match>& out) const;
   std::size_t consumedBytes(const std::vector<Unit>& units, std::size_t endUnit,
                             std::size_t inputSize) const;
   std::vector<Entry> entries_;

@@ -44,6 +44,33 @@ class CoreTest {
     }
 
     @Test
+    fun initialsAndSwappedLetters() {
+        for ((input, want) in listOf("zm" to "怎么", "nh" to "你好", "zenm" to "怎么", "nihoa" to "你好", "zneme" to "怎么")) {
+            session.reset()
+            type(input)
+            assertTrue("$input: ${session.candidates.take(5)}", want in session.candidates.take(2))
+        }
+        session.reset()
+    }
+
+    /** Every key asks the engine; the keyboard must not wait long even for odd input. */
+    @Test
+    fun oddInputStaysFast() {
+        var slowest = 0L
+        for (text in listOf("z".repeat(64), "sh".repeat(32), "wmzzl".repeat(13).take(64))) {
+            session.reset()
+            for (c in text) {
+                val start = System.nanoTime()
+                session.character(c.code)
+                slowest = maxOf(slowest, System.nanoTime() - start)
+            }
+        }
+        session.reset()
+        android.util.Log.i("CoreTest", "slowest key ${slowest / 1_000_000.0} ms")
+        assertTrue("slowest key ${slowest / 1_000_000} ms", slowest < 100_000_000L)
+    }
+
+    @Test
     fun chooseAndFinish() {
         type("nihao")
         assertNull(session.choose(1000))

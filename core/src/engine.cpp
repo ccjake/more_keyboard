@@ -248,6 +248,9 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit) 
     } else if (z.kind == ZhKind::Completion) {
       h.tier = Tier::Mixed;
       h.logProb = std::log(0.5 * static_cast<double>(z.count) / zTotal);
+    } else if (z.kind == ZhKind::Fuzzy) {
+      h.tier = Tier::Mixed;
+      h.logProb = z.pathScore;
     } else {
       h.tier = Tier::Partial;
       h.logProb = std::log(static_cast<double>(z.count) / zTotal);
