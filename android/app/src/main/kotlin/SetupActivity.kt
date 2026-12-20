@@ -9,8 +9,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 
@@ -45,34 +43,8 @@ class SetupActivity : Activity() {
         )
         root.addView(tryField)
 
-        val layoutTitle = TextView(this)
-        layoutTitle.text = getString(R.string.setup_layout)
-        layoutTitle.setPadding(0, pad, 0, 0)
-        root.addView(layoutTitle)
-
-        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        val group = RadioGroup(this)
-        val qwerty = RadioButton(this)
-        qwerty.id = ID_QWERTY
-        qwerty.text = getString(R.string.setup_qwerty)
-        val qwertz = RadioButton(this)
-        qwertz.id = ID_QWERTZ
-        qwertz.text = getString(R.string.setup_qwertz)
-        group.addView(qwerty)
-        group.addView(qwertz)
-        if (prefs.getString(KEY_LAYOUT, LAYOUT_QWERTY) == LAYOUT_QWERTZ) {
-            qwertz.isChecked = true
-        } else {
-            qwerty.isChecked = true
-        }
-        group.setOnCheckedChangeListener { _, checkedId ->
-            val value = if (checkedId == ID_QWERTZ) LAYOUT_QWERTZ else LAYOUT_QWERTY
-            prefs.edit().putString(KEY_LAYOUT, value).apply()
-        }
-        root.addView(group)
-
-        root.addView(stepButton(R.string.setup_sync) {
-            startActivity(Intent(this, SyncActivity::class.java))
+        root.addView(stepButton(R.string.setup_settings) {
+            startActivity(Intent(this, SettingsActivity::class.java))
         })
 
         val scroll = ScrollView(this)
@@ -126,14 +98,5 @@ class SetupActivity : Activity() {
         val pad = (8 * resources.displayMetrics.density).toInt()
         view.setPadding(0, 0, 0, pad)
         return view
-    }
-
-    private companion object {
-        const val PREFS = "keyboard"
-        const val KEY_LAYOUT = "layout"
-        const val LAYOUT_QWERTY = "qwerty"
-        const val LAYOUT_QWERTZ = "qwertz"
-        const val ID_QWERTY = 1
-        const val ID_QWERTZ = 2
     }
 }

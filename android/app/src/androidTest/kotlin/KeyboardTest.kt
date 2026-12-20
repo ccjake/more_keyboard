@@ -1,6 +1,8 @@
 package io.github.ccjake.morekeyboard
 
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
@@ -17,6 +19,8 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -63,7 +67,10 @@ class KeyboardTest {
     }
 
     @After
-    fun close() = instrumentation.runOnMainSync { activity.finish() }
+    fun close() {
+        KeyboardPrefs.resetShortcuts(instrumentation.targetContext)
+        instrumentation.runOnMainSync { activity.finish() }
+    }
 
     private fun fields() {
         val type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -376,6 +383,142 @@ class KeyboardTest {
         expect("nihao ")
         tap("删除")
         expect("nihao")
+    }
+
+    /** Holds the modifier (the shift key) while tapping [key]; the shift key is not released in between. */
+    private fun withModifier(key: String, before: () -> Unit = {}) {
+        val shift = find("大写")
+        val down = SystemClock.uptimeMillis()
+        touch(down, MotionEvent.ACTION_DOWN, shift)
+        SystemClock.sleep(400)  // long enough for the highlight
+        before()
+        val target = find(key)
+        touch(down, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), shift, target)
+        SystemClock.sleep(50)
+        touch(down, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), shift, target)
+        touch(down, MotionEvent.ACTION_UP, shift)
+        SystemClock.sleep(300)
+    }
+
+    private fun selection(): Pair<Int, Int> {
+        var range = 0 to 0
+        instrumentation.runOnMainSync { range = first.selectionStart to first.selectionEnd }
+        return range
+    }
+
+    private fun clipboard(): String {
+        var text = ""
+        instrumentation.runOnMainSync {
+            val clip = activity.getSystemService(ClipboardManager::class.java).primaryClip
+            text = clip?.getItemAt(0)?.coerceToText(activity)?.toString() ?: ""
+        }
+        return text
+    }
+
+    @Test
+    fun modifierShortcuts() {
+        set("hallo welt")
+        // While the modifier is held, the shortcut keys say what they do.
+        withModifier("全选") { assertNotNull(key("复制")); assertNotNull(key("粘贴")) }
+        assertEquals(0 to 10, selection())
+        withModifier("复制")
+        assertEquals("hallo welt", clipboard())
+        assertEquals("hallo welt", text(first))  // a shortcut types nothing
+        instrumentation.runOnMainSync { first.setSelection(10) }
+        SystemClock.sleep(200)
+        withModifier("粘贴")
+        expect("hallo welthallo welt")
+        // Released, the keys are letters again.
+        assertNotNull(key("p"))
+        assertEquals(null, key("全选"))
+    }
+
+    @Test
+    fun modifierFinishesTheComposition() {
+        type("ni")
+        expect("ni")
+        withModifier("全选")
+        expect("ni")
+        assertEquals(0 to 2, selection())
+        assertEquals(null, candidate("你"))
+    }
+
+    @Test
+    fun modifierTypesNothingElse() {
+        set("x")
+        withModifier("a")
+        expect("x")
+        // Held alone and released, it does not switch to capitals.
+        tap("大写", hold = 800)
+        type("h")
+        expect("xh")
+        // A short tap still does.
+        tap("大写")
+        tap("H")
+        expect("xhH")
+    }
+
+    @Test
+    fun shortcutKeysCanBeChanged() {
+        KeyboardPrefs.setShortcut(instrumentation.targetContext, Shortcut.SelectAll, 'q')
+        focus(second)  // the keyboard reads the settings when it starts on a field
+        first = second
+        set("abc")
+        withModifier("全选") { assertEquals(null, key("q")) }
+        assertEquals(0 to 3, selection())
+    }
+
+    private fun swipeUp(description: String) {
+        val from = find(description)
+        val down = SystemClock.uptimeMillis()
+        touch(down, MotionEvent.ACTION_DOWN, from)
+        for (step in 1..8) {
+            SystemClock.sleep(16)
+            touch(down, MotionEvent.ACTION_MOVE, Rect(from).apply { offset(0, -25 * step) })
+        }
+        touch(down, MotionEvent.ACTION_UP, Rect(from).apply { offset(0, -200) })
+        SystemClock.sleep(300)
+    }
+
+    @Test
+    fun swipeUpOnBackspace() {
+        set("abc def")
+        type("nihao")
+        expect("abc defnihao")
+        swipeUp("删除")
+        expect("abc def")  // only the input
+        assertEquals(null, candidate("你好"))
+        swipeUp("删除")
+        expect("")  // then all text before the cursor
+        set("abcdef")
+        instrumentation.runOnMainSync { first.setSelection(3) }
+        SystemClock.sleep(200)
+        swipeUp("删除")
+        expect("def")
+        assertEquals(0 to 0, selection())
+    }
+
+    @Test
+    fun settingsButtonWithoutCandidates() {
+        assertNotNull(key("设置"))
+        type("ni")
+        waitFor("candidates") { candidate("你") != null }
+        assertEquals(null, key("设置"))
+        tap("删除"); tap("删除")
+        waitFor("settings button") { key("设置") != null }
+        tap("设置")
+        waitFor("settings") {
+            var open = false
+            instrumentation.runOnMainSync {
+                open = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    .any { it is SettingsActivity }
+            }
+            open
+        }
+        instrumentation.runOnMainSync {
+            ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                .filterIsInstance<SettingsActivity>().forEach { it.finish() }
+        }
     }
 
     @Test

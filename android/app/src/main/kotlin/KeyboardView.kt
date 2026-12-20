@@ -31,6 +31,9 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         fun onEnter()
         fun onCandidate(index: Int)
         fun onShowInputMethodPicker()
+        fun onShortcut(shortcut: Shortcut)
+        fun onDeleteBefore()
+        fun onOpenSettings()
     }
 
     var listener: Listener? = null
@@ -38,11 +41,13 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private val candidateScroll = HorizontalScrollView(context)
     private val candidateRow = LinearLayout(context)
     private val candidateViews = ArrayList<TextView>(CANDIDATE_POOL)
+    private val settingsButton = TextView(context)
     private val letterPage = LinearLayout(context)
     private val symbolPage1 = LinearLayout(context)
     private val symbolPage2 = LinearLayout(context)
     private val letterKeys = ArrayList<KeyView>()
     private val insetPad = View(context)
+    private val handler = Handler(Looper.getMainLooper())
 
     private var qwertz = false
     private var shift = Shift.Off
@@ -54,6 +59,14 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private var navBottom = 0
     private var navLeft = 0
     private var navRight = 0
+    private var shortcutByLetter = invert(KeyboardPrefs.DEFAULT_SHORTCUTS)
+    private var modifierHold = false
+    private var modifierHighlighted = false
+    private var otherKeyDuringModifier = false
+
+    private val showModifierHighlight = Runnable {
+        if (modifierHold) setModifierHighlighted(true)
+    }
 
     init {
         orientation = VERTICAL
@@ -82,6 +95,13 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         refreshLetterLabels()
     }
 
+    fun setShortcuts(map: Map<Shortcut, Char>) {
+        shortcutByLetter = invert(map)
+        if (modifierHighlighted) {
+            for (key in letterKeys) refreshKey(key)
+        }
+    }
+
     fun showLetters() {
         page = Page.Letters
         showPage()
@@ -106,6 +126,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                 view.visibility = GONE
             }
         }
+        settingsButton.visibility = if (count == 0) VISIBLE else GONE
         candidateScroll.scrollTo(0, 0)
     }
 
@@ -127,6 +148,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         for (i in candidateViews.indices) {
             if (candidateViews[i].visibility == VISIBLE) styleCandidate(candidateViews[i], i == 0)
         }
+        styleSettingsButton()
         matchSystemButtons()
         requestLayout()
     }
@@ -149,6 +171,11 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         applyAppearance()
     }
 
+    override fun onDetachedFromWindow() {
+        handler.removeCallbacks(showModifierHighlight)
+        super.onDetachedFromWindow()
+    }
+
     private fun buildCandidates() {
         candidateScroll.isHorizontalScrollBarEnabled = false
         candidateScroll.isFillViewport = true
@@ -157,6 +184,19 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         candidateScroll.addView(
             candidateRow,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        settingsButton.gravity = Gravity.CENTER
+        settingsButton.text = context.getString(R.string.key_settings_icon)
+        settingsButton.contentDescription = context.getString(R.string.key_settings)
+        settingsButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+        settingsButton.setPadding(dp(12), 0, dp(12), 0)
+        settingsButton.isClickable = true
+        settingsButton.isFocusable = true
+        settingsButton.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        settingsButton.setOnClickListener { listener?.onOpenSettings() }
+        candidateRow.addView(
+            settingsButton,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
         )
         for (i in 0 until CANDIDATE_POOL) {
             val view = TextView(context)
@@ -320,10 +360,18 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private fun refreshKey(key: KeyView) {
         when (key.kind) {
             Kind.Letter -> {
-                val shown = displayLetter(key.letter)
-                key.label = shown.toString()
-                key.contentDescription = shown.toString()
-                key.hint = letterHint(key.letter)
+                val shortcut = if (modifierHighlighted) shortcutByLetter[key.letter] else null
+                if (shortcut != null) {
+                    val name = shortcutName(shortcut)
+                    key.label = name
+                    key.contentDescription = name
+                    key.hint = ""
+                } else {
+                    val shown = displayLetter(key.letter)
+                    key.label = shown.toString()
+                    key.contentDescription = shown.toString()
+                    key.hint = if (modifierHighlighted) "" else letterHint(key.letter)
+                }
             }
             Kind.Char -> {
                 val text = String(Character.toChars(key.codePoint))
@@ -393,6 +441,19 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         })
     }
 
+    private fun styleSettingsButton() {
+        settingsButton.setTextColor(if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt())
+        settingsButton.setBackgroundColor(0x00000000)
+    }
+
+    private fun shortcutName(shortcut: Shortcut): String = context.getString(
+        when (shortcut) {
+            Shortcut.SelectAll -> R.string.shortcut_select_all
+            Shortcut.Copy -> R.string.shortcut_copy
+            Shortcut.Paste -> R.string.shortcut_paste
+        },
+    )
+
     private fun readInsets(insets: WindowInsets) {
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             // With gesture navigation the system draws its own buttons (hide keyboard, switch
@@ -424,14 +485,46 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     internal fun onKeyDown(key: KeyView) {
         val before = touched
         touched = key
-        if (before !== key) before?.typeNow()
+        if (key.special == Special.Shift) beginModifierHold()
+        if (modifierHold && key.special != Special.Shift) {
+            otherKeyDuringModifier = true
+            setModifierHighlighted(true)
+        }
+        if (before !== key) {
+            val holdShift = before?.special == Special.Shift && modifierHold
+            if (!holdShift) before?.typeNow()
+        }
     }
 
     internal fun onKeyReleased(key: KeyView) {
         if (touched === key) touched = null
     }
 
+    internal fun onShiftReleased(tappedInside: Boolean, duration: Long) {
+        val tap = tappedInside && !otherKeyDuringModifier &&
+            duration < ViewConfiguration.getLongPressTimeout()
+        endModifierHold()
+        if (tap) tapShift()
+    }
+
+    internal fun onShiftCancelled() {
+        endModifierHold()
+    }
+
+    internal fun isModifierHold(): Boolean = modifierHold
+
+    internal fun isModifierHighlighted(): Boolean = modifierHighlighted
+
+    internal fun shortcutFor(letter: Char): Shortcut? = shortcutByLetter[letter]
+
     internal fun onKeyTap(key: KeyView) {
+        if (modifierHold) {
+            if (key.kind == Kind.Letter) {
+                val shortcut = shortcutByLetter[key.letter]
+                if (shortcut != null) listener?.onShortcut(shortcut)
+            }
+            return
+        }
         when (key.kind) {
             Kind.Letter -> {
                 val ch = displayLetter(key.letter)
@@ -462,6 +555,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     }
 
     internal fun onKeyLongPress(key: KeyView): Boolean {
+        if (modifierHold) return false
         if (key.kind == Kind.Letter) {
             val extra = longPressLetter(key.letter) ?: return false
             key.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -478,6 +572,26 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             return true
         }
         return false
+    }
+
+    private fun beginModifierHold() {
+        modifierHold = true
+        otherKeyDuringModifier = false
+        handler.removeCallbacks(showModifierHighlight)
+        handler.postDelayed(showModifierHighlight, MODIFIER_HIGHLIGHT_MS)
+    }
+
+    private fun endModifierHold() {
+        handler.removeCallbacks(showModifierHighlight)
+        modifierHold = false
+        otherKeyDuringModifier = false
+        setModifierHighlighted(false)
+    }
+
+    private fun setModifierHighlighted(on: Boolean) {
+        if (modifierHighlighted == on) return
+        modifierHighlighted = on
+        for (key in letterKeys) refreshKey(key)
     }
 
     private fun tapShift() {
@@ -532,10 +646,13 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         private var pressedInside = false
         private var longFired = false
         private var repeating = false
+        private var swipeArmed = false
+        private var downAt = 0L
+        private var downY = 0f
 
         private val longPress = Runnable {
             val owner = owner ?: return@Runnable
-            if (!pressedInside) return@Runnable
+            if (!pressedInside || swipeArmed || owner.isModifierHold()) return@Runnable
             if (special == Special.Backspace) {
                 repeating = true
                 longFired = true
@@ -550,7 +667,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         private val repeatBackspace = object : Runnable {
             override fun run() {
                 val owner = owner ?: return
-                if (!repeating || !pressedInside) return
+                if (!repeating || !pressedInside || swipeArmed || owner.isModifierHold()) return
                 owner.listener?.onBackspace()
                 keyHandler.postDelayed(this, BACKSPACE_REPEAT_MS)
             }
@@ -568,19 +685,40 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             rect.set(inset, inset, width - inset, height - inset)
             val night = owner.night
             val specialKey = kind == Kind.Special && special != Special.Space
+            val highlighted = owner.isModifierHighlighted()
+            val shortcut = if (kind == Kind.Letter) owner.shortcutFor(letter) else null
+            val dimmed = highlighted && kind == Kind.Letter && shortcut == null
             fill.color = when {
+                swipeArmed && night -> 0xFF8A3A32.toInt()
+                swipeArmed -> 0xFFE0A090.toInt()
                 pressedInside && night -> 0xFF5A5A5A.toInt()
                 pressedInside -> 0xFFD0D0D0.toInt()
+                highlighted && shortcut != null && night -> 0xFF4A6274.toInt()
+                highlighted && shortcut != null -> 0xFFB7C9D6.toInt()
                 special == Special.Shift && owner.shift != Shift.Off && night -> 0xFF4A6274.toInt()
                 special == Special.Shift && owner.shift != Shift.Off -> 0xFFB7C9D6.toInt()
+                dimmed && night -> 0xFF2A2A2A.toInt()
+                dimmed -> 0xFFE8E8E8.toInt()
                 specialKey && night -> 0xFF2A2A2A.toInt()
                 specialKey -> 0xFFD5D5D5.toInt()
                 night -> 0xFF3A3A3A.toInt()
                 else -> 0xFFFFFFFF.toInt()
             }
             canvas.drawRoundRect(rect, owner.dp(6).toFloat(), owner.dp(6).toFloat(), fill)
-            textPaint.color = if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt()
-            textPaint.textSize = owner.dp(if (label.length > 1) 14 else 20).toFloat()
+            textPaint.color = when {
+                dimmed && night -> 0xFF6A6A6A.toInt()
+                dimmed -> 0xFFB0B0B0.toInt()
+                night -> 0xFFF2F2F2.toInt()
+                else -> 0xFF1A1A1A.toInt()
+            }
+            val shortcutLabel = highlighted && shortcut != null
+            textPaint.textSize = owner.dp(
+                when {
+                    shortcutLabel -> 12
+                    label.length > 1 -> 14
+                    else -> 20
+                },
+            ).toFloat()
             textPaint.textAlign = Paint.Align.CENTER
             val textY = height / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
             canvas.drawText(label, width / 2f, textY, textPaint)
@@ -599,6 +737,9 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     pressedInside = true
                     longFired = false
                     repeating = false
+                    swipeArmed = false
+                    downAt = SystemClock.uptimeMillis()
+                    downY = event.y
                     isPressed = true
                     invalidate()
                     keyHandler.removeCallbacks(longPress)
@@ -619,17 +760,29 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                         repeating = false
                         keyHandler.removeCallbacks(repeatBackspace)
                     }
+                    if (special == Special.Backspace) updateSwipe(event.y)
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
                     owner?.onKeyReleased(this)
                     keyHandler.removeCallbacks(longPress)
+                    val duration = SystemClock.uptimeMillis() - downAt
                     val fire = pressedInside && !longFired && !repeating
+                    val armed = swipeArmed
                     pressedInside = false
                     isPressed = false
                     repeating = false
+                    swipeArmed = false
                     keyHandler.removeCallbacks(repeatBackspace)
                     invalidate()
+                    if (special == Special.Shift) {
+                        owner?.onShiftReleased(fire, duration)
+                        return true
+                    }
+                    if (armed) {
+                        if (owner?.isModifierHold() != true) owner?.listener?.onDeleteBefore()
+                        return true
+                    }
                     if (fire) {
                         performClick()
                     }
@@ -642,7 +795,9 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     pressedInside = false
                     isPressed = false
                     repeating = false
+                    swipeArmed = false
                     invalidate()
+                    if (special == Special.Shift) owner?.onShiftCancelled()
                     return true
                 }
             }
@@ -668,12 +823,27 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             keyHandler.removeCallbacks(repeatBackspace)
             super.onDetachedFromWindow()
         }
+
+        private fun updateSwipe(y: Float) {
+            val owner = owner ?: return
+            val armed = y < 0f && downY - y > owner.dp(SWIPE_ARM_DP)
+            if (armed == swipeArmed) return
+            swipeArmed = armed
+            if (armed) {
+                keyHandler.removeCallbacks(longPress)
+                repeating = false
+                keyHandler.removeCallbacks(repeatBackspace)
+            }
+            invalidate()
+        }
     }
 
     private companion object {
         const val CANDIDATE_POOL = 48
         const val BACKSPACE_DELAY_MS = 400L
         const val BACKSPACE_REPEAT_MS = 50L
+        const val MODIFIER_HIGHLIGHT_MS = 200L
+        const val SWIPE_ARM_DP = 40
         const val ROW1_QWERTY = "qwertyuiop"
         const val ROW1_QWERTZ = "qwertzuiop"
         const val ROW2 = "asdfghjkl"
@@ -689,5 +859,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             "<>[]{}|§°…",
             "„“”–ßäöü",
         )
+
+        fun invert(map: Map<Shortcut, Char>): Map<Char, Shortcut> =
+            map.entries.associate { it.value.lowercaseChar() to it.key }
     }
 }

@@ -58,6 +58,8 @@ Windows 和安卓输入法：界面简洁，中文和德语不切换就能混输
 | `android/app/src/main/cpp/jni.cpp`、`Native.kt` | Kotlin 和 `core/` 之间的桥，文字以 UTF-8 字节传递 |
 | `TypingSession.kt` | 正在输入的内容和候选 |
 | `KeyboardView.kt` | 键盘和候选栏，不知道输入内容 |
+| `KeyboardPrefs.kt` | 键盘设置：布局、修饰键的快捷键字母 |
+| `SettingsActivity.kt` | 设置界面：布局、修饰键、设备组入口 |
 | `MoreKeyboardService.kt` | 输入法服务：按键规则、写入编辑框 |
 | `SetupActivity.kt` | 启用、选择输入法和键盘布局 |
 | `cpp/jni_sync.cpp`、`NativeSync.kt` | `mk::sync` 的桥，和 Windows 使用同一份协议代码 |
@@ -116,6 +118,12 @@ Windows 和安卓输入法：界面简洁，中文和德语不切换就能混输
 3. Windows 输入法
 4. 安卓输入法
 5. 剪贴板同步
+
+## 安卓键盘的操作
+
+- 大写键：短按切换大写，双击锁定；按住时是修饰键，再按字母键执行快捷操作（默认 P 全选、J 复制、K 粘贴，可在设置里改），按住 200 毫秒后快捷键高亮。
+- 删除键上滑：有正在输入的拼音时只清除拼音，否则删除光标前的全部文字。
+- 没有候选词时，候选栏最左边是设置按钮。
 
 ## 发布
 

@@ -9,6 +9,11 @@
     <string name="key_space">空格</string>
     <string name="key_enter">回车</string>
     <string name="key_more_symbols">更多符号</string>
+    <string name="key_settings">设置</string>
+    <string name="key_settings_icon" translatable="false">⚙</string>
+    <string name="shortcut_select_all">全选</string>
+    <string name="shortcut_copy">复制</string>
+    <string name="shortcut_paste">粘贴</string>
     <string name="setup_enable">启用输入法</string>
     <string name="setup_choose">选择输入法</string>
     <string name="setup_done">已完成</string>
@@ -17,7 +22,13 @@
     <string name="setup_layout">键盘布局</string>
     <string name="setup_qwerty">QWERTY</string>
     <string name="setup_qwertz">QWERTZ</string>
-    <string name="setup_sync">剪贴板同步</string>
+    <string name="setup_settings">设置</string>
+    <string name="settings_title">设置</string>
+    <string name="settings_modifier">修饰键</string>
+    <string name="settings_modifier_note">按住大写键，再按下面的字母键</string>
+    <string name="settings_reset">恢复默认</string>
+    <string name="settings_group">设备组</string>
+    <string name="settings_group_open">管理设备组和剪贴板同步</string>
     <string name="sync_enable">剪贴板同步</string>
     <string name="sync_device_name">本机名称：%s</string>
     <string name="sync_on">同步已打开</string>

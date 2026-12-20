@@ -1,5 +1,6 @@
 package io.github.ccjake.morekeyboard
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.text.InputType
@@ -166,6 +167,42 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         imm.showInputMethodPicker()
     }
 
+    override fun onShortcut(shortcut: Shortcut) {
+        finishCompositionLikeEnter()
+        val action = when (shortcut) {
+            Shortcut.SelectAll -> android.R.id.selectAll
+            Shortcut.Copy -> android.R.id.copy
+            Shortcut.Paste -> android.R.id.paste
+        }
+        currentInputConnection?.performContextMenuAction(action)
+    }
+
+    override fun onDeleteBefore() {
+        if (typeNull) return
+        val current = session
+        if (current != null && (current.isComposing() || composingActive)) {
+            clearCompositionOnly()
+            return
+        }
+        val ic = currentInputConnection ?: return
+        ic.beginBatchEdit()
+        val selected = ic.getSelectedText(0)
+        if (!selected.isNullOrEmpty()) ic.commitText("", 1)
+        var rounds = 0
+        while (rounds < DELETE_BEFORE_ROUNDS) {
+            val before = ic.getTextBeforeCursor(DELETE_BEFORE_CHUNK, 0) ?: break
+            if (before.isEmpty()) break
+            ic.deleteSurroundingText(before.length, 0)
+            rounds++
+        }
+        ic.endBatchEdit()
+    }
+
+    override fun onOpenSettings() {
+        requestHideSelf(0)
+        startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
     private fun applySessionResult(commit: String?, codePoint: Int) {
         if (commit != null) {
             applyCommit(commit)
@@ -273,6 +310,26 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
+    private fun finishCompositionLikeEnter() {
+        if (direct) return
+        val current = session ?: return
+        if (!current.isComposing()) return
+        val commit = current.enter()
+        if (commit != null) applyCommit(commit)
+    }
+
+    private fun clearCompositionOnly() {
+        val ic = currentInputConnection
+        ic?.beginBatchEdit()
+        ic?.commitText("", 1)
+        ic?.finishComposingText()
+        ic?.endBatchEdit()
+        session?.reset()
+        composingActive = false
+        lastComposing = ""
+        refreshCandidates()
+    }
+
     private fun abandonComposition() {
         val ic = currentInputConnection
         if (composingActive || lastComposing.isNotEmpty()) {
@@ -294,8 +351,12 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun applyKeyboardPrefs() {
-        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        keyboard?.setQwertz(prefs.getString(KEY_LAYOUT, LAYOUT_QWERTY) == LAYOUT_QWERTZ)
+        val prefs = KeyboardPrefs.prefs(this)
+        keyboard?.setQwertz(
+            prefs.getString(KeyboardPrefs.KEY_LAYOUT, KeyboardPrefs.LAYOUT_QWERTY) ==
+                KeyboardPrefs.LAYOUT_QWERTZ,
+        )
+        keyboard?.setShortcuts(KeyboardPrefs.shortcuts(this))
     }
 
     private fun readField(info: EditorInfo?) {
@@ -342,10 +403,8 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     private fun TypingSession.isComposing(): Boolean = input.isNotEmpty()
 
     private companion object {
-        const val PREFS = "keyboard"
-        const val KEY_LAYOUT = "layout"
-        const val LAYOUT_QWERTY = "qwerty"
-        const val LAYOUT_QWERTZ = "qwertz"
+        const val DELETE_BEFORE_CHUNK = 10_000
+        const val DELETE_BEFORE_ROUNDS = 64
 
         fun isLetter(codePoint: Int): Boolean {
             if (codePoint in 'A'.code..'Z'.code || codePoint in 'a'.code..'z'.code) return true
