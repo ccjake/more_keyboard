@@ -20,7 +20,7 @@ struct SyncCallbacks {  // all run on the node's thread and must return quickly
 
 class SyncNode {
  public:
-  // `store` belongs to the node from start() to stop().
+  // While the node runs, only the node may change `store`.
   SyncNode(mk::sync::Crypto& crypto, DeviceStore& store, SyncCallbacks callbacks);
   ~SyncNode();
 

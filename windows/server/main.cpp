@@ -1,8 +1,19 @@
 #include "ipc.h"
+#include "sync_app.h"
 
 #include <windows.h>
+#include <commctrl.h>
+#include <objbase.h>
+#include <shlobj.h>
+#include <knownfolders.h>
+
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "comctl32.lib")
 
 #include <fstream>
+#include <memory>
 #include <string>
 
 namespace {
@@ -78,10 +89,32 @@ std::wstring commandArgument() {
   return trimArg(cmd);
 }
 
+std::wstring localAppFolder() {
+  PWSTR path = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &path)) || path == nullptr) {
+    return {};
+  }
+  std::wstring folder = path;
+  CoTaskMemFree(path);
+  folder = joinPath(folder, L"more_keyboard");
+  if (CreateDirectoryW(folder.c_str(), nullptr) == FALSE && GetLastError() != ERROR_ALREADY_EXISTS) {
+    return {};
+  }
+  return folder;
+}
+
 }  // namespace
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
-  std::wstring folder = commandArgument();
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  INITCOMMONCONTROLSEX icc{};
+  icc.dwSize = sizeof(icc);
+  icc.dwICC = ICC_STANDARD_CLASSES;
+  InitCommonControlsEx(&icc);
+
+  const std::wstring argument = commandArgument();
+  const bool startedWithoutDictArg = argument.empty();
+  std::wstring folder = argument;
   if (folder.empty()) folder = joinPath(directoryOf(modulePath()), L"dict");
 
   const std::wstring pipeName = mk::win::defaultPipeName();
@@ -101,7 +134,27 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     return 1;
   }
 
-  WaitForSingleObject(stopEvent, INFINITE);
+  std::unique_ptr<mk::win::SyncApp> sync;
+  if (startedWithoutDictArg) {
+    try {
+      const std::wstring data = localAppFolder();
+      if (!data.empty()) sync = std::make_unique<mk::win::SyncApp>(data);
+    } catch (...) {
+    }
+  }
+
+  for (;;) {
+    const DWORD wait =
+        MsgWaitForMultipleObjectsEx(1, &stopEvent, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) break;
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+      if (sync && sync->dialogMessage(msg)) continue;
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+  }
+  sync.reset();
   server.stop();
   CloseHandle(stopEvent);
   return 0;

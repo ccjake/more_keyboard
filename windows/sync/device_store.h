@@ -4,12 +4,13 @@
 
 #include "mk/sync.h"
 
+#include <mutex>
 #include <string>
 #include <vector>
 
 namespace mk::win {
 
-class DeviceStore {
+class DeviceStore {  // can be used from several threads
  public:
   // Creates an identity if the file does not exist. A damaged file is never
   // overwritten: ok() is false then.
@@ -29,6 +30,7 @@ class DeviceStore {
   };
   bool save(const std::vector<Entry>& entries) const;
 
+  mutable std::mutex mu_;  // for entries_; the rest never changes
   std::wstring file_;
   bool ok_ = false;
   mk::sync::Device self_;

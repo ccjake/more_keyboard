@@ -465,6 +465,7 @@ DeviceStore::DeviceStore(std::wstring file, mk::sync::Crypto& crypto) : file_(st
 
 mk::sync::Bytes DeviceStore::key(const std::string& deviceId) const {
   try {
+    std::lock_guard<std::mutex> lock(mu_);
     if (!ok_) return {};
     for (const auto& entry : entries_) {
       if (entry.device.id == deviceId) return entry.key;
@@ -477,6 +478,7 @@ mk::sync::Bytes DeviceStore::key(const std::string& deviceId) const {
 
 std::vector<mk::sync::Device> DeviceStore::paired() const {
   try {
+    std::lock_guard<std::mutex> lock(mu_);
     std::vector<mk::sync::Device> out;
     if (!ok_) return out;
     out.reserve(entries_.size());
@@ -489,6 +491,7 @@ std::vector<mk::sync::Device> DeviceStore::paired() const {
 
 bool DeviceStore::add(const mk::sync::Device& device, const mk::sync::Bytes& key) {
   try {
+    std::lock_guard<std::mutex> lock(mu_);
     if (!ok_) return false;
     if (!validId(device.id) || !validUtf8Name(device.name) || key.size() != kKeySize) return false;
     if (device.id == self_.id) return false;
@@ -524,6 +527,7 @@ bool DeviceStore::add(const mk::sync::Device& device, const mk::sync::Bytes& key
 
 bool DeviceStore::remove(const std::string& deviceId) {
   try {
+    std::lock_guard<std::mutex> lock(mu_);
     if (!ok_) return false;
     std::vector<Entry> next;
     next.reserve(entries_.size());

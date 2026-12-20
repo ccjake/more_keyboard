@@ -1,0 +1,164 @@
+// Tray and pairing window, on a desktop of its own that nobody sees. Sync is
+// never switched on, so no port is opened and nothing is announced.
+#include <winsock2.h>
+#include <windows.h>
+
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+#define private public  // for SyncApp::Impl
+#include "../server/sync_app.h"
+#undef private
+#include "../server/sync_app.cpp"
+
+namespace {
+
+int checks = 0;
+int failures = 0;
+
+void check(bool ok, const std::string& name) {
+  ++checks;
+  if (ok) return;
+  ++failures;
+  std::cout << "FAIL " << name << std::endl;
+}
+
+bool ownDesktop() {
+  HWINSTA before = GetProcessWindowStation();
+  HWINSTA station = CreateWindowStationW(nullptr, 0, WINSTA_ALL_ACCESS, nullptr);
+  if (!station || station == before || !SetProcessWindowStation(station)) return false;
+  HDESK desk = CreateDesktopW(L"mk_test", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+  return desk && SetThreadDesktop(desk);
+}
+
+void pump(mk::win::SyncApp& app) {
+  MSG m;
+  while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+    if (app.dialogMessage(m)) continue;
+    TranslateMessage(&m);
+    DispatchMessageW(&m);
+  }
+}
+
+std::wstring textOf(HWND w, int id) {
+  wchar_t t[200] = {};
+  GetDlgItemTextW(w, id, t, 200);
+  return t;
+}
+
+// IsWindowVisible is always false on a desktop that nobody sees.
+bool shown(HWND w) { return (GetWindowLongW(w, GWL_STYLE) & WS_VISIBLE) != 0; }
+
+bool enabled(HWND w, int id) { return IsWindowEnabled(GetDlgItem(w, id)) != FALSE; }
+
+void picture(HWND w, const std::string& file) {
+  RECT r{};
+  GetWindowRect(w, &r);
+  const int width = r.right - r.left, height = r.bottom - r.top;
+  BITMAPINFO info{};
+  info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+  void* bits = nullptr;
+  HDC dc = CreateCompatibleDC(nullptr);
+  HBITMAP bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+  HGDIOBJ old = SelectObject(dc, bmp);
+  SendMessageW(w, WM_PRINT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT | PRF_NONCLIENT | PRF_CHILDREN | PRF_ERASEBKGND);
+  GdiFlush();
+  const DWORD size = static_cast<DWORD>(width * height * 4);
+  BITMAPFILEHEADER head{};
+  head.bfType = 0x4D42;
+  head.bfOffBits = sizeof(head) + sizeof(BITMAPINFOHEADER);
+  head.bfSize = head.bfOffBits + size;
+  std::ofstream out(file, std::ios::binary);
+  out.write(reinterpret_cast<const char*>(&head), sizeof(head));
+  out.write(reinterpret_cast<const char*>(&info.bmiHeader), sizeof(BITMAPINFOHEADER));
+  out.write(static_cast<const char*>(bits), size);
+  SelectObject(dc, old);
+  DeleteObject(bmp);
+  DeleteDC(dc);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  if (!ownDesktop()) {
+    std::cout << "SKIPPED: no desktop of its own\n";
+    return 77;
+  }
+  wchar_t temp[MAX_PATH] = {};
+  GetTempPathW(MAX_PATH, temp);
+  const std::wstring folder = std::wstring(temp) + L"mk_sync_app_test." + std::to_wstring(GetCurrentProcessId());
+  if (!CreateDirectoryW(folder.c_str(), nullptr)) return 2;
+  {
+    mk::win::SyncApp app(folder);
+    auto& i = *app.impl_;
+    pump(app);
+    check(i.hwnd && !i.syncOn && !i.node && !i.discovery && !i.clipboard, "sync is off at first");
+    check(!mk::win::fileExists(folder + L"\\devices"), "no identity before sync is switched on");
+    i.writeSyncSetting(true);
+    check(i.readSyncSetting(), "choice is stored");
+    i.writeSyncSetting(false);
+    check(!i.readSyncSetting(), "choice is stored again");
+
+    // A node that does not run takes the answers.
+    i.crypto = mk::win::makeCrypto();
+    i.store = std::make_unique<mk::win::DeviceStore>(folder + L"\\devices", *i.crypto);
+    i.node = std::make_unique<mk::win::SyncNode>(*i.crypto, *i.store, mk::win::SyncCallbacks{});
+    const mk::sync::Device peer{std::string(32, 'a'), "Jürgens & 小明的手机"};
+
+    i.showPairing(7, "012345", peer);
+    pump(app);
+    HWND w = i.pairHwnd;
+    check(w && shown(w), "window is shown");
+    check(textOf(w, 602) == L"012 345" && textOf(w, 601).find(L"Jürgens & 小明的手机") != std::wstring::npos,
+          "code and name");
+    check(LOWORD(SendMessageW(w, DM_GETDEFID, 0, 0)) == mk::win::kPairDiff, "safe answer is the default");
+    if (argc > 1) picture(w, argv[1]);
+    SendMessageW(w, WM_COMMAND, mk::win::kPairSame, 0);
+    check(i.pairAnswered && !enabled(w, mk::win::kPairSame) && !enabled(w, mk::win::kPairDiff) &&
+              textOf(w, 603) == L"请在另一台设备上也确认", "only one answer");
+    i.onPairEnded(6, true);
+    check(i.pairHwnd == w, "end of another pairing");
+    i.onPairEnded(7, true);
+    check(!i.pairHwnd && !IsWindow(w), "window closes at the end");
+
+    i.showPairing(8, "999999", {std::string(32, 'a'), std::string(128, 'W')});
+    w = i.pairHwnd;
+    check(w && !i.pairAnswered && enabled(w, mk::win::kPairSame), "next pairing starts afresh");
+    if (argc > 2) picture(w, argv[2]);
+    PostMessageW(w, WM_KEYDOWN, VK_ESCAPE, 0);
+    pump(app);
+    check(i.pairAnswered, "escape is an answer");
+    i.showPairing(9, "111111", peer);
+    check(!IsWindow(w), "only one window");
+    SendMessageW(i.pairHwnd, WM_CLOSE, 0, 0);
+    check(i.pairAnswered && !shown(i.pairHwnd), "closing is an answer");
+
+    // Devices on the network.
+    for (int n = 0; n < 100; ++n) {
+      mk::win::FoundMsg m;
+      m.device.id = std::to_string(n);
+      if (n < 3) m.at -= mk::win::kForgetMs + 1;
+      i.found[m.device.id] = m;
+    }
+    i.forgetOld();
+    check(i.found.size() == 97, "old devices are forgotten");
+    // Messages that nobody has read yet must be freed.
+    auto* text = new mk::win::TextMsg;
+    text->text = "x";
+    check(mk::win::postOwned(i.hwnd, mk::win::kMsgText, text), "message");
+    i.stopSync();
+    MSG m;
+    check(!PeekMessageW(&m, i.hwnd, mk::win::kMsgFound, mk::win::kMsgNet, PM_NOREMOVE) && !i.pairHwnd && !i.node,
+          "everything stops");
+    SendMessageW(i.hwnd, i.taskbarCreated, 0, 0);
+  }
+  DeleteFileW((folder + L"\\settings.ini").c_str());
+  DeleteFileW((folder + L"\\devices").c_str());
+  check(RemoveDirectoryW(folder.c_str()) != FALSE, "no files are left behind");
+  std::cout << checks - failures << "/" << checks << " checks passed\n";
+  return failures == 0 ? 0 : 1;
+}

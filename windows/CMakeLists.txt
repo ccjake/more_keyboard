@@ -2,8 +2,8 @@ add_library(mk_ipc STATIC ipc/protocol.cpp ipc/client.cpp ipc/server.cpp)
 target_include_directories(mk_ipc PUBLIC ipc)
 target_link_libraries(mk_ipc PUBLIC mk_core PRIVATE advapi32)
 
-add_executable(mk_server WIN32 server/main.cpp)
-target_link_libraries(mk_server PRIVATE mk_ipc)
+add_executable(mk_server WIN32 server/main.cpp server/sync_app.cpp)
+target_link_libraries(mk_server PRIVATE mk_ipc mk_sync_win)
 
 add_executable(mk_ipc_test tests/ipc_test.cpp)
 target_link_libraries(mk_ipc_test PRIVATE mk_ipc)
@@ -48,7 +48,8 @@ foreach(target mk_tsf_parts more_keyboard mk_tsf_parts_test mk_service_test)
 endforeach()
 
 add_library(mk_sync_win STATIC
-  sync/crypto_cng.cpp sync/device_store.cpp sync/clipboard.cpp sync/sync_node.cpp)
+  sync/crypto_cng.cpp sync/device_store.cpp sync/clipboard.cpp sync/sync_node.cpp
+  sync/discovery.cpp)
 target_include_directories(mk_sync_win PUBLIC sync)
 target_link_libraries(mk_sync_win PUBLIC mk_core PRIVATE bcrypt crypt32 ws2_32 user32)
 
@@ -63,7 +64,19 @@ target_link_libraries(mk_node_test PRIVATE mk_sync_win user32 ws2_32)
 add_test(NAME node COMMAND mk_node_test)
 set_tests_properties(node PROPERTIES TIMEOUT 120)
 
-foreach(target mk_sync_win mk_sync_test mk_node_test)
+# Sends nothing. "mk_discovery_test --network" announces two devices for a moment.
+add_executable(mk_discovery_test tests/discovery_test.cpp)
+target_link_libraries(mk_discovery_test PRIVATE mk_sync_win ws2_32)
+add_test(NAME discovery COMMAND mk_discovery_test)
+set_tests_properties(discovery PROPERTIES TIMEOUT 60)
+
+# Draws on a desktop of its own. Sync stays off.
+add_executable(mk_sync_app_test tests/sync_app_test.cpp)
+target_link_libraries(mk_sync_app_test PRIVATE mk_sync_win user32 gdi32)
+add_test(NAME sync_app COMMAND mk_sync_app_test)
+set_tests_properties(sync_app PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+
+foreach(target mk_sync_win mk_sync_test mk_node_test mk_discovery_test mk_sync_app_test)
   target_compile_definitions(${target} PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
   if(MSVC)
     target_compile_options(${target} PRIVATE /W4 /utf-8 /permissive-)
