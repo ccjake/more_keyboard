@@ -264,9 +264,10 @@ class KeyboardTest {
     @Test
     fun symbolsFinishTheComposition() {
         type("nihao")
-        tap("符号")
+        tap("数字")
         tap("1")
         expect("你好1")
+        tap("符号")
         tap("@")
         tap("更多符号")
         tap("„")
@@ -278,12 +279,13 @@ class KeyboardTest {
     @Test
     fun decimalPoint() {
         type("nihao ")
-        tap("符号")
+        tap("数字")
         "3.5".forEach { tap(it.toString()) }
         tap("字母")
-        type(".")
+        swipeUp(",")  // the full stop is above the comma
         expect("你好3.5.")
-        type("hao .")
+        type("hao ")
+        swipeUp(",")
         expect("你好3.5.好。")
     }
 
@@ -387,7 +389,9 @@ class KeyboardTest {
 
     /** Holds the modifier (the shift key) while tapping [key]; the shift key is not released in between. */
     private fun withModifier(key: String, before: () -> Unit = {}) {
-        val shift = find("大写")
+        // Touch the top edge: the bottom of the screen is the system's gesture area, which
+        // takes a second finger away from the keyboard on the emulator.
+        val shift = find("修饰键").let { Rect(it.left, it.top + 4, it.right, it.top + 4) }
         val down = SystemClock.uptimeMillis()
         touch(down, MotionEvent.ACTION_DOWN, shift)
         SystemClock.sleep(400)  // long enough for the highlight
@@ -448,12 +452,21 @@ class KeyboardTest {
         set("x")
         withModifier("a")
         expect("x")
-        // Held alone and released, it does not switch to capitals.
-        tap("大写", hold = 800)
+        // A tap holds the modifier for the next key only.
+        tap("修饰键")
+        assertNotNull(key("全选"))
+        tap("a")
+        expect("x")
+        assertEquals(null, key("全选"))
         type("h")
         expect("xh")
-        // A short tap still does.
-        tap("大写")
+        tap("修饰键")
+        tap("全选")
+        assertEquals(0 to 2, selection())
+        // The shift key is only a shift key again, also when held.
+        instrumentation.runOnMainSync { first.setSelection(2) }
+        tap("大写", hold = 800)
+        assertEquals(null, key("全选"))
         tap("H")
         expect("xhH")
     }
@@ -469,7 +482,8 @@ class KeyboardTest {
     }
 
     private fun swipeUp(description: String) {
-        val from = find(description)
+        // From the top edge of the key, clear of the system's gesture area at the bottom.
+        val from = find(description).let { Rect(it.left, it.top + 4, it.right, it.top + 4) }
         val down = SystemClock.uptimeMillis()
         touch(down, MotionEvent.ACTION_DOWN, from)
         for (step in 1..8) {
@@ -519,6 +533,50 @@ class KeyboardTest {
             ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
                 .filterIsInstance<SettingsActivity>().forEach { it.finish() }
         }
+    }
+
+    @Test
+    fun symbolsAboveTheLetters() {
+        swipeUp("q")
+        expect("1")
+        swipeUp("p")
+        expect("10")
+        tap("g", hold = 800)
+        expect("10(")
+        swipeUp("k")
+        expect("10(“")
+        swipeUp("z")
+        expect("10(“@")
+        // a, o, u and s keep their German letter on a long press; the symbol is a swipe away.
+        swipeUp("a")
+        expect("10(“@-")
+        tap("a", hold = 800)
+        expect("10(“@-ä")
+    }
+
+    @Test
+    fun spaceBesideTheSecondRow() {
+        // The second row is half a key narrower on each side; a touch there goes to a or l.
+        val q = find("q")
+        val p = find("p")
+        val row = find("a").centerY()
+        val left = q.left + q.width() / 5
+        val right = p.right - p.width() / 5
+        tap(Rect(left, row, left, row))
+        tap(Rect(right, row, right, row))
+        expect("al")
+    }
+
+    @Test
+    fun numberPad() {
+        tap("数字")
+        "123456789".forEach { tap(it.toString()) }
+        tap("0")
+        tap("+"); tap("-"); tap("*"); tap("."); tap("@")
+        expect("1234567890+-*.@")
+        tap("字母")
+        type("a")
+        expect("1234567890+-*.@a")
     }
 
     @Test

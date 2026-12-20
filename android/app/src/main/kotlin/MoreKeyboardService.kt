@@ -51,7 +51,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         super.onStartInputView(info, restarting)
         readField(info)
         applyKeyboardPrefs()
-        if (opensOnSymbols(info)) keyboard?.showSymbols() else keyboard?.showLetters()
+        if (opensOnNumbers(info)) keyboard?.showNumbers() else keyboard?.showLetters()
         refreshCandidates()
     }
 
@@ -389,7 +389,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         return cls != InputType.TYPE_CLASS_TEXT  // numbers, phone numbers, dates
     }
 
-    private fun opensOnSymbols(info: EditorInfo?): Boolean {
+    private fun opensOnNumbers(info: EditorInfo?): Boolean {
         val type = info?.inputType ?: return false
         return when (type and InputType.TYPE_MASK_CLASS) {
             InputType.TYPE_CLASS_NUMBER,

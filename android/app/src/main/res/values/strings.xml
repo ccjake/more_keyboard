@@ -9,6 +9,10 @@
     <string name="key_space">空格</string>
     <string name="key_enter">回车</string>
     <string name="key_more_symbols">更多符号</string>
+    <string name="key_numbers">数字</string>
+    <string name="key_numbers_label" translatable="false">123</string>
+    <string name="key_modifier">修饰键</string>
+    <string name="key_modifier_icon" translatable="false">⌘</string>
     <string name="key_settings">设置</string>
     <string name="key_settings_icon" translatable="false">⚙</string>
     <string name="shortcut_select_all">全选</string>
@@ -25,7 +29,7 @@
     <string name="setup_settings">设置</string>
     <string name="settings_title">设置</string>
     <string name="settings_modifier">修饰键</string>
-    <string name="settings_modifier_note">按住大写键，再按下面的字母键</string>
+    <string name="settings_modifier_note">按住回车左边的 ⌘ 修饰键，再按下面的字母键</string>
     <string name="settings_reset">恢复默认</string>
     <string name="settings_group">设备组</string>
     <string name="settings_group_open">管理设备组和剪贴板同步</string>

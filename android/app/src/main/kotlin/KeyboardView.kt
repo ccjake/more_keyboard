@@ -45,9 +45,10 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private val letterPage = LinearLayout(context)
     private val symbolPage1 = LinearLayout(context)
     private val symbolPage2 = LinearLayout(context)
+    private val numberPage = LinearLayout(context)
     private val letterKeys = ArrayList<KeyView>()
     private val insetPad = View(context)
-    private val handler = Handler(Looper.getMainLooper())
+    private var modifierKey: KeyView? = null
 
     private var qwertz = false
     private var shift = Shift.Off
@@ -61,12 +62,10 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private var navRight = 0
     private var shortcutByLetter = invert(KeyboardPrefs.DEFAULT_SHORTCUTS)
     private var modifierHold = false
+    private var modifierLatched = false
     private var modifierHighlighted = false
     private var otherKeyDuringModifier = false
-
-    private val showModifierHighlight = Runnable {
-        if (modifierHold) setModifierHighlighted(true)
-    }
+    private var modifierLatchedAtPress = false
 
     init {
         orientation = VERTICAL
@@ -75,13 +74,16 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         buildLetterPage()
         buildSymbolPage(symbolPage1, SYMBOLS_1)
         buildSymbolPage(symbolPage2, SYMBOLS_2)
+        buildNumberPage()
         addView(candidateScroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
         addView(letterPage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(symbolPage1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(symbolPage2, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(numberPage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(insetPad, LayoutParams(LayoutParams.MATCH_PARENT, 0))
         symbolPage1.visibility = GONE
         symbolPage2.visibility = GONE
+        numberPage.visibility = GONE
         applyAppearance()
         setOnApplyWindowInsetsListener { _, insets ->
             readInsets(insets)
@@ -104,11 +106,19 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     fun showLetters() {
         page = Page.Letters
+        clearModifier()
         showPage()
     }
 
     fun showSymbols() {
         page = Page.Symbols1
+        clearModifier()
+        showPage()
+    }
+
+    fun showNumbers() {
+        page = Page.Numbers
+        clearModifier()
         showPage()
     }
 
@@ -141,10 +151,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         updateKeyHeights(letterPage)
         updateKeyHeights(symbolPage1)
         updateKeyHeights(symbolPage2)
+        updateKeyHeights(numberPage)
         refreshLetterLabels()
         refreshKeyLooks(letterPage)
         refreshKeyLooks(symbolPage1)
         refreshKeyLooks(symbolPage2)
+        refreshKeyLooks(numberPage)
         for (i in candidateViews.indices) {
             if (candidateViews[i].visibility == VISIBLE) styleCandidate(candidateViews[i], i == 0)
         }
@@ -169,11 +181,6 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applyAppearance()
-    }
-
-    override fun onDetachedFromWindow() {
-        handler.removeCallbacks(showModifierHighlight)
-        super.onDetachedFromWindow()
     }
 
     private fun buildCandidates() {
@@ -216,17 +223,17 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     private fun buildLetterPage() {
         letterPage.orientation = VERTICAL
-        addLetterRow(letterPage, ROW1_QWERTY)
-        addLetterRow(letterPage, ROW2)
+        addLetterRow(letterPage, ROW1_QWERTY, ROW1_SYMBOLS, insetEnds = false)
+        addLetterRow(letterPage, ROW2, ROW2_SYMBOLS, insetEnds = true)
         val row3 = row(letterPage)
         addSpecial(row3, Special.Shift, 1.5f)
-        addLetterRowKeys(row3, ROW3)
+        addLetterRowKeys(row3, ROW3, ROW3_SYMBOLS, insetEnds = false)
         addSpecial(row3, Special.Backspace, 1.5f)
         val row4 = row(letterPage)
-        addSpecial(row4, Special.Symbols, 1.4f)
-        addChar(row4, ','.code, 1f)
-        addSpecial(row4, Special.Space, 4f)
-        addChar(row4, '.'.code, 1f)
+        addSpecial(row4, Special.Numbers, 1.4f)
+        addChar(row4, ','.code, 1f, ".")
+        addSpecial(row4, Special.Space, 3.6f)
+        modifierKey = addSpecial(row4, Special.Modifier, 1.2f)
         addSpecial(row4, Special.Enter, 1.4f)
     }
 
@@ -250,39 +257,84 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         addSpecial(bottom, Special.Enter, 1.4f)
     }
 
-    private fun addLetterRow(parent: LinearLayout, letters: String) {
-        val row = row(parent)
-        addLetterRowKeys(row, letters)
+    private fun buildNumberPage() {
+        numberPage.orientation = VERTICAL
+        addNumberRow(charKey('+'), charKey('1'), charKey('2'), charKey('3'), specialKey(Special.Backspace))
+        addNumberRow(charKey('-'), charKey('4'), charKey('5'), charKey('6'), charKey('.'))
+        addNumberRow(charKey('*'), charKey('7'), charKey('8'), charKey('9'), charKey('@'))
+        addNumberRow(
+            specialKey(Special.Letters, numberPad = true),
+            specialKey(Special.Symbols, numberPad = true),
+            charKey('0'),
+            specialKey(Special.Space),
+            specialKey(Special.Enter),
+        )
     }
 
-    private fun addLetterRowKeys(row: LinearLayout, letters: String) {
-        for (ch in letters) {
+    private fun addNumberRow(vararg keys: KeyView) {
+        val row = row(numberPage)
+        for (i in keys.indices) {
+            val key = keys[i]
+            key.layoutParams = LayoutParams(0, keyHeight, NUMBER_WEIGHTS[i])
+            bindKey(key)
+            row.addView(key)
+        }
+    }
+
+    private fun charKey(ch: Char): KeyView {
+        val key = KeyView(context)
+        key.kind = Kind.Char
+        key.codePoint = ch.code
+        return key
+    }
+
+    private fun specialKey(special: Special, numberPad: Boolean = false): KeyView {
+        val key = KeyView(context)
+        key.kind = Kind.Special
+        key.special = special
+        key.numberPad = numberPad
+        return key
+    }
+
+    private fun addLetterRow(parent: LinearLayout, letters: String, symbols: Array<String>, insetEnds: Boolean) {
+        val row = row(parent)
+        addLetterRowKeys(row, letters, symbols, insetEnds)
+    }
+
+    private fun addLetterRowKeys(row: LinearLayout, letters: String, symbols: Array<String>, insetEnds: Boolean) {
+        for (i in letters.indices) {
             val key = KeyView(context)
             key.kind = Kind.Letter
-            key.letter = ch
-            key.layoutParams = LayoutParams(0, keyHeight, 1f)
+            key.letter = letters[i]
+            key.symbol = symbols[i]
+            val wide = insetEnds && (i == 0 || i == letters.lastIndex)
+            key.wideLeft = insetEnds && i == 0
+            key.wideRight = insetEnds && i == letters.lastIndex
+            key.layoutParams = LayoutParams(0, keyHeight, if (wide) 1.5f else 1f)
             bindKey(key)
             row.addView(key)
             letterKeys.add(key)
         }
     }
 
-    private fun addChar(row: LinearLayout, codePoint: Int, weight: Float) {
+    private fun addChar(row: LinearLayout, codePoint: Int, weight: Float, symbol: String = "") {
         val key = KeyView(context)
         key.kind = Kind.Char
         key.codePoint = codePoint
+        key.symbol = symbol
         key.layoutParams = LayoutParams(0, keyHeight, weight)
         bindKey(key)
         row.addView(key)
     }
 
-    private fun addSpecial(row: LinearLayout, special: Special, weight: Float) {
+    private fun addSpecial(row: LinearLayout, special: Special, weight: Float): KeyView {
         val key = KeyView(context)
         key.kind = Kind.Special
         key.special = special
         key.layoutParams = LayoutParams(0, keyHeight, weight)
         bindKey(key)
         row.addView(key)
+        return key
     }
 
     private fun row(parent: LinearLayout): LinearLayout {
@@ -302,6 +354,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         letterPage.visibility = if (page == Page.Letters) VISIBLE else GONE
         symbolPage1.visibility = if (page == Page.Symbols1) VISIBLE else GONE
         symbolPage2.visibility = if (page == Page.Symbols2) VISIBLE else GONE
+        numberPage.visibility = if (page == Page.Numbers) VISIBLE else GONE
     }
 
     private fun refreshLetterLabels() {
@@ -391,11 +444,19 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                         key.contentDescription = context.getString(R.string.key_backspace)
                     }
                     Special.Symbols -> {
-                        key.label = "?123"
+                        key.label = if (key.numberPad) {
+                            context.getString(R.string.key_symbols)
+                        } else {
+                            "?123"
+                        }
                         key.contentDescription = context.getString(R.string.key_symbols)
                     }
                     Special.Letters -> {
-                        key.label = "ABC"
+                        key.label = if (key.numberPad) {
+                            context.getString(R.string.key_letters)
+                        } else {
+                            "ABC"
+                        }
                         key.contentDescription = context.getString(R.string.key_letters)
                     }
                     Special.Space -> {
@@ -409,6 +470,14 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     Special.MoreSymbols -> {
                         key.label = "=\\<"
                         key.contentDescription = context.getString(R.string.key_more_symbols)
+                    }
+                    Special.Numbers -> {
+                        key.label = context.getString(R.string.key_numbers_label)
+                        key.contentDescription = context.getString(R.string.key_numbers)
+                    }
+                    Special.Modifier -> {
+                        key.label = context.getString(R.string.key_modifier_icon)
+                        key.contentDescription = context.getString(R.string.key_modifier)
                     }
                     null -> {}
                 }
@@ -485,14 +554,13 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     internal fun onKeyDown(key: KeyView) {
         val before = touched
         touched = key
-        if (key.special == Special.Shift) beginModifierHold()
-        if (modifierHold && key.special != Special.Shift) {
+        if (key.special == Special.Modifier) beginModifierHold()
+        if (modifierHold && key.special != Special.Modifier) {
             otherKeyDuringModifier = true
-            setModifierHighlighted(true)
         }
         if (before !== key) {
-            val holdShift = before?.special == Special.Shift && modifierHold
-            if (!holdShift) before?.typeNow()
+            val holdModifier = before?.special == Special.Modifier && modifierHold
+            if (!holdModifier) before?.typeNow()
         }
     }
 
@@ -500,28 +568,40 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         if (touched === key) touched = null
     }
 
-    internal fun onShiftReleased(tappedInside: Boolean, duration: Long) {
-        val tap = tappedInside && !otherKeyDuringModifier &&
-            duration < ViewConfiguration.getLongPressTimeout()
+    internal fun onModifierReleased(tappedInside: Boolean) {
+        val tap = tappedInside && !otherKeyDuringModifier
+        val endLatch = modifierLatchedAtPress
         endModifierHold()
-        if (tap) tapShift()
+        if (tap) {
+            modifierLatched = !endLatch
+            setModifierHighlighted(modifierLatched)
+        } else {
+            modifierLatched = false
+            setModifierHighlighted(false)
+        }
     }
 
-    internal fun onShiftCancelled() {
+    internal fun onModifierCancelled() {
         endModifierHold()
+        modifierLatched = false
+        setModifierHighlighted(false)
     }
 
-    internal fun isModifierHold(): Boolean = modifierHold
+    internal fun isModifierHold(): Boolean = modifierHold || modifierLatched
 
     internal fun isModifierHighlighted(): Boolean = modifierHighlighted
 
     internal fun shortcutFor(letter: Char): Shortcut? = shortcutByLetter[letter]
 
     internal fun onKeyTap(key: KeyView) {
-        if (modifierHold) {
+        if (modifierHold || modifierLatched) {
             if (key.kind == Kind.Letter) {
                 val shortcut = shortcutByLetter[key.letter]
                 if (shortcut != null) listener?.onShortcut(shortcut)
+            }
+            if (modifierLatched && !modifierHold) {
+                modifierLatched = false
+                setModifierHighlighted(false)
             }
             return
         }
@@ -538,10 +618,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             Kind.Special -> when (key.special) {
                 Special.Shift -> tapShift()
                 Special.Backspace -> listener?.onBackspace()
-                Special.Symbols -> {
-                    page = Page.Symbols1
-                    showPage()
-                }
+                Special.Symbols -> showSymbols()
                 Special.Letters -> showLetters()
                 Special.Space -> listener?.onSpace()
                 Special.Enter -> listener?.onEnter()
@@ -549,21 +626,51 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     page = if (page == Page.Symbols1) Page.Symbols2 else Page.Symbols1
                     showPage()
                 }
+                Special.Numbers -> showNumbers()
+                Special.Modifier -> {
+                    modifierLatched = !modifierLatched
+                    setModifierHighlighted(modifierLatched)
+                }
                 null -> {}
             }
         }
     }
 
-    internal fun onKeyLongPress(key: KeyView): Boolean {
-        if (modifierHold) return false
-        if (key.kind == Kind.Letter) {
-            val extra = longPressLetter(key.letter) ?: return false
-            key.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            listener?.onCodePoint(extra)
-            if (shift == Shift.Once) {
-                shift = Shift.Off
-                refreshLetterLabels()
+    internal fun onKeySymbol(key: KeyView) {
+        if (modifierHold || modifierLatched) {
+            if (modifierLatched && !modifierHold) {
+                modifierLatched = false
+                setModifierHighlighted(false)
             }
+            return
+        }
+        if (key.symbol.isEmpty()) return
+        listener?.onCodePoint(key.symbol.codePointAt(0))
+    }
+
+    internal fun onKeyLongPress(key: KeyView): Boolean {
+        if (modifierHold || modifierLatched) return false
+        if (key.kind == Kind.Letter) {
+            val extra = longPressLetter(key.letter)
+            if (extra != null) {
+                key.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                listener?.onCodePoint(extra)
+                if (shift == Shift.Once) {
+                    shift = Shift.Off
+                    refreshLetterLabels()
+                }
+                return true
+            }
+            if (key.symbol.isNotEmpty()) {
+                key.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                listener?.onCodePoint(key.symbol.codePointAt(0))
+                return true
+            }
+            return false
+        }
+        if (key.kind == Kind.Char && key.symbol.isNotEmpty()) {
+            key.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            listener?.onCodePoint(key.symbol.codePointAt(0))
             return true
         }
         if (key.special == Special.Space) {
@@ -576,22 +683,31 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     private fun beginModifierHold() {
         modifierHold = true
+        modifierLatchedAtPress = modifierLatched
         otherKeyDuringModifier = false
-        handler.removeCallbacks(showModifierHighlight)
-        handler.postDelayed(showModifierHighlight, MODIFIER_HIGHLIGHT_MS)
+        setModifierHighlighted(true)
     }
 
     private fun endModifierHold() {
-        handler.removeCallbacks(showModifierHighlight)
         modifierHold = false
+        otherKeyDuringModifier = false
+    }
+
+    private fun clearModifier() {
+        modifierHold = false
+        modifierLatched = false
         otherKeyDuringModifier = false
         setModifierHighlighted(false)
     }
 
     private fun setModifierHighlighted(on: Boolean) {
-        if (modifierHighlighted == on) return
+        if (modifierHighlighted == on) {
+            modifierKey?.invalidate()
+            return
+        }
         modifierHighlighted = on
         for (key in letterKeys) refreshKey(key)
+        modifierKey?.invalidate()
     }
 
     private fun tapShift() {
@@ -622,10 +738,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    internal enum class Page { Letters, Symbols1, Symbols2 }
+    internal enum class Page { Letters, Symbols1, Symbols2, Numbers }
     internal enum class Shift { Off, Once, Locked }
     internal enum class Kind { Letter, Char, Special }
-    internal enum class Special { Shift, Backspace, Symbols, Letters, Space, Enter, MoreSymbols }
+    internal enum class Special {
+        Shift, Backspace, Symbols, Letters, Space, Enter, MoreSymbols, Numbers, Modifier,
+    }
 
     internal class KeyView(context: Context) : View(context) {
         var owner: KeyboardView? = null
@@ -635,6 +753,10 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         var codePoint = 0
         var label = ""
         var hint = ""
+        var symbol = ""
+        var wideLeft = false
+        var wideRight = false
+        var numberPad = false
 
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -647,7 +769,6 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         private var longFired = false
         private var repeating = false
         private var swipeArmed = false
-        private var downAt = 0L
         private var downY = 0f
 
         private val longPress = Runnable {
@@ -682,15 +803,20 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         override fun onDraw(canvas: Canvas) {
             val owner = owner ?: return
             val inset = owner.dp(3).toFloat()
-            rect.set(inset, inset, width - inset, height - inset)
+            val left = if (wideLeft) width / 3f + inset else inset
+            val right = if (wideRight) width * 2f / 3f - inset else width - inset
+            rect.set(left, inset, right, height - inset)
             val night = owner.night
             val specialKey = kind == Kind.Special && special != Special.Space
             val highlighted = owner.isModifierHighlighted()
             val shortcut = if (kind == Kind.Letter) owner.shortcutFor(letter) else null
             val dimmed = highlighted && kind == Kind.Letter && shortcut == null
+            val modifierOn = special == Special.Modifier && highlighted
             fill.color = when {
                 swipeArmed && night -> 0xFF8A3A32.toInt()
                 swipeArmed -> 0xFFE0A090.toInt()
+                modifierOn && night -> 0xFF4A6274.toInt()
+                modifierOn -> 0xFFB7C9D6.toInt()
                 pressedInside && night -> 0xFF5A5A5A.toInt()
                 pressedInside -> 0xFFD0D0D0.toInt()
                 highlighted && shortcut != null && night -> 0xFF4A6274.toInt()
@@ -712,21 +838,29 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                 else -> 0xFF1A1A1A.toInt()
             }
             val shortcutLabel = highlighted && shortcut != null
+            val shown = if (swipeArmed && symbol.isNotEmpty()) symbol else label
             textPaint.textSize = owner.dp(
                 when {
                     shortcutLabel -> 12
-                    label.length > 1 -> 14
+                    shown.length > 1 -> 14
                     else -> 20
                 },
             ).toFloat()
             textPaint.textAlign = Paint.Align.CENTER
             val textY = height / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
-            canvas.drawText(label, width / 2f, textY, textPaint)
-            if (hint.isNotEmpty()) {
+            val midX = (left + right) / 2f
+            canvas.drawText(shown, midX, textY, textPaint)
+            if (hint.isNotEmpty() && !swipeArmed) {
                 hintPaint.color = if (night) 0xFFB0B0B0.toInt() else 0xFF666666.toInt()
                 hintPaint.textSize = owner.dp(10).toFloat()
                 hintPaint.textAlign = Paint.Align.RIGHT
-                canvas.drawText(hint, width - inset - owner.dp(4), inset + owner.dp(12), hintPaint)
+                canvas.drawText(hint, right - owner.dp(4), inset + owner.dp(12), hintPaint)
+            }
+            if (symbol.isNotEmpty() && !highlighted && !swipeArmed) {
+                hintPaint.color = if (night) 0xFFB0B0B0.toInt() else 0xFF666666.toInt()
+                hintPaint.textSize = owner.dp(10).toFloat()
+                hintPaint.textAlign = Paint.Align.CENTER
+                canvas.drawText(symbol, midX, inset + owner.dp(12), hintPaint)
             }
         }
 
@@ -738,7 +872,6 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     longFired = false
                     repeating = false
                     swipeArmed = false
-                    downAt = SystemClock.uptimeMillis()
                     downY = event.y
                     isPressed = true
                     invalidate()
@@ -760,13 +893,16 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                         repeating = false
                         keyHandler.removeCallbacks(repeatBackspace)
                     }
-                    if (special == Special.Backspace) updateSwipe(event.y)
+                    if (special == Special.Backspace) {
+                        updateBackspaceSwipe(event.y)
+                    } else if (symbol.isNotEmpty()) {
+                        updateSymbolSwipe(event.y)
+                    }
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
                     owner?.onKeyReleased(this)
                     keyHandler.removeCallbacks(longPress)
-                    val duration = SystemClock.uptimeMillis() - downAt
                     val fire = pressedInside && !longFired && !repeating
                     val armed = swipeArmed
                     pressedInside = false
@@ -775,12 +911,16 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     swipeArmed = false
                     keyHandler.removeCallbacks(repeatBackspace)
                     invalidate()
-                    if (special == Special.Shift) {
-                        owner?.onShiftReleased(fire, duration)
+                    if (special == Special.Modifier) {
+                        owner?.onModifierReleased(fire)
                         return true
                     }
                     if (armed) {
-                        if (owner?.isModifierHold() != true) owner?.listener?.onDeleteBefore()
+                        if (special == Special.Backspace) {
+                            if (owner?.isModifierHold() != true) owner?.listener?.onDeleteBefore()
+                        } else {
+                            owner?.onKeySymbol(this)
+                        }
                         return true
                     }
                     if (fire) {
@@ -797,7 +937,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     repeating = false
                     swipeArmed = false
                     invalidate()
-                    if (special == Special.Shift) owner?.onShiftCancelled()
+                    if (special == Special.Modifier) owner?.onModifierCancelled()
                     return true
                 }
             }
@@ -807,9 +947,16 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         fun typeNow() {
             keyHandler.removeCallbacks(longPress)
             keyHandler.removeCallbacks(repeatBackspace)
-            if (pressedInside && !longFired) performClick()
+            if (!longFired) {
+                if (swipeArmed && symbol.isNotEmpty()) {
+                    owner?.onKeySymbol(this)
+                } else if (pressedInside) {
+                    performClick()
+                }
+            }
             longFired = true  // nothing more on release
             repeating = false
+            swipeArmed = false
         }
 
         override fun performClick(): Boolean {
@@ -824,9 +971,22 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             super.onDetachedFromWindow()
         }
 
-        private fun updateSwipe(y: Float) {
+        private fun updateBackspaceSwipe(y: Float) {
             val owner = owner ?: return
             val armed = y < 0f && downY - y > owner.dp(SWIPE_ARM_DP)
+            if (armed == swipeArmed) return
+            swipeArmed = armed
+            if (armed) {
+                keyHandler.removeCallbacks(longPress)
+                repeating = false
+                keyHandler.removeCallbacks(repeatBackspace)
+            }
+            invalidate()
+        }
+
+        private fun updateSymbolSwipe(y: Float) {
+            val owner = owner ?: return
+            val armed = downY - y > owner.dp(SYMBOL_SWIPE_ARM_DP)
             if (armed == swipeArmed) return
             swipeArmed = armed
             if (armed) {
@@ -842,13 +1002,17 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         const val CANDIDATE_POOL = 48
         const val BACKSPACE_DELAY_MS = 400L
         const val BACKSPACE_REPEAT_MS = 50L
-        const val MODIFIER_HIGHLIGHT_MS = 200L
         const val SWIPE_ARM_DP = 40
+        const val SYMBOL_SWIPE_ARM_DP = 28
         const val ROW1_QWERTY = "qwertyuiop"
         const val ROW1_QWERTZ = "qwertzuiop"
         const val ROW2 = "asdfghjkl"
         const val ROW3 = "zxcvbnm"
         const val ROW3_QWERTZ = "yxcvbnm"
+        val ROW1_SYMBOLS = arrayOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+        val ROW2_SYMBOLS = arrayOf("-", "/", ":", ";", "(", ")", "~", "\u201C", "\u201D")
+        val ROW3_SYMBOLS = arrayOf("@", ".", "#", "\u3001", "?", "!", "\u2026")
+        val NUMBER_WEIGHTS = floatArrayOf(1f, 1.4f, 1.4f, 1.4f, 1.2f)
         val SYMBOLS_1 = arrayOf(
             "1234567890",
             "@€&-+()/\"'",
