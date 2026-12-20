@@ -1,0 +1,609 @@
+#include "pinyin.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+
+namespace mk {
+namespace detail {
+namespace {
+
+constexpr std::uint8_t kUe = 26;
+
+bool chineseUnitsOk(const std::vector<Unit>& units) {
+  for (const Unit& u : units) {
+    if (u.kind == UnitKind::Other || u.kind == UnitKind::UmlA || u.kind == UnitKind::UmlO ||
+        u.kind == UnitKind::SharpS) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string normalizeSyllable(std::string_view raw) {
+  std::string out;
+  std::size_t i = 0;
+  while (i < raw.size()) {
+    unsigned char c = static_cast<unsigned char>(raw[i]);
+    if (c < 0x80) {
+      if (!isAsciiLetter(c)) return {};
+      out.push_back(asciiLower(c));
+      ++i;
+      continue;
+    }
+    if (c == 0xC3 && i + 1 < raw.size()) {
+      unsigned char c1 = static_cast<unsigned char>(raw[i + 1]);
+      if (c1 == 0xBC || c1 == 0x9C) {
+        out.append("\xC3\xBC");
+        i += 2;
+        continue;
+      }
+    }
+    return {};
+  }
+  return out;
+}
+
+bool packSyllable(const std::string& syl, std::vector<std::uint8_t>& out) {
+  out.clear();
+  std::size_t i = 0;
+  while (i < syl.size()) {
+    unsigned char c = static_cast<unsigned char>(syl[i]);
+    if (c < 0x80) {
+      if (!isAsciiLetter(c)) return false;
+      char low = asciiLower(c);
+      out.push_back(low == 'v' ? kUe : static_cast<std::uint8_t>(low - 'a'));
+      ++i;
+      continue;
+    }
+    if (c == 0xC3 && i + 1 < syl.size()) {
+      unsigned char c1 = static_cast<unsigned char>(syl[i + 1]);
+      if (c1 == 0xBC || c1 == 0x9C) {
+        out.push_back(kUe);
+        i += 2;
+        continue;
+      }
+    }
+    return false;
+  }
+  return !out.empty();
+}
+
+bool unitMatchesLetter(std::uint8_t letter, const Unit& u) {
+  if (letter == kUe) {
+    return u.kind == UnitKind::UmlU || (u.kind == UnitKind::Letter && u.letter == 'v');
+  }
+  return u.kind == UnitKind::Letter && u.letter == static_cast<char>('a' + letter);
+}
+
+bool coversWhole(const std::vector<Unit>& units, std::size_t endUnit) {
+  if (endUnit == units.size()) return true;
+  for (std::size_t p = endUnit; p < units.size(); ++p) {
+    if (units[p].kind != UnitKind::Sep) return false;
+  }
+  return true;
+}
+
+constexpr std::uint64_t kHashBase = 1099511628211ull;
+
+std::uint64_t extendHash(std::uint64_t hash, std::string_view text) {
+  for (unsigned char c : text) hash = hash * kHashBase + c;
+  return hash;
+}
+
+}  // namespace
+
+bool PinyinDict::parseSyllables(std::string_view field, std::vector<std::string>& out) {
+  out.clear();
+  std::size_t i = 0;
+  while (i < field.size()) {
+    while (i < field.size() && (field[i] == ' ' || field[i] == '\t')) ++i;
+    if (i >= field.size()) break;
+    std::size_t j = i;
+    while (j < field.size() && field[j] != ' ' && field[j] != '\t') ++j;
+    std::string syl = normalizeSyllable(field.substr(i, j - i));
+    if (syl.empty()) return false;
+    out.push_back(std::move(syl));
+    i = j;
+  }
+  return !out.empty();
+}
+
+void PinyinDict::ingest(std::vector<Incoming> extra) {
+  std::unordered_map<std::string, std::uint16_t> sylIds;
+  sylIds.reserve(syllables_.size() + 64);
+  for (std::size_t i = 0; i < syllables_.size(); ++i) {
+    sylIds.emplace(syllables_[i], static_cast<std::uint16_t>(i));
+  }
+
+  auto makeKey = [&](const std::string& text, const std::vector<std::uint16_t>& ids) {
+    std::string key = text;
+    key.push_back('\t');
+    for (std::uint16_t id : ids) {
+      key.append(syllables_[id]);
+      key.push_back(' ');
+    }
+    return key;
+  };
+
+  std::unordered_map<std::string, int> index;
+  index.reserve(entries_.size() + extra.size());
+  for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
+    const Entry& e = entries_[static_cast<std::size_t>(i)];
+    std::vector<std::uint16_t> ids;
+    ids.reserve(e.sylCount);
+    for (std::uint16_t s = 0; s < e.sylCount; ++s) ids.push_back(entrySyls_[e.sylOff + s]);
+    index.emplace(makeKey(e.text, ids), i);
+  }
+
+  for (Incoming& in : extra) {
+    std::vector<std::uint16_t> ids;
+    ids.reserve(in.syllables.size());
+    for (const std::string& syl : in.syllables) {
+      auto it = sylIds.find(syl);
+      if (it == sylIds.end()) {
+        std::uint16_t id = static_cast<std::uint16_t>(syllables_.size());
+        sylIds.emplace(syl, id);
+        syllables_.push_back(syl);
+        ids.push_back(id);
+      } else {
+        ids.push_back(it->second);
+      }
+    }
+    std::string key = makeKey(in.text, ids);
+    auto found = index.find(key);
+    if (found != index.end()) {
+      Entry& dst = entries_[static_cast<std::size_t>(found->second)];
+      if (dst.count > UINT64_MAX - in.count) dst.count = UINT64_MAX;
+      else dst.count += in.count;
+    } else {
+      Entry e;
+      e.text = std::move(in.text);
+      e.sylOff = static_cast<std::uint32_t>(entrySyls_.size());
+      e.sylCount = static_cast<std::uint16_t>(ids.size());
+      e.count = in.count;
+      entrySyls_.insert(entrySyls_.end(), ids.begin(), ids.end());
+      index.emplace(std::move(key), static_cast<int>(entries_.size()));
+      entries_.push_back(std::move(e));
+    }
+    if (total_ > UINT64_MAX - in.count) total_ = UINT64_MAX;
+    else total_ += in.count;
+  }
+}
+
+int PinyinDict::childOf(int node, std::uint16_t syl) const {
+  const Node& n = nodes_[static_cast<std::size_t>(node)];
+  int lo = 0;
+  int hi = static_cast<int>(n.edgeCount);
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    const Edge& e = edges_[n.edgeOff + static_cast<std::uint32_t>(mid)];
+    if (e.syl < syl) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo < static_cast<int>(n.edgeCount)) {
+    const Edge& e = edges_[n.edgeOff + static_cast<std::uint32_t>(lo)];
+    if (e.syl == syl) return static_cast<int>(e.child);
+  }
+  return -1;
+}
+
+void PinyinDict::rebuild() {
+  nodes_.clear();
+  edges_.clear();
+  words_.clear();
+  sylLetters_.clear();
+  sylLen_.clear();
+  sylOff_.clear();
+
+  std::vector<std::uint8_t> packed;
+  for (const std::string& syl : syllables_) {
+    packSyllable(syl, packed);
+    sylOff_.push_back(static_cast<std::uint32_t>(sylLetters_.size()));
+    sylLen_.push_back(static_cast<std::uint8_t>(packed.size()));
+    sylLetters_.insert(sylLetters_.end(), packed.begin(), packed.end());
+  }
+
+  if (entries_.empty()) return;
+
+  std::vector<int> order(entries_.size());
+  for (int i = 0; i < static_cast<int>(entries_.size()); ++i) order[static_cast<std::size_t>(i)] = i;
+  auto keyLess = [&](int a, int b) {
+    const Entry& ea = entries_[static_cast<std::size_t>(a)];
+    const Entry& eb = entries_[static_cast<std::size_t>(b)];
+    std::uint16_t n = std::min(ea.sylCount, eb.sylCount);
+    for (std::uint16_t i = 0; i < n; ++i) {
+      std::uint16_t sa = entrySyls_[ea.sylOff + i];
+      std::uint16_t sb = entrySyls_[eb.sylOff + i];
+      if (sa != sb) return sa < sb;
+    }
+    if (ea.sylCount != eb.sylCount) return ea.sylCount < eb.sylCount;
+    return a < b;
+  };
+  std::sort(order.begin(), order.end(), keyLess);
+
+  struct Frame {
+    int node;
+    int begin;
+    int end;
+    int depth;
+  };
+  nodes_.push_back(Node{});
+  std::vector<Frame> queue;
+  queue.push_back(Frame{0, 0, static_cast<int>(order.size()), 0});
+
+  for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+    Frame fr = queue[qi];
+    const std::uint32_t edgeOff = static_cast<std::uint32_t>(edges_.size());
+    const std::uint32_t wordOff = static_cast<std::uint32_t>(words_.size());
+    int i = fr.begin;
+    while (i < fr.end) {
+      const Entry& e = entries_[static_cast<std::size_t>(order[static_cast<std::size_t>(i)])];
+      if (static_cast<int>(e.sylCount) == fr.depth) {
+        words_.push_back(order[static_cast<std::size_t>(i)]);
+        ++i;
+        continue;
+      }
+      std::uint16_t syl = entrySyls_[e.sylOff + static_cast<std::uint32_t>(fr.depth)];
+      int j = i + 1;
+      while (j < fr.end) {
+        const Entry& e2 = entries_[static_cast<std::size_t>(order[static_cast<std::size_t>(j)])];
+        if (static_cast<int>(e2.sylCount) <= fr.depth) break;
+        if (entrySyls_[e2.sylOff + static_cast<std::uint32_t>(fr.depth)] != syl) break;
+        ++j;
+      }
+      int child = static_cast<int>(nodes_.size());
+      nodes_.push_back(Node{});
+      edges_.push_back(Edge{syl, static_cast<std::uint32_t>(child)});
+      queue.push_back(Frame{child, i, j, fr.depth + 1});
+      i = j;
+    }
+    std::sort(words_.begin() + static_cast<std::ptrdiff_t>(wordOff), words_.end(),
+              [&](int a, int b) {
+                const Entry& ea = entries_[static_cast<std::size_t>(a)];
+                const Entry& eb = entries_[static_cast<std::size_t>(b)];
+                if (ea.count != eb.count) return ea.count > eb.count;
+                return ea.text < eb.text;
+              });
+    Node& node = nodes_[static_cast<std::size_t>(fr.node)];
+    node.edgeOff = edgeOff;
+    node.wordOff = wordOff;
+    node.edgeCount = static_cast<std::uint32_t>(edges_.size()) - edgeOff;
+    node.wordCount = static_cast<std::uint32_t>(words_.size()) - wordOff;
+  }
+}
+
+void PinyinDict::collectFrom(const std::vector<Unit>& units, std::size_t start, bool allowIncomplete,
+                             const std::vector<std::vector<SylMatch>>& complete,
+                             const std::vector<std::vector<std::uint16_t>>& prefixes,
+                             const std::vector<char>& suffixClean, std::vector<Match>& out) const {
+  out.clear();
+  if (nodes_.empty() || start >= units.size()) return;
+  if (units[start].kind == UnitKind::Sep) return;
+
+  struct State {
+    int node;
+    std::size_t pos;
+    int syllables;
+    bool afterSep;
+  };
+  std::vector<State> stack;
+  stack.push_back(State{0, start, 0, false});
+  auto keyOf = [&](int node, std::size_t pos, bool afterSep) {
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(node)) << 32) |
+           (static_cast<std::uint64_t>(pos) << 1) | (afterSep ? 1ull : 0ull);
+  };
+  std::unordered_set<std::uint64_t> seenKeys;
+  auto already = [&](std::uint64_t k) { return !seenKeys.insert(k).second; };
+
+  while (!stack.empty()) {
+    State st = stack.back();
+    stack.pop_back();
+    if (already(keyOf(st.node, st.pos, st.afterSep))) continue;
+
+    if (st.syllables > 0 && !st.afterSep) {
+      const Node& node = nodes_[static_cast<std::size_t>(st.node)];
+      for (std::uint32_t w = 0; w < node.wordCount; ++w) {
+        out.push_back(Match{words_[node.wordOff + w], st.pos, false});
+      }
+    }
+
+    if (st.pos == units.size()) continue;
+
+    if (units[st.pos].kind == UnitKind::Sep) {
+      if (st.syllables > 0 && !st.afterSep) {
+        stack.push_back(State{st.node, st.pos + 1, st.syllables, true});
+      }
+      continue;
+    }
+
+    for (const SylMatch& m : complete[st.pos]) {
+      int child = childOf(st.node, m.id);
+      if (child >= 0) stack.push_back(State{child, m.end, st.syllables + 1, false});
+    }
+
+    if (allowIncomplete && suffixClean[st.pos]) {
+      for (std::uint16_t syl : prefixes[st.pos]) {
+        int child = childOf(st.node, syl);
+        if (child < 0) continue;
+        const Node& node = nodes_[static_cast<std::size_t>(child)];
+        for (std::uint32_t w = 0; w < node.wordCount; ++w) {
+          out.push_back(Match{words_[node.wordOff + w], units.size(), true});
+        }
+      }
+    }
+  }
+}
+
+std::size_t PinyinDict::consumedBytes(const std::vector<Unit>& units, std::size_t endUnit,
+                                      std::size_t inputSize) const {
+  if (endUnit >= units.size()) return inputSize;
+  std::size_t bytes = units[endUnit].bytePos;
+  if (units[endUnit].kind == UnitKind::Sep) {
+    if (endUnit + 1 >= units.size()) return inputSize;
+    bytes = units[endUnit + 1].bytePos;
+  }
+  return bytes;
+}
+
+void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, std::size_t limit,
+                       std::vector<ChineseHit>& out) const {
+  out.clear();
+  if (entries_.empty() || units.empty() || !chineseUnitsOk(units) || nodes_.empty()) return;
+
+  const std::size_t n = units.size();
+  std::vector<std::vector<SylMatch>> complete(n);
+  std::vector<std::vector<std::uint16_t>> prefixes(n);
+  std::vector<char> suffixClean(n, 0);
+  bool clean = true;
+  for (std::size_t pos = n; pos-- > 0;) {
+    if (units[pos].kind == UnitKind::Sep) clean = false;
+    suffixClean[pos] = clean ? 1 : 0;
+  }
+  for (std::size_t pos = 0; pos < n; ++pos) {
+    if (units[pos].kind == UnitKind::Sep) continue;
+    for (std::size_t sid = 0; sid < sylLen_.size(); ++sid) {
+      std::uint16_t id = static_cast<std::uint16_t>(sid);
+      std::uint8_t len = sylLen_[sid];
+      std::uint32_t off = sylOff_[sid];
+      bool full = true;
+      if (pos + len > n) full = false;
+      std::size_t matched = 0;
+      for (; matched < len && pos + matched < n; ++matched) {
+        if (units[pos + matched].kind == UnitKind::Sep) {
+          full = false;
+          break;
+        }
+        if (!unitMatchesLetter(sylLetters_[off + matched], units[pos + matched])) {
+          full = false;
+          break;
+        }
+      }
+      if (full && matched == len) {
+        complete[pos].push_back(SylMatch{id, static_cast<std::uint32_t>(pos + len)});
+      } else if (suffixClean[pos] && matched > 0 && matched < len && pos + matched == n) {
+        prefixes[pos].push_back(id);
+      }
+    }
+  }
+
+  const double total = total_ > 0 ? static_cast<double>(total_) : 1.0;
+  std::vector<Match> matches;
+  collectFrom(units, 0, true, complete, prefixes, suffixClean, matches);
+  for (const Match& m : matches) {
+    const Entry& e = entries_[static_cast<std::size_t>(m.entry)];
+    ChineseHit hit;
+    hit.text = e.text;
+    hit.count = e.count;
+    hit.consumed = inputSize;
+    hit.pathScore = std::log(static_cast<double>(e.count) / total);
+    if (m.incomplete) {
+      hit.kind = ZhKind::Completion;
+      out.push_back(std::move(hit));
+    } else if (coversWhole(units, m.endUnit)) {
+      hit.kind = ZhKind::Exact;
+      out.push_back(std::move(hit));
+    } else {
+      hit.kind = ZhKind::Partial;
+      hit.consumed = consumedBytes(units, m.endUnit, inputSize);
+      if (hit.consumed > 0 && hit.consumed < inputSize) out.push_back(std::move(hit));
+    }
+  }
+
+  (void)limit;
+  constexpr std::size_t beam = 4;
+  constexpr std::size_t maxSentences = 3;
+
+  struct DpMatch {
+    int entry = 0;
+    std::size_t endUnit = 0;
+    double logp = 0.0;
+  };
+  std::vector<std::vector<DpMatch>> from(n);
+  auto pruneMatches = [&](std::vector<Match>& src, std::vector<DpMatch>& dst) {
+    dst.clear();
+    std::vector<Match> kept;
+    for (const Match& m : src) {
+      if (!m.incomplete) kept.push_back(m);
+      else if (m.endUnit == n) kept.push_back(m);
+    }
+    std::sort(kept.begin(), kept.end(), [](const Match& a, const Match& b) {
+      if (a.endUnit != b.endUnit) return a.endUnit < b.endUnit;
+      return a.entry < b.entry;
+    });
+    for (std::size_t i = 0; i < kept.size();) {
+      std::size_t j = i + 1;
+      while (j < kept.size() && kept[j].endUnit == kept[i].endUnit) ++j;
+      std::vector<Match> group(kept.begin() + static_cast<std::ptrdiff_t>(i),
+                               kept.begin() + static_cast<std::ptrdiff_t>(j));
+      std::sort(group.begin(), group.end(), [&](const Match& a, const Match& b) {
+        const Entry& ea = entries_[static_cast<std::size_t>(a.entry)];
+        const Entry& eb = entries_[static_cast<std::size_t>(b.entry)];
+        if (ea.count != eb.count) return ea.count > eb.count;
+        return ea.text < eb.text;
+      });
+      std::unordered_set<std::string> seenText;
+      std::size_t taken = 0;
+      for (const Match& m : group) {
+        const Entry& e = entries_[static_cast<std::size_t>(m.entry)];
+        if (!seenText.insert(e.text).second) continue;
+        dst.push_back(DpMatch{m.entry, m.endUnit, std::log(static_cast<double>(e.count) / total)});
+        if (++taken >= beam) break;
+      }
+      i = j;
+    }
+  };
+
+  std::vector<char> reachable(n + 1, 0);
+  reachable[0] = 1;
+  std::vector<Match> scratch;
+  for (std::size_t i = 0; i < n; ++i) {
+    if (!reachable[i]) continue;
+    if (units[i].kind == UnitKind::Sep) {
+      if (i + 1 <= n) reachable[i + 1] = 1;
+      continue;
+    }
+    if (i == 0) scratch = matches;
+    else collectFrom(units, i, true, complete, prefixes, suffixClean, scratch);
+    pruneMatches(scratch, from[i]);
+    for (const DpMatch& m : from[i]) {
+      if (m.endUnit <= n) reachable[m.endUnit] = 1;
+    }
+  }
+
+  std::vector<char> canReach(n + 1, 0);
+  canReach[n] = 1;
+  for (std::size_t i = n; i-- > 0;) {
+    if (units[i].kind == UnitKind::Sep && canReach[i + 1]) canReach[i] = 1;
+    for (const DpMatch& m : from[i]) {
+      if (m.endUnit <= n && canReach[m.endUnit]) canReach[i] = 1;
+    }
+  }
+
+  struct Hyp {
+    double score = 0.0;
+    int entry = -1;
+    int prevPos = -1;
+    int prevIndex = -1;
+    int entries = 0;
+    int order = 0;
+    std::uint32_t textLen = 0;
+    std::uint64_t hash = 0;
+  };
+  std::vector<std::vector<Hyp>> hyps(n + 1);
+  int nextOrder = 1;
+  hyps[0].push_back(Hyp{});
+
+  auto betterHyp = [](const Hyp& a, const Hyp& b) {
+    if (a.score != b.score) return a.score > b.score;
+    if (a.entries != b.entries) return a.entries < b.entries;
+    return a.order < b.order;
+  };
+
+  auto buildText = [&](const Hyp& h) {
+    std::vector<int> ids;
+    Hyp cur = h;
+    while (cur.entry >= 0) {
+      ids.push_back(cur.entry);
+      if (cur.prevPos < 0 || cur.prevIndex < 0) break;
+      const std::vector<Hyp>& prevList = hyps[static_cast<std::size_t>(cur.prevPos)];
+      if (static_cast<std::size_t>(cur.prevIndex) >= prevList.size()) break;
+      cur = prevList[static_cast<std::size_t>(cur.prevIndex)];
+    }
+    std::string text;
+    for (int i = static_cast<int>(ids.size()) - 1; i >= 0; --i) {
+      text += entries_[static_cast<std::size_t>(ids[static_cast<std::size_t>(i)])].text;
+    }
+    return text;
+  };
+
+  auto insertSorted = [&](std::vector<Hyp>& list, Hyp h) {
+    std::size_t at = list.size();
+    for (std::size_t i = 0; i < list.size(); ++i) {
+      if (betterHyp(h, list[i])) {
+        at = i;
+        break;
+      }
+    }
+    list.insert(list.begin() + static_cast<std::ptrdiff_t>(at), h);
+  };
+
+  auto addHyp = [&](std::size_t pos, Hyp h) {
+    if (!canReach[pos]) return;
+    if (pos == n && h.entries == 1) return;
+    auto& list = hyps[pos];
+    if (list.size() >= beam) {
+      const Hyp& worst = list.back();
+      if (h.score < worst.score) return;
+      if (h.score == worst.score && h.entries >= worst.entries) return;
+    }
+    for (std::size_t i = 0; i < list.size(); ++i) {
+      if (list[i].textLen != h.textLen || list[i].hash != h.hash) continue;
+      if (buildText(list[i]) != buildText(h)) continue;
+      if (h.score > list[i].score || (h.score == list[i].score && h.entries < list[i].entries)) {
+        h.order = list[i].order;
+        list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
+        insertSorted(list, h);
+      }
+      return;
+    }
+    h.order = nextOrder++;
+    insertSorted(list, h);
+    if (list.size() > beam) list.pop_back();
+  };
+
+  for (std::size_t i = 0; i < n; ++i) {
+    if (!canReach[i] || hyps[i].empty()) continue;
+    if (units[i].kind == UnitKind::Sep && i > 0) {
+      const std::size_t hypCount = hyps[i].size();
+      for (std::size_t hi = 0; hi < hypCount; ++hi) addHyp(i + 1, hyps[i][hi]);
+    }
+    for (const DpMatch& m : from[i]) {
+      std::size_t j = m.endUnit;
+      if (j > n || !canReach[j]) continue;
+      const Entry& e = entries_[static_cast<std::size_t>(m.entry)];
+      const std::size_t hypCount = hyps[i].size();
+      for (std::size_t hi = 0; hi < hypCount; ++hi) {
+        const Hyp prev = hyps[i][hi];
+        Hyp nh;
+        nh.score = prev.score + m.logp;
+        nh.entry = m.entry;
+        nh.prevPos = static_cast<int>(i);
+        nh.prevIndex = static_cast<int>(hi);
+        nh.entries = prev.entries + 1;
+        nh.textLen = prev.textLen + static_cast<std::uint32_t>(e.text.size());
+        nh.hash = extendHash(prev.hash, e.text);
+        addHyp(j, nh);
+      }
+    }
+  }
+
+  std::size_t sentences = 0;
+  for (const Hyp& h : hyps[n]) {
+    if (h.entries < 2) continue;
+    ChineseHit hit;
+    hit.text = buildText(h);
+    if (hit.text.empty()) continue;
+    hit.count = 0;
+    hit.consumed = inputSize;
+    hit.kind = ZhKind::Sentence;
+    hit.pathScore = h.score;
+    out.push_back(std::move(hit));
+    if (++sentences >= maxSentences) break;
+  }
+
+  std::sort(out.begin(), out.end(), [](const ChineseHit& a, const ChineseHit& b) {
+    if (a.kind != b.kind) return static_cast<int>(a.kind) < static_cast<int>(b.kind);
+    if (a.pathScore != b.pathScore) return a.pathScore > b.pathScore;
+    if (a.consumed != b.consumed) return a.consumed > b.consumed;
+    if (a.count != b.count) return a.count > b.count;
+    return a.text < b.text;
+  });
+}
+
+}  // namespace detail
+}  // namespace mk

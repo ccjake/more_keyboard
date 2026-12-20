@@ -1,0 +1,447 @@
+#include "german.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <queue>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+
+namespace mk {
+namespace detail {
+namespace {
+
+constexpr std::size_t kTopKeep = 24;
+constexpr std::uint32_t kAe = 26;
+constexpr std::uint32_t kOe = 27;
+constexpr std::uint32_t kUe = 28;
+constexpr std::uint32_t kSs = 29;
+constexpr std::uint32_t kOtherBase = 1000;
+
+bool decodeDictLetter(std::string_view word, std::size_t& i, std::uint32_t& key) {
+  unsigned char c = static_cast<unsigned char>(word[i]);
+  if (c < 0x80) {
+    if (isAsciiLetter(c)) {
+      key = static_cast<std::uint32_t>(asciiLower(c) - 'a');
+      ++i;
+      return true;
+    }
+    key = kOtherBase + c;
+    ++i;
+    return true;
+  }
+  int len = utf8SeqLen(c);
+  if (len >= 2 && validUtf8Tail(word, i, len) && len == 2 && c == 0xC3) {
+    unsigned char c1 = static_cast<unsigned char>(word[i + 1]);
+    if (c1 == 0xA4 || c1 == 0x84) {
+      key = kAe;
+      i += 2;
+      return true;
+    }
+    if (c1 == 0xB6 || c1 == 0x96) {
+      key = kOe;
+      i += 2;
+      return true;
+    }
+    if (c1 == 0xBC || c1 == 0x9C) {
+      key = kUe;
+      i += 2;
+      return true;
+    }
+    if (c1 == 0x9F) {
+      key = kSs;
+      i += 2;
+      return true;
+    }
+  }
+  if (len >= 2 && validUtf8Tail(word, i, len)) {
+    std::uint32_t cp = 0;
+    if (len == 2) {
+      cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(word[i + 1]) & 0x3F);
+    } else if (len == 3) {
+      cp = ((c & 0x0F) << 12) |
+           ((static_cast<unsigned char>(word[i + 1]) & 0x3F) << 6) |
+           (static_cast<unsigned char>(word[i + 2]) & 0x3F);
+    } else {
+      cp = ((c & 0x07) << 18) |
+           ((static_cast<unsigned char>(word[i + 1]) & 0x3F) << 12) |
+           ((static_cast<unsigned char>(word[i + 2]) & 0x3F) << 6) |
+           (static_cast<unsigned char>(word[i + 3]) & 0x3F);
+    }
+    key = kOtherBase + cp;
+    i += static_cast<std::size_t>(len);
+    return true;
+  }
+  key = kOtherBase + c;
+  ++i;
+  return true;
+}
+
+bool inputHasOnlyGermanUnits(const std::vector<Unit>& units) {
+  for (const Unit& u : units) {
+    if (u.kind == UnitKind::Sep || u.kind == UnitKind::Other) return false;
+  }
+  return true;
+}
+
+void letterMatches(std::uint32_t letter, const std::vector<Unit>& units, std::size_t pos,
+                   int& full1, int& full2, bool& partial) {
+  full1 = 0;
+  full2 = 0;
+  partial = false;
+  if (pos >= units.size()) return;
+  const Unit& u = units[pos];
+  auto isLetter = [&](char ch) {
+    return u.kind == UnitKind::Letter && u.letter == ch;
+  };
+  auto nextIs = [&](char ch) {
+    return pos + 1 < units.size() && units[pos + 1].kind == UnitKind::Letter &&
+           units[pos + 1].letter == ch;
+  };
+
+  if (letter < 26) {
+    if (isLetter(static_cast<char>('a' + letter))) full1 = 1;
+    return;
+  }
+  if (letter == kAe || letter == kOe || letter == kUe) {
+    UnitKind want = letter == kAe ? UnitKind::UmlA : (letter == kOe ? UnitKind::UmlO : UnitKind::UmlU);
+    char base = letter == kAe ? 'a' : (letter == kOe ? 'o' : 'u');
+    if (u.kind == want) {
+      full1 = 1;
+      return;
+    }
+    if (isLetter(base)) {
+      full1 = 1;
+      if (nextIs('e')) full2 = 2;
+      else if (pos + 1 == units.size()) partial = true;
+    }
+    return;
+  }
+  if (letter == kSs) {
+    if (u.kind == UnitKind::SharpS) {
+      full1 = 1;
+      return;
+    }
+    if (isLetter('s')) {
+      if (nextIs('s')) full2 = 2;
+      else if (pos + 1 == units.size()) partial = true;
+    }
+  }
+}
+
+bool otherLetterMatches(std::uint32_t letter, const Unit& u) {
+  if (letter < kOtherBase) return false;
+  std::uint32_t cp = letter - kOtherBase;
+  if (cp < 128) {
+    if (u.kind == UnitKind::Letter && static_cast<unsigned char>(u.letter) == cp) return true;
+  }
+  return false;
+}
+
+struct RankedWord {
+  int id = 0;
+  std::uint64_t count = 0;
+  const std::string* text = nullptr;
+};
+
+bool betterWord(const RankedWord& a, const RankedWord& b) {
+  if (a.count != b.count) return a.count > b.count;
+  return *a.text < *b.text;
+}
+
+}  // namespace
+
+bool parseGermanWord(std::string_view word, std::vector<std::uint32_t>& letters) {
+  letters.clear();
+  if (word.empty()) return false;
+  std::size_t i = 0;
+  while (i < word.size()) {
+    std::uint32_t key = 0;
+    if (!decodeDictLetter(word, i, key)) return false;
+    letters.push_back(key);
+  }
+  return !letters.empty();
+}
+
+void GermanDict::ingest(std::vector<Entry> extra) {
+  std::unordered_map<std::string, int> index;
+  index.reserve(entries_.size() + extra.size());
+  for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
+    index.emplace(entries_[static_cast<std::size_t>(i)].word, i);
+  }
+  for (Entry& e : extra) {
+    const std::uint64_t count = e.count;
+    auto it = index.find(e.word);
+    if (it != index.end()) {
+      Entry& dst = entries_[static_cast<std::size_t>(it->second)];
+      if (dst.count > UINT64_MAX - count) dst.count = UINT64_MAX;
+      else dst.count += count;
+    } else {
+      index.emplace(e.word, static_cast<int>(entries_.size()));
+      entries_.push_back(std::move(e));
+    }
+    if (total_ > UINT64_MAX - count) total_ = UINT64_MAX;
+    else total_ += count;
+  }
+}
+
+void GermanDict::rebuild() {
+  nodes_.clear();
+  edges_.clear();
+  words_.clear();
+  if (entries_.empty()) return;
+
+  std::vector<std::uint32_t> flat;
+  std::vector<std::uint32_t> off(entries_.size() + 1, 0);
+  std::vector<int> order;
+  order.reserve(entries_.size());
+  std::vector<std::uint32_t> letters;
+  for (int id = 0; id < static_cast<int>(entries_.size()); ++id) {
+    if (!parseGermanWord(entries_[static_cast<std::size_t>(id)].word, letters)) {
+      off[static_cast<std::size_t>(id) + 1] = static_cast<std::uint32_t>(flat.size());
+      continue;
+    }
+    flat.insert(flat.end(), letters.begin(), letters.end());
+    off[static_cast<std::size_t>(id) + 1] = static_cast<std::uint32_t>(flat.size());
+    order.push_back(id);
+  }
+
+  auto keyLess = [&](int a, int b) {
+    std::uint32_t a0 = off[static_cast<std::size_t>(a)];
+    std::uint32_t a1 = off[static_cast<std::size_t>(a) + 1];
+    std::uint32_t b0 = off[static_cast<std::size_t>(b)];
+    std::uint32_t b1 = off[static_cast<std::size_t>(b) + 1];
+    std::uint32_t n = std::min(a1 - a0, b1 - b0);
+    for (std::uint32_t i = 0; i < n; ++i) {
+      if (flat[a0 + i] != flat[b0 + i]) return flat[a0 + i] < flat[b0 + i];
+    }
+    if (a1 - a0 != b1 - b0) return a1 - a0 < b1 - b0;
+    return a < b;
+  };
+  std::sort(order.begin(), order.end(), keyLess);
+
+  struct Frame {
+    int node;
+    int begin;
+    int end;
+    int depth;
+  };
+  nodes_.push_back(Node{});
+  std::vector<Frame> queue;
+  queue.push_back(Frame{0, 0, static_cast<int>(order.size()), 0});
+
+  for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+    Frame fr = queue[qi];
+    const std::uint32_t edgeOff = static_cast<std::uint32_t>(edges_.size());
+    const std::uint32_t wordOff = static_cast<std::uint32_t>(words_.size());
+    int i = fr.begin;
+    while (i < fr.end) {
+      int id = order[static_cast<std::size_t>(i)];
+      std::uint32_t len = off[static_cast<std::size_t>(id) + 1] - off[static_cast<std::size_t>(id)];
+      if (static_cast<int>(len) == fr.depth) {
+        words_.push_back(id);
+        ++i;
+        continue;
+      }
+      std::uint32_t letter = flat[off[static_cast<std::size_t>(id)] + static_cast<std::uint32_t>(fr.depth)];
+      int j = i + 1;
+      while (j < fr.end) {
+        int id2 = order[static_cast<std::size_t>(j)];
+        std::uint32_t len2 = off[static_cast<std::size_t>(id2) + 1] - off[static_cast<std::size_t>(id2)];
+        if (static_cast<int>(len2) <= fr.depth) break;
+        std::uint32_t letter2 =
+            flat[off[static_cast<std::size_t>(id2)] + static_cast<std::uint32_t>(fr.depth)];
+        if (letter2 != letter) break;
+        ++j;
+      }
+      int child = static_cast<int>(nodes_.size());
+      nodes_.push_back(Node{});
+      edges_.push_back(Edge{letter, static_cast<std::uint32_t>(child)});
+      queue.push_back(Frame{child, i, j, fr.depth + 1});
+      i = j;
+    }
+    Node& node = nodes_[static_cast<std::size_t>(fr.node)];
+    node.edgeOff = edgeOff;
+    node.wordOff = wordOff;
+    node.edgeCount = static_cast<std::uint32_t>(edges_.size()) - edgeOff;
+    node.wordCount = static_cast<std::uint32_t>(words_.size()) - wordOff;
+  }
+
+  for (int n = static_cast<int>(nodes_.size()) - 1; n >= 0; --n) {
+    Node& node = nodes_[static_cast<std::size_t>(n)];
+    std::uint64_t mx = 0;
+    for (std::uint32_t w = 0; w < node.wordCount; ++w) {
+      mx = std::max(mx, entries_[static_cast<std::size_t>(words_[node.wordOff + w])].count);
+    }
+    for (std::uint32_t e = 0; e < node.edgeCount; ++e) {
+      mx = std::max(mx, nodes_[edges_[node.edgeOff + e].child].maxCount);
+    }
+    node.maxCount = mx;
+  }
+}
+
+void GermanDict::topWords(int node, std::size_t k, std::vector<int>& out) const {
+  out.clear();
+  if (k == 0 || nodes_.empty()) return;
+  struct Item {
+    std::uint64_t maxCount;
+    int node;
+  };
+  auto nodeCmp = [](const Item& a, const Item& b) { return a.maxCount < b.maxCount; };
+  std::priority_queue<Item, std::vector<Item>, decltype(nodeCmp)> pq(nodeCmp);
+  pq.push(Item{nodes_[static_cast<std::size_t>(node)].maxCount, node});
+
+  auto worseFirst = [](const RankedWord& a, const RankedWord& b) { return betterWord(a, b); };
+  std::priority_queue<RankedWord, std::vector<RankedWord>, decltype(worseFirst)> best(worseFirst);
+
+  auto consider = [&](int id) {
+    const Entry& e = entries_[static_cast<std::size_t>(id)];
+    RankedWord word{id, e.count, &e.word};
+    if (best.size() < k) {
+      best.push(word);
+      return;
+    }
+    if (betterWord(word, best.top())) {
+      best.pop();
+      best.push(word);
+    }
+  };
+
+  while (!pq.empty()) {
+    Item cur = pq.top();
+    if (best.size() >= k && cur.maxCount < best.top().count) break;
+    pq.pop();
+    const Node& n = nodes_[static_cast<std::size_t>(cur.node)];
+    for (std::uint32_t w = 0; w < n.wordCount; ++w) {
+      int id = words_[n.wordOff + w];
+      if (best.size() >= k && entries_[static_cast<std::size_t>(id)].count < best.top().count) {
+        continue;
+      }
+      consider(id);
+    }
+    for (std::uint32_t e = 0; e < n.edgeCount; ++e) {
+      int ch = static_cast<int>(edges_[n.edgeOff + e].child);
+      std::uint64_t mx = nodes_[static_cast<std::size_t>(ch)].maxCount;
+      if (best.size() >= k && mx < best.top().count) continue;
+      pq.push(Item{mx, ch});
+    }
+  }
+
+  std::vector<RankedWord> cand;
+  cand.reserve(best.size());
+  while (!best.empty()) {
+    cand.push_back(best.top());
+    best.pop();
+  }
+  std::sort(cand.begin(), cand.end(), betterWord);
+  out.reserve(cand.size());
+  for (const RankedWord& w : cand) out.push_back(w.id);
+}
+
+void GermanDict::query(const std::vector<Unit>& units, std::size_t limit,
+                       std::vector<GermanHit>& out) const {
+  out.clear();
+  if (nodes_.empty() || units.empty() || !inputHasOnlyGermanUnits(units)) return;
+
+  struct State {
+    int node;
+    std::size_t pos;
+  };
+  std::vector<State> queue;
+  queue.push_back(State{0, 0});
+  std::unordered_set<std::uint64_t> seen;
+  auto mark = [&](int node, std::size_t pos) -> bool {
+    std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(node)) << 32) |
+                        static_cast<std::uint64_t>(pos);
+    return seen.insert(key).second;
+  };
+  mark(0, 0);
+
+  std::vector<int> exactNodes;
+  std::vector<int> completeNodes;
+  std::vector<int> partialNodes;
+
+  for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+    State st = queue[qi];
+    if (st.pos == units.size()) {
+      completeNodes.push_back(st.node);
+      if (nodes_[static_cast<std::size_t>(st.node)].wordCount != 0) exactNodes.push_back(st.node);
+      continue;
+    }
+    const Node& node = nodes_[static_cast<std::size_t>(st.node)];
+    for (std::uint32_t ei = 0; ei < node.edgeCount; ++ei) {
+      const Edge& edge = edges_[node.edgeOff + ei];
+      int child = static_cast<int>(edge.child);
+      int full1 = 0, full2 = 0;
+      bool partial = false;
+      if (edge.letter >= kOtherBase) {
+        if (otherLetterMatches(edge.letter, units[st.pos])) full1 = 1;
+      } else {
+        letterMatches(edge.letter, units, st.pos, full1, full2, partial);
+      }
+      if (full1 > 0) {
+        std::size_t np = st.pos + static_cast<std::size_t>(full1);
+        if (mark(child, np)) queue.push_back(State{child, np});
+      }
+      if (full2 > 0) {
+        std::size_t np = st.pos + static_cast<std::size_t>(full2);
+        if (mark(child, np)) queue.push_back(State{child, np});
+      }
+      if (partial && st.pos + 1 == units.size()) partialNodes.push_back(child);
+    }
+  }
+
+  std::unordered_map<std::string, GermanHit> best;
+  auto consider = [&](int id, bool exact) {
+    const Entry& e = entries_[static_cast<std::size_t>(id)];
+    auto it = best.find(e.word);
+    if (it == best.end()) {
+      best.emplace(e.word, GermanHit{e.word, e.count, exact});
+    } else {
+      if (exact && !it->second.exact) it->second.exact = true;
+      if (e.count > it->second.count) it->second.count = e.count;
+    }
+  };
+
+  for (int n : exactNodes) {
+    const Node& node = nodes_[static_cast<std::size_t>(n)];
+    for (std::uint32_t w = 0; w < node.wordCount; ++w) {
+      consider(words_[node.wordOff + w], true);
+    }
+  }
+
+  std::size_t need = kTopKeep;
+  if (limit > need) need = limit;
+  std::vector<int> top;
+  auto takeTop = [&](int n, bool fromPartial) {
+    topWords(n, need, top);
+    const Node& node = nodes_[static_cast<std::size_t>(n)];
+    for (int id : top) {
+      bool exact = false;
+      if (!fromPartial) {
+        for (std::uint32_t w = 0; w < node.wordCount; ++w) {
+          if (words_[node.wordOff + w] == id) {
+            exact = true;
+            break;
+          }
+        }
+      }
+      if (!exact) consider(id, false);
+    }
+  };
+
+  for (int n : completeNodes) takeTop(n, false);
+  for (int n : partialNodes) takeTop(n, true);
+
+  out.reserve(best.size());
+  for (auto& kv : best) out.push_back(std::move(kv.second));
+  std::sort(out.begin(), out.end(), [](const GermanHit& a, const GermanHit& b) {
+    if (a.exact != b.exact) return a.exact;
+    if (a.count != b.count) return a.count > b.count;
+    return a.text < b.text;
+  });
+}
+
+}  // namespace detail
+}  // namespace mk
