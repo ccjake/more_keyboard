@@ -247,9 +247,31 @@ void realEngine() {
   check(s.input().size() <= Session::kMaxInput, "empty engine is harmless");
 }
 
+void touch() {
+  Fake f;
+  f.answers["nihao"] = {zh("你好", 5), zh("你", 2), zh("泥", 2), zh("尼", 2), zh("拟", 2), zh("逆", 2), zh("腻", 2)};
+  f.answers["hao"] = {zh("好", 3), zh("号", 3)};
+  Session s(f);
+  check(!s.chooseAny(0).handled && !s.finish().handled && s.candidates().empty(), "nothing to take");
+  type(s, f, U"nihao");
+  check(s.candidates().size() == 8, "all candidates and the input itself");
+  check(!s.chooseAny(8).handled && s.input() == "nihao", "index past the end");
+  KeyResult r = s.chooseAny(6);
+  check(r.handled && s.composing(), "candidate of the second page");
+  same(r.commit, "腻", "candidate of the second page");
+  same(s.input(), "hao", "rest stays");
+  r = s.finish();
+  same(r.commit, "好", "finish takes the best");
+  check(r.handled && !s.composing() && s.candidates().empty(), "finished");
+  type(s, f, U"nihao");
+  press(s, f, Key::Right);
+  same(s.finish().commit, "你好", "finish begins with the selected one");
+}
+
 }  // namespace
 
 int main() {
+  touch();
   typing();
   contextPassing();
   editing();

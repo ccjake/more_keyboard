@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">more_keyboard</string>
+    <string name="subtype_label">中文和德语</string>
+    <string name="key_shift">大写</string>
+    <string name="key_backspace">删除</string>
+    <string name="key_symbols">符号</string>
+    <string name="key_letters">字母</string>
+    <string name="key_space">空格</string>
+    <string name="key_enter">回车</string>
+    <string name="key_more_symbols">更多符号</string>
+    <string name="setup_enable">启用输入法</string>
+    <string name="setup_choose">选择输入法</string>
+    <string name="setup_done">已完成</string>
+    <string name="setup_todo">未完成</string>
+    <string name="setup_try">在此试用</string>
+    <string name="setup_layout">键盘布局</string>
+    <string name="setup_qwerty">QWERTY</string>
+    <string name="setup_qwertz">QWERTZ</string>
+</resources>

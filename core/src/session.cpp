@@ -246,6 +246,25 @@ KeyResult Session::choose(std::size_t index) {
   return result;
 }
 
+KeyResult Session::chooseAny(std::size_t index) {
+  KeyResult result;
+  if (!composing() || index >= candidates_.size()) return result;
+  result.handled = true;
+  result.commit = take(index);
+  return result;
+}
+
+KeyResult Session::finish() {
+  KeyResult result;
+  if (!composing()) return result;
+  result.handled = true;
+  if (!candidates_.empty()) {
+    result.commit = take(selected_);
+    while (!input_.empty() && !candidates_.empty()) result.commit += take(0);
+  }
+  return result;
+}
+
 KeyResult Session::onKey(Key key, char32_t ch) {
   KeyResult result;
 
@@ -272,12 +291,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
       if (isAsciiDigit(ch)) return result;
       if (isControl(ch)) return result;
 
-      if (!candidates_.empty()) {
-        result.commit += take(selected_);
-        while (!input_.empty() && !candidates_.empty()) {
-          result.commit += take(0);
-        }
-      }
+      result.commit = finish().commit;
       result.commit += mapPunct(ch, last_);
       return result;
     }

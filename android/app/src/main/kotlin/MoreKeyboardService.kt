@@ -1,0 +1,362 @@
+package io.github.ccjake.morekeyboard
+
+import android.content.res.Configuration
+import android.inputmethodservice.InputMethodService
+import android.text.InputType
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+
+class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
+    private var session: TypingSession? = null
+    private var keyboard: KeyboardView? = null
+    private var direct = false
+    private var typeNull = false
+    private var composingActive = false
+    private var lastComposing = ""
+
+    override fun onCreate() {
+        super.onCreate()
+        session = TypingSession()
+        Dictionaries.load(this) { loaded ->
+            if (loaded != 0L) session?.setEngine(loaded)
+        }
+    }
+
+    override fun onDestroy() {
+        session?.close()
+        session = null
+        super.onDestroy()
+    }
+
+    override fun onCreateInputView(): View {
+        val view = KeyboardView(this)
+        view.listener = this
+        keyboard = view
+        applyKeyboardPrefs()
+        return view
+    }
+
+    override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(info, restarting)
+        abandonComposition()  // also after a restart: the app has replaced the text
+        readField(info)
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        readField(info)
+        applyKeyboardPrefs()
+        if (opensOnSymbols(info)) keyboard?.showSymbols() else keyboard?.showLetters()
+        refreshCandidates()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        abandonComposition()
+        super.onFinishInputView(finishingInput)
+    }
+
+    override fun onFinishInput() {
+        abandonComposition()
+        super.onFinishInput()
+    }
+
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        keyboard?.applyAppearance()
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(
+            oldSelStart,
+            oldSelEnd,
+            newSelStart,
+            newSelEnd,
+            candidatesStart,
+            candidatesEnd,
+        )
+        if (!composingActive) return
+        val current = session ?: return
+        if (!current.isComposing()) {
+            composingActive = false
+            return
+        }
+        val cursor = newSelStart == newSelEnd
+        // Also true for late reports of own edits during fast typing.
+        if (cursor && candidatesEnd >= 0 && newSelStart == candidatesEnd) return
+        if (cursor && candidatesEnd < 0) {
+            // The report of an earlier commit, or an editor that does not report compositions.
+            val input = current.input
+            val before = currentInputConnection?.getTextBeforeCursor(input.length, 0)
+            if (before?.toString() == input) return
+        }
+        abandonComposition()
+    }
+
+    override fun onCodePoint(codePoint: Int) {
+        if (direct) {
+            sendDirect(codePoint)
+            return
+        }
+        val current = session ?: return
+        if (isLetter(codePoint) || (codePoint == '\''.code && current.isComposing()) || isSessionPunct(codePoint)) {
+            applySessionResult(current.character(codePoint), codePoint)
+            return
+        }
+        val finished = current.finish()
+        current.character(codePoint)  // a full stop after a digit stays a full stop
+        commitRaw(finished, codePoint)
+    }
+
+    override fun onBackspace() {
+        if (direct) {
+            deleteInEditor()
+            return
+        }
+        val current = session ?: return
+        val commit = current.backspace()
+        if (commit != null) {
+            applyCommit(commit)
+        } else {
+            deleteInEditor()
+        }
+    }
+
+    override fun onSpace() {
+        if (direct) {
+            sendDirect(' '.code)
+            return
+        }
+        val current = session ?: return
+        val commit = current.space()
+        if (commit != null) applyCommit(commit) else commitText(" ")
+    }
+
+    override fun onEnter() {
+        if (direct) {
+            sendEnter()
+            return
+        }
+        val current = session ?: return
+        val commit = current.enter()
+        if (commit != null) applyCommit(commit) else sendEnter()
+    }
+
+    override fun onCandidate(index: Int) {
+        if (direct) return
+        val current = session ?: return
+        val commit = current.choose(index) ?: return
+        applyCommit(commit)
+    }
+
+    override fun onShowInputMethodPicker() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showInputMethodPicker()
+    }
+
+    private fun applySessionResult(commit: String?, codePoint: Int) {
+        if (commit != null) {
+            applyCommit(commit)
+        } else {
+            commitCodePoint(codePoint)
+        }
+    }
+
+    private fun applyCommit(commit: String) {
+        val ic = currentInputConnection ?: return
+        val current = session ?: return
+        val remaining = current.input
+        ic.beginBatchEdit()
+        if (commit.isNotEmpty()) ic.commitText(commit, 1)
+        if (remaining.isNotEmpty()) {
+            ic.setComposingText(remaining, 1)
+            composingActive = true
+            lastComposing = remaining
+        } else {
+            if (commit.isEmpty()) ic.commitText("", 1)
+            ic.finishComposingText()
+            composingActive = false
+            lastComposing = ""
+        }
+        ic.endBatchEdit()
+        refreshCandidates()
+    }
+
+    private fun commitRaw(finished: String?, codePoint: Int) {
+        val ic = currentInputConnection ?: return
+        val extra = String(Character.toChars(codePoint))
+        val text = (finished ?: "") + extra
+        ic.beginBatchEdit()
+        ic.commitText(text, 1)
+        ic.finishComposingText()
+        ic.endBatchEdit()
+        composingActive = false
+        lastComposing = ""
+        refreshCandidates()
+    }
+
+    private fun commitText(text: String) {
+        val ic = currentInputConnection ?: return
+        ic.commitText(text, 1)
+    }
+
+    private fun commitCodePoint(codePoint: Int) {
+        commitText(String(Character.toChars(codePoint)))
+    }
+
+    private fun sendDirect(codePoint: Int) {
+        if (typeNull) {
+            sendNullCharacter(codePoint)
+        } else {
+            commitCodePoint(codePoint)
+        }
+    }
+
+    private fun sendNullCharacter(codePoint: Int) {
+        val ic = currentInputConnection ?: return
+        if (codePoint == ' '.code) {
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_SPACE)
+            return
+        }
+        val chars = Character.toChars(codePoint)
+        val events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(chars)
+        if (events != null) {
+            for (event in events) ic.sendKeyEvent(event)
+        } else {
+            ic.commitText(String(chars), 1)
+        }
+    }
+
+    private fun sendEnter() {
+        if (typeNull) {
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+            return
+        }
+        if (!sendDefaultEditorAction(true)) {
+            val ic = currentInputConnection ?: return
+            ic.commitText("\n", 1)
+        }
+    }
+
+    private fun deleteInEditor() {
+        if (typeNull) {
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            return
+        }
+        val ic = currentInputConnection ?: return
+        val selected = ic.getSelectedText(0)
+        if (selected == null) {
+            val before = ic.getTextBeforeCursor(1, 0)
+            if (before == null) {
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            } else {
+                    ic.deleteSurroundingTextInCodePoints(1, 0)
+            }
+            return
+        }
+        if (selected.isNotEmpty()) {
+            ic.commitText("", 1)
+        } else {
+            ic.deleteSurroundingTextInCodePoints(1, 0)
+        }
+    }
+
+    private fun abandonComposition() {
+        val ic = currentInputConnection
+        if (composingActive || lastComposing.isNotEmpty()) {
+            ic?.finishComposingText()
+        }
+        session?.reset()
+        composingActive = false
+        lastComposing = ""
+        keyboard?.setCandidates(emptyList())
+    }
+
+    private fun refreshCandidates() {
+        val current = session
+        if (direct || current == null || !current.isComposing()) {
+            keyboard?.setCandidates(emptyList())
+        } else {
+            keyboard?.setCandidates(current.candidates)
+        }
+    }
+
+    private fun applyKeyboardPrefs() {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        keyboard?.setQwertz(prefs.getString(KEY_LAYOUT, LAYOUT_QWERTY) == LAYOUT_QWERTZ)
+    }
+
+    private fun readField(info: EditorInfo?) {
+        val type = info?.inputType ?: InputType.TYPE_NULL
+        typeNull = type == InputType.TYPE_NULL
+        direct = typeNull || isDirectType(type)
+        if (direct) {
+            session?.reset()
+            composingActive = false
+            lastComposing = ""
+            keyboard?.setCandidates(emptyList())
+        }
+    }
+
+    private fun isDirectType(type: Int): Boolean {
+        val cls = type and InputType.TYPE_MASK_CLASS
+        val variation = type and InputType.TYPE_MASK_VARIATION
+        if (cls == InputType.TYPE_CLASS_TEXT) {
+            if (type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0) return true
+            when (variation) {
+                InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+                InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+                InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+                InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
+                InputType.TYPE_TEXT_VARIATION_URI,
+                -> return true
+            }
+        }
+        return cls != InputType.TYPE_CLASS_TEXT  // numbers, phone numbers, dates
+    }
+
+    private fun opensOnSymbols(info: EditorInfo?): Boolean {
+        val type = info?.inputType ?: return false
+        return when (type and InputType.TYPE_MASK_CLASS) {
+            InputType.TYPE_CLASS_NUMBER,
+            InputType.TYPE_CLASS_PHONE,
+            InputType.TYPE_CLASS_DATETIME,
+            -> true
+            else -> false
+        }
+    }
+
+    private fun TypingSession.isComposing(): Boolean = input.isNotEmpty()
+
+    private companion object {
+        const val PREFS = "keyboard"
+        const val KEY_LAYOUT = "layout"
+        const val LAYOUT_QWERTY = "qwerty"
+        const val LAYOUT_QWERTZ = "qwertz"
+
+        fun isLetter(codePoint: Int): Boolean {
+            if (codePoint in 'A'.code..'Z'.code || codePoint in 'a'.code..'z'.code) return true
+            return codePoint == 0x00E4 || codePoint == 0x00F6 || codePoint == 0x00FC ||
+                codePoint == 0x00DF || codePoint == 0x00C4 || codePoint == 0x00D6 ||
+                codePoint == 0x00DC
+        }
+
+        fun isSessionPunct(codePoint: Int): Boolean {
+            return codePoint == ','.code || codePoint == '.'.code || codePoint == '?'.code ||
+                codePoint == '!'.code || codePoint == ':'.code || codePoint == ';'.code ||
+                codePoint == '('.code || codePoint == ')'.code
+        }
+    }
+}

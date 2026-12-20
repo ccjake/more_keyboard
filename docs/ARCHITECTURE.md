@@ -48,6 +48,25 @@ Windows 和安卓输入法：界面简洁，中文和德语不切换就能混输
 - 目前只有 64 位组件，32 位程序里不能使用。
 - 以管理员身份运行的程序和沙盒应用不会启动后台服务，需要先在普通程序里用过输入法。
 
+## 安卓
+
+| 文件 | 内容 |
+|---|---|
+| `android/app/src/main/cpp/jni.cpp`、`Native.kt` | Kotlin 和 `core/` 之间的桥，文字以 UTF-8 字节传递 |
+| `TypingSession.kt` | 正在输入的内容和候选 |
+| `KeyboardView.kt` | 键盘和候选栏，不知道输入内容 |
+| `MoreKeyboardService.kt` | 输入法服务：按键规则、写入编辑框 |
+| `SetupActivity.kt` | 启用、选择输入法和键盘布局 |
+
+- 支持安卓 8.0（API 26）起的 64 位设备。词库和 Windows 相同，直接打包 `data/dict/`。
+- 长按 `a o u s` 得到 `ä ö ü ß`，长按空格切换输入法。
+- 密码、邮箱、网址、数字等输入框不组词，按键直接写入。
+- 输入内容不写日志，也不保存。应用没有申请任何权限。
+
+构建需要 Android SDK 36.1、NDK 30.0.16248370、CMake 3.22 或更新和 Ninja：在 `android/` 里运行 `./gradlew assembleDebug`。`./gradlew connectedDebugAndroidTest` 会在连接的设备上打字，并把本输入法设为当前输入法。模拟器带有实体键盘时，要先打开“显示屏幕键盘”（`adb shell settings put secure show_ime_with_hard_keyboard 1`）。
+
+已知限制：还没有 32 位版本；没有表情符号键盘；剪贴板同步尚未实现。
+
 ## 剪贴板同步
 
 - 仅限局域网，不经过服务器。用 mDNS 发现设备。

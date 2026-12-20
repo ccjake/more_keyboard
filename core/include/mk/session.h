@@ -56,12 +56,19 @@ class Session {
   // Takes the candidate at `index` on the current page, as a click does.
   KeyResult choose(std::size_t index);
 
+  // For a touch keyboard: takes the candidate at `index` in candidates().
+  KeyResult chooseAny(std::size_t index);
+
+  // Commits the whole input with the best candidates, as punctuation does.
+  KeyResult finish();
+
   // Focus moved or the application ended the composition: forget everything.
   void reset();
 
   bool composing() const { return !input_.empty(); }
   const std::string& input() const { return input_; }
   std::vector<Candidate> page() const;
+  const std::vector<Candidate>& candidates() const { return candidates_; }  // all pages
   std::size_t selected() const { return selected_ % kPageSize; }  // on the page
   std::size_t pageIndex() const { return selected_ / kPageSize; }
   std::size_t pageCount() const;

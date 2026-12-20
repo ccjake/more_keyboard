@@ -1,0 +1,685 @@
+package io.github.ccjake.morekeyboard
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/** Soft keyboard and candidate strip. Reports keys; it does not know the session. */
+internal class KeyboardView(context: Context) : LinearLayout(context) {
+    interface Listener {
+        fun onCodePoint(codePoint: Int)
+        fun onBackspace()
+        fun onSpace()
+        fun onEnter()
+        fun onCandidate(index: Int)
+        fun onShowInputMethodPicker()
+    }
+
+    var listener: Listener? = null
+
+    private val candidateScroll = HorizontalScrollView(context)
+    private val candidateRow = LinearLayout(context)
+    private val candidateViews = ArrayList<TextView>(CANDIDATE_POOL)
+    private val letterPage = LinearLayout(context)
+    private val symbolPage1 = LinearLayout(context)
+    private val symbolPage2 = LinearLayout(context)
+    private val letterKeys = ArrayList<KeyView>()
+    private val insetPad = View(context)
+
+    private var qwertz = false
+    private var shift = Shift.Off
+    private var lastShiftTap = 0L
+    private var page = Page.Letters
+    private var night = false
+    private var keyHeight = dp(52)
+    private var touched: KeyView? = null  // pressed last, not released yet
+    private var navBottom = 0
+    private var navLeft = 0
+    private var navRight = 0
+
+    init {
+        orientation = VERTICAL
+        isMotionEventSplittingEnabled = true
+        buildCandidates()
+        buildLetterPage()
+        buildSymbolPage(symbolPage1, SYMBOLS_1)
+        buildSymbolPage(symbolPage2, SYMBOLS_2)
+        addView(candidateScroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
+        addView(letterPage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(symbolPage1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(symbolPage2, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(insetPad, LayoutParams(LayoutParams.MATCH_PARENT, 0))
+        symbolPage1.visibility = GONE
+        symbolPage2.visibility = GONE
+        applyAppearance()
+        setOnApplyWindowInsetsListener { _, insets ->
+            readInsets(insets)
+            insets
+        }
+    }
+
+    fun setQwertz(enabled: Boolean) {
+        if (qwertz == enabled) return
+        qwertz = enabled
+        refreshLetterLabels()
+    }
+
+    fun showLetters() {
+        page = Page.Letters
+        showPage()
+    }
+
+    fun showSymbols() {
+        page = Page.Symbols1
+        showPage()
+    }
+
+    fun setCandidates(candidates: List<String>) {
+        val count = candidates.size.coerceAtMost(candidateViews.size)
+        for (i in candidateViews.indices) {
+            val view = candidateViews[i]
+            if (i < count) {
+                val text = candidates[i]
+                if (view.text.toString() != text) view.text = text
+                view.contentDescription = text
+                view.visibility = VISIBLE
+                styleCandidate(view, i == 0)
+            } else {
+                view.visibility = GONE
+            }
+        }
+        candidateScroll.scrollTo(0, 0)
+    }
+
+    fun applyAppearance() {
+        night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        keyHeight = dp(if (landscape) 40 else 52)
+        setBackgroundColor(if (night) 0xFF1C1C1C.toInt() else 0xFFE6E6E6.toInt())
+        candidateScroll.setBackgroundColor(if (night) 0xFF141414.toInt() else 0xFFF4F4F4.toInt())
+        insetPad.setBackgroundColor(if (night) 0xFF1C1C1C.toInt() else 0xFFE6E6E6.toInt())
+        updateKeyHeights(letterPage)
+        updateKeyHeights(symbolPage1)
+        updateKeyHeights(symbolPage2)
+        refreshLetterLabels()
+        refreshKeyLooks(letterPage)
+        refreshKeyLooks(symbolPage1)
+        refreshKeyLooks(symbolPage2)
+        for (i in candidateViews.indices) {
+            if (candidateViews[i].visibility == VISIBLE) styleCandidate(candidateViews[i], i == 0)
+        }
+        matchSystemButtons()
+        requestLayout()
+    }
+
+    /** The system draws its own buttons below the keyboard. */
+    private fun matchSystemButtons() {
+        if (android.os.Build.VERSION.SDK_INT < 30) return
+        val light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        windowInsetsController?.setSystemBarsAppearance(if (night) 0 else light, light)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        matchSystemButtons()
+        requestApplyInsets()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyAppearance()
+    }
+
+    private fun buildCandidates() {
+        candidateScroll.isHorizontalScrollBarEnabled = false
+        candidateScroll.isFillViewport = true
+        candidateRow.orientation = HORIZONTAL
+        candidateRow.gravity = Gravity.CENTER_VERTICAL
+        candidateScroll.addView(
+            candidateRow,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        for (i in 0 until CANDIDATE_POOL) {
+            val view = TextView(context)
+            view.gravity = Gravity.CENTER
+            view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            view.setPadding(dp(12), 0, dp(12), 0)
+            view.visibility = GONE
+            view.isClickable = true
+            view.isFocusable = true
+            view.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+            val index = i
+            view.setOnClickListener { listener?.onCandidate(index) }
+            candidateRow.addView(view, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+            candidateViews.add(view)
+        }
+    }
+
+    private fun buildLetterPage() {
+        letterPage.orientation = VERTICAL
+        addLetterRow(letterPage, ROW1_QWERTY)
+        addLetterRow(letterPage, ROW2)
+        val row3 = row(letterPage)
+        addSpecial(row3, Special.Shift, 1.5f)
+        addLetterRowKeys(row3, ROW3)
+        addSpecial(row3, Special.Backspace, 1.5f)
+        val row4 = row(letterPage)
+        addSpecial(row4, Special.Symbols, 1.4f)
+        addChar(row4, ','.code, 1f)
+        addSpecial(row4, Special.Space, 4f)
+        addChar(row4, '.'.code, 1f)
+        addSpecial(row4, Special.Enter, 1.4f)
+    }
+
+    private fun buildSymbolPage(pageView: LinearLayout, rows: Array<String>) {
+        pageView.orientation = VERTICAL
+        for (r in rows.indices) {
+            val row = row(pageView)
+            val text = rows[r]
+            var i = 0
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                addChar(row, cp, 1f)
+                i += Character.charCount(cp)
+            }
+            if (r == rows.lastIndex) addSpecial(row, Special.Backspace, 1.5f)
+        }
+        val bottom = row(pageView)
+        addSpecial(bottom, Special.MoreSymbols, 1.6f)
+        addSpecial(bottom, Special.Letters, 1.4f)
+        addSpecial(bottom, Special.Space, 3.6f)
+        addSpecial(bottom, Special.Enter, 1.4f)
+    }
+
+    private fun addLetterRow(parent: LinearLayout, letters: String) {
+        val row = row(parent)
+        addLetterRowKeys(row, letters)
+    }
+
+    private fun addLetterRowKeys(row: LinearLayout, letters: String) {
+        for (ch in letters) {
+            val key = KeyView(context)
+            key.kind = Kind.Letter
+            key.letter = ch
+            key.layoutParams = LayoutParams(0, keyHeight, 1f)
+            bindKey(key)
+            row.addView(key)
+            letterKeys.add(key)
+        }
+    }
+
+    private fun addChar(row: LinearLayout, codePoint: Int, weight: Float) {
+        val key = KeyView(context)
+        key.kind = Kind.Char
+        key.codePoint = codePoint
+        key.layoutParams = LayoutParams(0, keyHeight, weight)
+        bindKey(key)
+        row.addView(key)
+    }
+
+    private fun addSpecial(row: LinearLayout, special: Special, weight: Float) {
+        val key = KeyView(context)
+        key.kind = Kind.Special
+        key.special = special
+        key.layoutParams = LayoutParams(0, keyHeight, weight)
+        bindKey(key)
+        row.addView(key)
+    }
+
+    private fun row(parent: LinearLayout): LinearLayout {
+        val row = LinearLayout(context)
+        row.orientation = HORIZONTAL
+        row.isMotionEventSplittingEnabled = true
+        parent.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, keyHeight))
+        return row
+    }
+
+    private fun bindKey(key: KeyView) {
+        key.owner = this
+        refreshKey(key)
+    }
+
+    private fun showPage() {
+        letterPage.visibility = if (page == Page.Letters) VISIBLE else GONE
+        symbolPage1.visibility = if (page == Page.Symbols1) VISIBLE else GONE
+        symbolPage2.visibility = if (page == Page.Symbols2) VISIBLE else GONE
+    }
+
+    private fun refreshLetterLabels() {
+        val row1 = if (qwertz) ROW1_QWERTZ else ROW1_QWERTY
+        val row3 = if (qwertz) ROW3_QWERTZ else ROW3
+        var index = 0
+        for (ch in row1) {
+            letterKeys[index].letter = ch
+            index++
+        }
+        for (ch in ROW2) {
+            letterKeys[index].letter = ch
+            index++
+        }
+        for (ch in row3) {
+            letterKeys[index].letter = ch
+            index++
+        }
+        for (key in letterKeys) refreshKey(key)
+        refreshShiftKeys(letterPage)
+    }
+
+    private fun refreshShiftKeys(group: ViewGroup) {
+        for (i in 0 until group.childCount) {
+            val child = group.getChildAt(i)
+            if (child is KeyView && child.special == Special.Shift) refreshKey(child)
+            if (child is ViewGroup) refreshShiftKeys(child)
+        }
+    }
+
+    private fun refreshKeyLooks(group: ViewGroup) {
+        for (i in 0 until group.childCount) {
+            val child = group.getChildAt(i)
+            if (child is KeyView) child.invalidate()
+            if (child is ViewGroup) refreshKeyLooks(child)
+        }
+    }
+
+    private fun updateKeyHeights(group: ViewGroup) {
+        for (i in 0 until group.childCount) {
+            val child = group.getChildAt(i)
+            val params = child.layoutParams
+            if (params != null && child is LinearLayout) {
+                params.height = keyHeight
+                child.layoutParams = params
+            }
+            if (child is KeyView) {
+                val keyParams = child.layoutParams
+                keyParams.height = keyHeight
+                child.layoutParams = keyParams
+            }
+            if (child is ViewGroup) updateKeyHeights(child)
+        }
+    }
+
+    private fun refreshKey(key: KeyView) {
+        when (key.kind) {
+            Kind.Letter -> {
+                val shown = displayLetter(key.letter)
+                key.label = shown.toString()
+                key.contentDescription = shown.toString()
+                key.hint = letterHint(key.letter)
+            }
+            Kind.Char -> {
+                val text = String(Character.toChars(key.codePoint))
+                key.label = text
+                key.contentDescription = text
+                key.hint = ""
+            }
+            Kind.Special -> {
+                key.hint = ""
+                when (key.special) {
+                    Special.Shift -> {
+                        key.label = "⇧"
+                        key.contentDescription = context.getString(R.string.key_shift)
+                    }
+                    Special.Backspace -> {
+                        key.label = "⌫"
+                        key.contentDescription = context.getString(R.string.key_backspace)
+                    }
+                    Special.Symbols -> {
+                        key.label = "?123"
+                        key.contentDescription = context.getString(R.string.key_symbols)
+                    }
+                    Special.Letters -> {
+                        key.label = "ABC"
+                        key.contentDescription = context.getString(R.string.key_letters)
+                    }
+                    Special.Space -> {
+                        key.label = ""
+                        key.contentDescription = context.getString(R.string.key_space)
+                    }
+                    Special.Enter -> {
+                        key.label = "⏎"
+                        key.contentDescription = context.getString(R.string.key_enter)
+                    }
+                    Special.MoreSymbols -> {
+                        key.label = "=\\<"
+                        key.contentDescription = context.getString(R.string.key_more_symbols)
+                    }
+                    null -> {}
+                }
+            }
+        }
+        key.invalidate()
+    }
+
+    private fun displayLetter(letter: Char): Char {
+        return if (shift == Shift.Off) letter else letter.uppercaseChar()
+    }
+
+    private fun letterHint(letter: Char): String {
+        return when (letter) {
+            'a' -> if (shift == Shift.Off) "ä" else "Ä"
+            'o' -> if (shift == Shift.Off) "ö" else "Ö"
+            'u' -> if (shift == Shift.Off) "ü" else "Ü"
+            's' -> "ß"
+            else -> ""
+        }
+    }
+
+    private fun styleCandidate(view: TextView, first: Boolean) {
+        view.setTextColor(if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt())
+        view.paint.isFakeBoldText = first
+        view.setBackgroundColor(if (first) {
+            if (night) 0xFF2C3E50.toInt() else 0xFFD6E4F0.toInt()
+        } else {
+            0x00000000
+        })
+    }
+
+    private fun readInsets(insets: WindowInsets) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val bars = insets.getInsets(WindowInsets.Type.navigationBars())
+            navLeft = bars.left
+            navRight = bars.right
+            navBottom = bars.bottom
+        } else {
+            @Suppress("DEPRECATION")
+            navLeft = insets.systemWindowInsetLeft
+            @Suppress("DEPRECATION")
+            navRight = insets.systemWindowInsetRight
+            @Suppress("DEPRECATION")
+            navBottom = insets.systemWindowInsetBottom
+        }
+        setPadding(navLeft, 0, navRight, 0)
+        val params = insetPad.layoutParams
+        params.height = navBottom
+        insetPad.layoutParams = params
+    }
+
+    /** With two thumbs the next key often goes down before this one is released. */
+    internal fun onKeyDown(key: KeyView) {
+        val before = touched
+        touched = key
+        if (before !== key) before?.typeNow()
+    }
+
+    internal fun onKeyReleased(key: KeyView) {
+        if (touched === key) touched = null
+    }
+
+    internal fun onKeyTap(key: KeyView) {
+        when (key.kind) {
+            Kind.Letter -> {
+                val ch = displayLetter(key.letter)
+                listener?.onCodePoint(ch.code)
+                if (shift == Shift.Once) {
+                    shift = Shift.Off
+                    refreshLetterLabels()
+                }
+            }
+            Kind.Char -> listener?.onCodePoint(key.codePoint)
+            Kind.Special -> when (key.special) {
+                Special.Shift -> tapShift()
+                Special.Backspace -> listener?.onBackspace()
+                Special.Symbols -> {
+                    page = Page.Symbols1
+                    showPage()
+                }
+                Special.Letters -> showLetters()
+                Special.Space -> listener?.onSpace()
+                Special.Enter -> listener?.onEnter()
+                Special.MoreSymbols -> {
+                    page = if (page == Page.Symbols1) Page.Symbols2 else Page.Symbols1
+                    showPage()
+                }
+                null -> {}
+            }
+        }
+    }
+
+    internal fun onKeyLongPress(key: KeyView): Boolean {
+        if (key.kind == Kind.Letter) {
+            val extra = longPressLetter(key.letter) ?: return false
+            key.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            listener?.onCodePoint(extra)
+            if (shift == Shift.Once) {
+                shift = Shift.Off
+                refreshLetterLabels()
+            }
+            return true
+        }
+        if (key.special == Special.Space) {
+            key.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            listener?.onShowInputMethodPicker()
+            return true
+        }
+        return false
+    }
+
+    private fun tapShift() {
+        val now = SystemClock.uptimeMillis()
+        shift = when (shift) {
+            Shift.Off -> Shift.Once
+            Shift.Once -> if (now - lastShiftTap <= ViewConfiguration.getDoubleTapTimeout()) {
+                Shift.Locked
+            } else {
+                Shift.Off
+            }
+            Shift.Locked -> Shift.Off
+        }
+        lastShiftTap = now
+        refreshLetterLabels()
+    }
+
+    private fun longPressLetter(letter: Char): Int? {
+        val shifted = shift != Shift.Off
+        return when (letter) {
+            'a' -> if (shifted) 0x00C4 else 0x00E4
+            'o' -> if (shifted) 0x00D6 else 0x00F6
+            'u' -> if (shifted) 0x00DC else 0x00FC
+            's' -> 0x00DF
+            else -> null
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    internal enum class Page { Letters, Symbols1, Symbols2 }
+    internal enum class Shift { Off, Once, Locked }
+    internal enum class Kind { Letter, Char, Special }
+    internal enum class Special { Shift, Backspace, Symbols, Letters, Space, Enter, MoreSymbols }
+
+    internal class KeyView(context: Context) : View(context) {
+        var owner: KeyboardView? = null
+        var kind = Kind.Char
+        var special: Special? = null
+        var letter = 'a'
+        var codePoint = 0
+        var label = ""
+        var hint = ""
+
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rect = RectF()
+        private val keyHandler = Handler(Looper.getMainLooper())
+        private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
+        private val backspaceDelay = BACKSPACE_DELAY_MS
+        private var pressedInside = false
+        private var longFired = false
+        private var repeating = false
+
+        private val longPress = Runnable {
+            val owner = owner ?: return@Runnable
+            if (!pressedInside) return@Runnable
+            if (special == Special.Backspace) {
+                repeating = true
+                longFired = true
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                owner.listener?.onBackspace()
+                keyHandler.postDelayed(repeatBackspace, BACKSPACE_REPEAT_MS)
+                return@Runnable
+            }
+            if (owner.onKeyLongPress(this)) longFired = true
+        }
+
+        private val repeatBackspace = object : Runnable {
+            override fun run() {
+                val owner = owner ?: return
+                if (!repeating || !pressedInside) return
+                owner.listener?.onBackspace()
+                keyHandler.postDelayed(this, BACKSPACE_REPEAT_MS)
+            }
+        }
+
+        init {
+            isClickable = true
+            isFocusable = true
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val owner = owner ?: return
+            val inset = owner.dp(3).toFloat()
+            rect.set(inset, inset, width - inset, height - inset)
+            val night = owner.night
+            val specialKey = kind == Kind.Special && special != Special.Space
+            fill.color = when {
+                pressedInside && night -> 0xFF5A5A5A.toInt()
+                pressedInside -> 0xFFD0D0D0.toInt()
+                special == Special.Shift && owner.shift != Shift.Off && night -> 0xFF4A6274.toInt()
+                special == Special.Shift && owner.shift != Shift.Off -> 0xFFB7C9D6.toInt()
+                specialKey && night -> 0xFF2A2A2A.toInt()
+                specialKey -> 0xFFD5D5D5.toInt()
+                night -> 0xFF3A3A3A.toInt()
+                else -> 0xFFFFFFFF.toInt()
+            }
+            canvas.drawRoundRect(rect, owner.dp(6).toFloat(), owner.dp(6).toFloat(), fill)
+            textPaint.color = if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt()
+            textPaint.textSize = owner.dp(if (label.length > 1) 14 else 20).toFloat()
+            textPaint.textAlign = Paint.Align.CENTER
+            val textY = height / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+            canvas.drawText(label, width / 2f, textY, textPaint)
+            if (hint.isNotEmpty()) {
+                hintPaint.color = if (night) 0xFFB0B0B0.toInt() else 0xFF666666.toInt()
+                hintPaint.textSize = owner.dp(10).toFloat()
+                hintPaint.textAlign = Paint.Align.RIGHT
+                canvas.drawText(hint, width - inset - owner.dp(4), inset + owner.dp(12), hintPaint)
+            }
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    owner?.onKeyDown(this)
+                    pressedInside = true
+                    longFired = false
+                    repeating = false
+                    isPressed = true
+                    invalidate()
+                    keyHandler.removeCallbacks(longPress)
+                    keyHandler.removeCallbacks(repeatBackspace)
+                    val delay = if (special == Special.Backspace) backspaceDelay else longPressTimeout
+                    keyHandler.postDelayed(longPress, delay)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val inside = event.x >= 0f && event.y >= 0f && event.x < width && event.y < height
+                    if (inside != pressedInside) {
+                        pressedInside = inside
+                        isPressed = inside
+                        invalidate()
+                    }
+                    if (!inside) {
+                        keyHandler.removeCallbacks(longPress)
+                        repeating = false
+                        keyHandler.removeCallbacks(repeatBackspace)
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    owner?.onKeyReleased(this)
+                    keyHandler.removeCallbacks(longPress)
+                    val fire = pressedInside && !longFired && !repeating
+                    pressedInside = false
+                    isPressed = false
+                    repeating = false
+                    keyHandler.removeCallbacks(repeatBackspace)
+                    invalidate()
+                    if (fire) {
+                        performClick()
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    owner?.onKeyReleased(this)
+                    keyHandler.removeCallbacks(longPress)
+                    keyHandler.removeCallbacks(repeatBackspace)
+                    pressedInside = false
+                    isPressed = false
+                    repeating = false
+                    invalidate()
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+
+        fun typeNow() {
+            keyHandler.removeCallbacks(longPress)
+            keyHandler.removeCallbacks(repeatBackspace)
+            if (pressedInside && !longFired) performClick()
+            longFired = true  // nothing more on release
+            repeating = false
+        }
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            owner?.onKeyTap(this)
+            return true
+        }
+
+        override fun onDetachedFromWindow() {
+            keyHandler.removeCallbacks(longPress)
+            keyHandler.removeCallbacks(repeatBackspace)
+            super.onDetachedFromWindow()
+        }
+    }
+
+    private companion object {
+        const val CANDIDATE_POOL = 48
+        const val BACKSPACE_DELAY_MS = 400L
+        const val BACKSPACE_REPEAT_MS = 50L
+        const val ROW1_QWERTY = "qwertyuiop"
+        const val ROW1_QWERTZ = "qwertzuiop"
+        const val ROW2 = "asdfghjkl"
+        const val ROW3 = "zxcvbnm"
+        const val ROW3_QWERTZ = "yxcvbnm"
+        val SYMBOLS_1 = arrayOf(
+            "1234567890",
+            "@€&-+()/\"'",
+            ":;!?,.",
+        )
+        val SYMBOLS_2 = arrayOf(
+            "#$%*=_^`~\\",
+            "<>[]{}|§°…",
+            "„“”–ßäöü",
+        )
+    }
+}
