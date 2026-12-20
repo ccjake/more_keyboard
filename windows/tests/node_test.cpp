@@ -349,6 +349,12 @@ void clipboard() {
   check(now == L"von außen", "written text is there");
   copyAs(L"danach", nullptr, 0);
   check(pump(before + 1) && seen.back().text == "danach", "still watching");
+  copyAs(L"danach", nullptr, 0);
+  pump(before + 2);
+  check(seen.size() == before + 1, "the same text is reported once");
+  check(c.write("von außen"), "text is written again");
+  copyAs(L"danach", nullptr, 0);
+  check(pump(before + 2) && seen.back().text == "danach", "an older text is reported again after another one");
 }
 
 bool leaveUserClipboard() {

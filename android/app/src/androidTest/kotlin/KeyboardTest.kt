@@ -2,10 +2,12 @@ package io.github.ccjake.morekeyboard
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.text.InputType
+import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -15,6 +17,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -103,7 +106,12 @@ class KeyboardTest {
     private fun waitFor(what: String, done: () -> Boolean) {
         val end = SystemClock.uptimeMillis() + 10_000
         while (!done()) {
-            assertTrue("timeout: $what", SystemClock.uptimeMillis() < end)
+            if (SystemClock.uptimeMillis() >= end) {
+                File(instrumentation.targetContext.cacheDir, "failed.png").outputStream().use {
+                    automation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+                throw AssertionError("timeout: $what")
+            }
             SystemClock.sleep(50)
         }
     }
@@ -113,7 +121,16 @@ class KeyboardTest {
         fun visit(node: AccessibilityNodeInfo?) {
             if (node == null) return
             if (node.isVisibleToUser && node.contentDescription?.toString() == description) {
-                found += Rect().also(node::getBoundsInScreen)
+                // Positions may be outdated, or for a moment without that of the window.
+                val cached = Rect().also(node::getBoundsInScreen)
+                node.refresh()
+                val bounds = Rect().also(node::getBoundsInScreen)
+                if (cached != bounds) Log.w("KeyboardTest", "position of $description corrected: $cached $bounds")
+                if (bounds.top > activity.resources.displayMetrics.heightPixels / 2) {
+                    found += bounds
+                } else {
+                    Log.w("KeyboardTest", "position of $description refused: $bounds")
+                }
             }
             for (i in 0 until node.childCount) visit(node.getChild(i))
         }

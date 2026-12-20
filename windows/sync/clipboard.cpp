@@ -134,6 +134,7 @@ struct Clipboard::Impl {
   std::function<void(const ClipboardText&)> changed;
   HWND hwnd = nullptr;
   DWORD ownSeq = 0;
+  std::string last;  // text of the last report or write
   bool watching = false;
   bool classRegistered = false;
 
@@ -162,7 +163,16 @@ struct Clipboard::Impl {
     }
     CloseClipboard();
 
+    // Programs often cause several messages for one copy. A late one must not send the old
+    // text again while a newer one from another device is on its way to the clipboard.
+    if (!result.sensitive && !result.text.empty() && result.text == last) {
+      wipeUtf8(result.text);
+      return;
+    }
+    wipeUtf8(last);
+
     try {
+      last = result.text;
       changed(result);
     } catch (...) {
     }
@@ -290,7 +300,10 @@ bool Clipboard::write(const std::string& text) {
     }
     CloseClipboard();
     if (mem != nullptr) GlobalFree(mem);
-    if (ok) impl_->ownSeq = GetClipboardSequenceNumber();
+    if (ok) {
+      impl_->ownSeq = GetClipboardSequenceNumber();
+      impl_->last = text;
+    }
     return ok;
   } catch (...) {
     return false;

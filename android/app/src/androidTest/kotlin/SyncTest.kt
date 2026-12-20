@@ -387,7 +387,20 @@ class SyncTest {
             main { clipboard.setPrimaryClip(secret) }
             main { clipboard.setPrimaryClip(ClipData.newRawUri("", Uri.parse("content://x/y"))) }
             SystemClock.sleep(400)
-            assertEquals("no echo, nothing sensitive", 1, peer.texts.size)
+            assertEquals("no echo, nothing sensitive", listOf("vom Handy 你好"), peer.texts.toList())
+
+            // Reported twice, the second time when an answer is already on its way.
+            repeat(30) { round ->
+                main {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("", "hin $round"))
+                    clipboard.setPrimaryClip(ClipData.newPlainText("", "hin $round"))
+                }
+                waitFor("text at the peer") { peer.texts.lastOrNull() == "hin $round" }
+                peer.node.localText("her $round", false)
+                waitFor("answer") { clip() == "her $round" }
+            }
+            SystemClock.sleep(300)
+            assertEquals(listOf("vom Handy 你好") + (0 until 30).map { "hin $it" }, peer.texts.toList())
             File(context.cacheDir, "sync_page.png").outputStream().use {
                 instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it)
             }
@@ -396,7 +409,7 @@ class SyncTest {
             waitFor("off") { peer.node.connected().isEmpty() }
             main { clipboard.setPrimaryClip(ClipData.newPlainText("", "aus")) }
             SystemClock.sleep(300)
-            assertEquals(1, peer.texts.size)
+            assertEquals("hin 29", peer.texts.last())
             assertNull("no message after switching off", main { ClipboardSync.pairingResult })
         } finally {
             main {

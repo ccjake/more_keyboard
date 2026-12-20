@@ -49,6 +49,7 @@ object ClipboardSync {
     private var connectivity: ConnectivityManager? = null
     private var watching = false
     private var lastRefresh = 0L
+    private var lastClip: String? = null
     private var pairing: Pairing? = null
     private var lastResult: Boolean? = null
     private var started = false
@@ -270,6 +271,7 @@ object ClipboardSync {
         }
         watching = false
         clipboard = null
+        lastClip = null
     }
 
     private fun startNetwork(context: Context) {
@@ -315,6 +317,10 @@ object ClipboardSync {
             val bytes = text.toByteArray(Charsets.UTF_8)
             if (bytes.size > MAX_TEXT) return
         }
+        // The system may report a clip twice. The second report must not send the old
+        // text again while a newer one from another device is on its way to the clipboard.
+        if (!sensitive && text == lastClip) return
+        lastClip = if (sensitive) null else text
         node?.localText(text, sensitive)
     }
 
@@ -334,6 +340,7 @@ object ClipboardSync {
     private fun writeClip(text: String) {
         if (!started) return
         val manager = clipboard ?: return
+        lastClip = text
         try {
             manager.setPrimaryClip(ClipData.newPlainText("more_keyboard", text))
         } catch (_: Exception) {
