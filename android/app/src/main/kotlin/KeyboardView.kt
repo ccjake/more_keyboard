@@ -3,6 +3,7 @@ package io.github.ccjake.morekeyboard
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.graphics.Insets
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Handler
@@ -394,7 +395,14 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     private fun readInsets(insets: WindowInsets) {
         if (android.os.Build.VERSION.SDK_INT >= 30) {
-            val bars = insets.getInsets(WindowInsets.Type.navigationBars())
+            // With gesture navigation the system draws its own buttons (hide keyboard, switch
+            // keyboard) inside the keyboard window and reports them as captionBar insets, which
+            // systemBars() includes. The same values the system uses for that button bar.
+            val types = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            val bars = Insets.min(
+                insets.getInsets(types),
+                insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars()),
+            )
             navLeft = bars.left
             navRight = bars.right
             navBottom = bars.bottom
