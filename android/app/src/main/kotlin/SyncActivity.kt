@@ -110,7 +110,8 @@ class SyncActivity : Activity(), ClipboardSync.Observer {
         pairedTitle.text = getString(R.string.sync_paired)
         pairedTitle.setPadding(0, pad(), 0, 0)
         devices.addView(pairedTitle)
-        for (item in ClipboardSync.pairedDevices()) {
+        val members = ClipboardSync.members()
+        for (item in members) {
             val row = LinearLayout(this)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
@@ -118,19 +119,25 @@ class SyncActivity : Activity(), ClipboardSync.Observer {
             val state = getString(if (item.connected) R.string.sync_connected else R.string.sync_disconnected)
             label.text = displayName(item.device) + state
             label.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            val unpair = Button(this)
-            unpair.text = getString(R.string.sync_unpair)
-            unpair.setOnClickListener { confirmUnpair(item.device) }
+            val remove = Button(this)
+            remove.text = getString(R.string.sync_unpair)
+            remove.setOnClickListener { confirmRemove(item.device) }
             row.addView(label)
-            row.addView(unpair)
+            row.addView(remove)
             devices.addView(row)
+        }
+        if (members.isNotEmpty()) {
+            val leave = Button(this)
+            leave.text = getString(R.string.sync_leave)
+            leave.setOnClickListener { confirmLeave() }
+            devices.addView(leave)
         }
 
         val foundTitle = TextView(this)
         foundTitle.text = getString(R.string.sync_found)
         foundTitle.setPadding(0, pad(), 0, 0)
         devices.addView(foundTitle)
-        for (device in ClipboardSync.foundUnpaired()) {
+        for (device in ClipboardSync.foundDevices()) {
             val row = LinearLayout(this)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
@@ -205,6 +212,11 @@ class SyncActivity : Activity(), ClipboardSync.Observer {
         ask.id = ID_ASK
         ask.gravity = Gravity.CENTER
         box.addView(ask)
+        val group = TextView(this)
+        group.id = ID_GROUP
+        group.gravity = Gravity.CENTER
+        group.text = getString(R.string.sync_pair_group)
+        box.addView(group)
         val buttons = LinearLayout(this)
         buttons.orientation = LinearLayout.HORIZONTAL
         val same = Button(this)
@@ -248,10 +260,26 @@ class SyncActivity : Activity(), ClipboardSync.Observer {
         }
     }
 
-    private fun confirmUnpair(device: SyncDevice) {
+    private fun confirmRemove(device: SyncDevice) {
         AlertDialog.Builder(this)
             .setMessage(getString(R.string.sync_unpair_ask, displayName(device)))
-            .setPositiveButton(R.string.sync_unpair) { _, _ -> ClipboardSync.unpair(device.id) }
+            .setPositiveButton(R.string.sync_unpair) { _, _ -> ClipboardSync.remove(device.id) }
+            .setNegativeButton(R.string.sync_cancel, null)
+            .show()
+    }
+
+    private fun confirmLeave() {
+        if (!ClipboardSync.running) {
+            Toast.makeText(this, R.string.sync_leave_need_sync, Toast.LENGTH_LONG).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setMessage(getString(R.string.sync_leave_ask))
+            .setPositiveButton(R.string.sync_leave) { _, _ ->
+                if (!ClipboardSync.leave()) {
+                    Toast.makeText(this, R.string.sync_leave_need_sync, Toast.LENGTH_LONG).show()
+                }
+            }
             .setNegativeButton(R.string.sync_cancel, null)
             .show()
     }
@@ -273,5 +301,6 @@ class SyncActivity : Activity(), ClipboardSync.Observer {
         const val ID_ASK = 3
         const val ID_SAME = 4
         const val ID_DIFF = 5
+        const val ID_GROUP = 6
     }
 }

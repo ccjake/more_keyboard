@@ -33,6 +33,10 @@ class SyncTest {
         .apply { deleteRecursively(); mkdirs() }
     private val sides = mutableListOf<Side>()
 
+    private companion object {
+        const val IDENTITY = 2  // mk::sync::KeyKind
+    }
+
     @After
     fun clean() {
         sides.forEach { it.node.stop() }
@@ -132,37 +136,106 @@ class SyncTest {
     @Test
     fun store() {
         val file = File(folder, "store")
-        val peer = SyncDevice("b".repeat(32), "Händy")
-        val key = ByteArray(32) { (it + 65).toByte() }
+        val peerStore = DeviceStore(File(folder, "peer"), "Händy")
+        val peer = peerStore.self
         val store = DeviceStore(file, "手".repeat(40))
         assertTrue(store.ok)
         assertTrue(store.self.id.matches(Regex("[0-9a-f]{32}")))
         assertEquals("手".repeat(21), store.self.name)  // 64 bytes at most
-        assertTrue(store.paired().isEmpty())
-        assertNull(store.key(peer.id))
-        assertFalse(store.add(SyncDevice("x", "x"), key))
-        assertFalse(store.add(peer, ByteArray(31)))
-        assertFalse(store.add(store.self, key))
-        assertTrue(store.add(peer, key))
+        assertEquals(65, store.identity.size)
+        assertTrue(store.members().isEmpty())
+        assertNull(store.key(peer.id, IDENTITY))
+        assertFalse(store.joined(SyncDevice("x", "x"), peerStore.identity))
+        assertFalse(store.joined(peer, ByteArray(64)))
+        assertFalse(store.joined(store.self, store.identity))
+        assertTrue(store.joined(peer, peerStore.identity))
+        assertTrue(peerStore.joined(store.self, store.identity))
+        val key = store.key(peer.id, IDENTITY)!!
+        assertEquals(32, key.size)
+        assertArrayEquals(key, peerStore.key(store.self.id, IDENTITY))
+        assertEquals(IDENTITY, store.keyKind(peer.id))
+        assertNull(store.key(peer.id, 0))
 
         val again = DeviceStore(file, "other")
         assertEquals(store.self, again.self)
-        assertEquals(listOf(peer), again.paired())
-        assertArrayEquals(key, again.key(peer.id))
-        val raw = file.readBytes()
-        assertFalse(String(raw, Charsets.ISO_8859_1).contains(String(key, Charsets.ISO_8859_1)))
-        assertFalse(String(raw, Charsets.ISO_8859_1).contains(peer.id))
-        assertTrue(again.remove(peer.id))
-        assertFalse(again.remove(peer.id))
-        assertEquals(32, (0 until 40).count { again.add(SyncDevice("%032x".format(it), "n"), key) })
+        assertArrayEquals(store.identity, again.identity)
+        assertEquals(listOf(peer), again.members())
+        assertTrue(again.isMember(peer.id))
+        assertArrayEquals(key, again.key(peer.id, IDENTITY))
+        assertFalse(String(file.readBytes(), Charsets.ISO_8859_1).contains(peer.id))
+
+        val third = DeviceStore(File(folder, "third"), "Drittes")
+        assertTrue(peerStore.joined(third.self, third.identity))
+        assertEquals(1, again.merge(peer.id, peerStore.list()!!))
+        assertEquals(0, again.merge(peer.id, peerStore.list()!!))
+        assertEquals(-1, again.merge(peer.id, ByteArray(3)))
+        assertEquals(-1, again.merge("f".repeat(32), peerStore.list()!!))
+        assertEquals(setOf(peer, third.self), again.members().toSet())
+        assertArrayEquals(peerStore.list(), again.list())
+        assertTrue(again.remove(third.self.id))
+        assertFalse(again.remove(third.self.id))
+        assertEquals(1, peerStore.merge(again.self.id, again.list()!!))
+        assertFalse(peerStore.isMember(third.self.id))
+        val farewell = again.leave()!!
+        assertTrue(DeviceStore(file, "other").members().isEmpty())
+        assertEquals(1, peerStore.merge(again.self.id, farewell))
+        assertTrue(peerStore.members().isEmpty())
 
         for (bad in listOf(file.readBytes().also { it[it.size / 2]++ }, file.readBytes().copyOf(20), ByteArray(0))) {
             file.writeBytes(bad)
             val damaged = DeviceStore(file, "new")
             assertFalse(damaged.ok)
-            assertFalse(damaged.add(peer, key))
+            assertFalse(damaged.joined(peer, peerStore.identity))
             assertArrayEquals(bad, file.readBytes())
         }
+    }
+
+    /** A state from before there were groups. The same data as in the C++ tests. */
+    @Test
+    fun olderState() {
+        fun name(text: String) = text.toByteArray().let { byteArrayOf(it.size.toByte(), 0) + it }
+        val key = ByteArray(32) { 12 }
+        val old = byteArrayOf(32) + "a".repeat(32).toByteArray() + name("Alt") + byteArrayOf(1, 32) +
+            "b".repeat(32).toByteArray() + name("Händy") + byteArrayOf(32) + key
+        val state = NativeGroup.load(old)!!
+        val id = "b".repeat(32).toByteArray()
+        assertEquals(0, NativeGroup.keyKind(state, id))
+        assertArrayEquals(key, NativeGroup.key(state, id, 0))
+        assertNull(NativeGroup.key(state, id, IDENTITY))
+        assertArrayEquals(state, NativeGroup.load(state))
+        assertNull(NativeGroup.load(old.copyOf(old.size - 1)))
+        assertNull(NativeGroup.load(ByteArray(0)))
+    }
+
+    /** Two devices paired before there were groups find each other after the update. */
+    @Test
+    fun update() {
+        DeviceStore(File(folder, "x"), "creates the key of the store")
+        val secret = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            .getKey("mk-device-store", null)
+        fun old(name: String, self: Char, peer: Char) {
+            fun device(id: Char) = byteArrayOf(32) + "$id".repeat(32).toByteArray() + byteArrayOf(3, 0) + "Alt".toByteArray()
+            val plain = device(self) + byteArrayOf(1) + device(peer) + byteArrayOf(32) + ByteArray(32) { 7 }
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, secret)
+            val blob = cipher.iv + cipher.doFinal(plain)
+            File(folder, name).writeBytes("MKDS".toByteArray() + byteArrayOf(1, 0, 0, 0, blob.size.toByte(), 0, 0, 0) + blob)
+        }
+        old("a", 'a', 'b')
+        old("b", 'b', 'a')
+        val a = Side("a").start()
+        val b = Side("b").start()
+        assertEquals("a".repeat(32), a.id)
+        assertEquals(listOf(b.store.self), a.store.members())
+        assertEquals(0, a.store.keyKind(b.id))
+        a.node.deviceFound(b.found())
+        waitConnected(a, b)
+        waitFor("same list") { a.store.list().contentEquals(b.store.list()) }
+        waitFor("old keys are given up") { a.store.key(b.id, 0) == null && b.store.key(a.id, 0) == null }
+        assertEquals(IDENTITY, a.store.keyKind(b.id))
+        a.node.localText("nach dem Update", false)
+        waitFor("text") { b.texts.toList() == listOf("nach dem Update") }
+        assertArrayEquals(a.store.list(), DeviceStore(File(folder, "a"), "x").list())
     }
 
     @Test
@@ -189,22 +262,36 @@ class SyncTest {
         assertEquals("no echo, nothing sensitive, nothing too long", 2, b.texts.size)
         assertEquals(1, a.texts.size)
 
+        // A third device joins at b only.
         val d = Side("d").start()
+        a.node.deviceFound(d.found())
+        d.node.deviceFound(a.found())
         pair(d, b)
         waitConnected(d, b)
-        a.node.localText("nur b", false)
-        waitFor("text for b") { b.texts.lastOrNull() == "nur b" }
-        SystemClock.sleep(200)
-        assertTrue("not passed on", d.texts.isEmpty())
-        b.node.localText("beide", false)
-        waitFor("text for both") { a.texts.lastOrNull() == "beide" && d.texts.lastOrNull() == "beide" }
+        waitConnected(a, d)
+        assertArrayEquals(a.store.list(), d.store.list())
+        assertArrayEquals(a.store.list(), b.store.list())
+        val all = listOf(a, b, d)
+        for (from in all) {
+            all.forEach { it.texts.clear() }
+            val text = "von ${from.id}"
+            from.node.localText(text, false)
+            waitFor("one copy reaches all") { all.all { it === from || it.texts.toList() == listOf(text) } }
+            SystemClock.sleep(150)
+            assertEquals("and only once", 2, all.sumOf { it.texts.size })
+        }
 
-        b.node.unpair(a.id)
-        waitFor("unpaired") { b.id !in a.node.connected() && a.id !in b.node.connected() }
+        b.node.remove(a.id)
+        waitFor("removed") { a.store.members().isEmpty() && !d.store.isMember(a.id) && !b.store.isMember(a.id) }
+        waitFor("closed") { a.node.connected().isEmpty() && b.node.connected() == setOf(d.id) }
         a.node.deviceFound(b.found())
         SystemClock.sleep(600)
-        assertFalse(b.id in a.node.connected() || a.id in b.node.connected())
-        assertTrue(d.id in b.node.connected())
+        assertTrue(a.node.connected().isEmpty())
+        pair(a, d)
+        waitConnected(a, b)
+        d.node.leave()
+        waitFor("left") { d.store.members().isEmpty() && !a.store.isMember(d.id) && !b.store.isMember(d.id) }
+        waitFor("the others stay") { a.node.connected() == setOf(b.id) && d.node.connected().isEmpty() }
     }
 
     @Test
@@ -255,7 +342,9 @@ class SyncTest {
             b.node.allowPairing(true)
             val pairing = d.node.pair("127.0.0.1", b.node.port)
             waitFor("code or end") { d.codes.containsKey(pairing) || d.results(pairing).isNotEmpty() }
-            d.codes.containsKey(pairing) && b.codes.isNotEmpty()
+            // b shows its code a moment later than d.
+            waitFor("code or end") { b.codes.isNotEmpty() || d.results(pairing).isNotEmpty() }
+            d.results(pairing).isEmpty()
         }
         val open = d.codes.keys.first()
         d.node.stop()
@@ -375,7 +464,7 @@ class SyncTest {
             val same = instrumentation.uiAutomation.rootInActiveWindow
                 .findAccessibilityNodeInfosByText(context.getString(R.string.sync_pair_same)).single { it.isClickable }
             assertTrue(same.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            waitFor("paired and connected") { main { ClipboardSync.pairedDevices() }.any { it.device.id == peer.id && it.connected } }
+            waitFor("paired and connected") { main { ClipboardSync.members() }.any { it.device.id == peer.id && it.connected } }
             waitFor("dialog closed") { activity.hasWindowFocus() }
 
             main { clipboard.setPrimaryClip(ClipData.newPlainText("", "vom Handy 你好")) }
@@ -413,7 +502,7 @@ class SyncTest {
             assertNull("no message after switching off", main { ClipboardSync.pairingResult })
         } finally {
             main {
-                ClipboardSync.unpair(peer.id)
+                ClipboardSync.remove(peer.id)
                 ClipboardSync.enabled = false
                 activity.finish()
             }
@@ -434,7 +523,7 @@ class SyncTest {
         a.node.answer(pairing, true)
         waitFor("end") { a.results(pairing) == listOf(true) }
         waitFor("connection") { a.node.connected().size == 1 }
-        val peer = a.store.paired().single()
+        val peer = a.store.members().single()
         for (text in listOf("Grüße 你好 😀", "x".repeat(200_000))) {
             a.node.localText(text, false)
             waitFor("answer") { a.texts.lastOrNull() == "Windows: $text" }

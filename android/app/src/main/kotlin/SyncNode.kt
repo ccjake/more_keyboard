@@ -49,6 +49,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
         }
         if (running.get()) return false
         if (!store.ok || store.self.id.length != 32) return false
+        if (store.identity.size != 65 || store.identity[0] != 4.toByte()) return false
         if (port !in 0..65535) return false
         val bindAddress = try {
             InetAddress.getByName(address)
@@ -146,8 +147,12 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
         post(Command.Found(found.device.id, found.address, found.port))
     }
 
-    fun unpair(id: String) {
-        post(Command.Unpair(id))
+    fun remove(id: String) {
+        post(Command.Remove(id))
+    }
+
+    fun leave() {
+        post(Command.Leave)
     }
 
     fun localText(text: String, sensitive: Boolean) {
@@ -167,6 +172,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
 
     private fun loop(sel: Selector, server: ServerSocketChannel) {
         val state = State(store, callbacks, pairingBusy, nextPairingId)
+        state.selector = sel
         try {
             while (!stopRequested.get()) {
                 drain(state, sel)
@@ -249,7 +255,8 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
         class Pair(val id: Long, val address: String, val port: Int) : Command()
         class Answer(val id: Long, val same: Boolean) : Command()
         class Found(val id: String, val address: String, val port: Int) : Command()
-        class Unpair(val id: String) : Command()
+        class Remove(val id: String) : Command()
+        object Leave : Command()
         class Local(val text: String, val sensitive: Boolean) : Command()
     }
 
@@ -292,12 +299,15 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
         val self = store.self
         val selfId = utf8(self.id)
         val selfName = utf8(self.name)
-        val lookup = NativeSync.KeyLookup { deviceId ->
-            store.key(String(deviceId, Charsets.UTF_8))
+        val selfIdentity = store.identity.copyOf()
+        val lookup = NativeSync.KeyLookup { deviceId, kind ->
+            store.key(String(deviceId, Charsets.UTF_8), kind)
         }
         var gate = NativeSync.createGate()
+        var selector: Selector? = null
         val conns = ArrayList<Conn>()
         val peers = ArrayList<Peer>()
+        val strangers = ArrayList<String>()
         var allowPairing = false
         var allowPairingUntil = 0L
         var livePairing = 0L
@@ -346,7 +356,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
             return peer
         }
 
-        fun isPaired(id: String): Boolean = store.key(id) != null
+        fun isMember(id: String): Boolean = store.isMember(id)
 
         fun hasReady(id: String): Boolean =
             conns.any { !it.closed && it.ready && it.peerId == id }
@@ -372,7 +382,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
         }
 
         fun scheduleRetry(id: String) {
-            if (id.isEmpty() || !isPaired(id) || hasReady(id) || hasOutgoingAttempt(id)) return
+            if (id.isEmpty() || !isMember(id) || hasReady(id) || hasOutgoingAttempt(id)) return
             val peer = findPeer(id) ?: return
             if (peer.address.isEmpty() || peer.port == 0) return
             if (peer.retryAt != 0L || peer.delayConnect) return
@@ -393,7 +403,17 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
             closeSocket(conn)
             if (pairingId != 0L) finishPairing(pairingId, saved)
             if (wasReady) notifyDevices()
-            if (lost && peerId.isNotEmpty() && isPaired(peerId) && !hasReady(peerId)) scheduleRetry(peerId)
+            if (lost && peerId.isNotEmpty() && isMember(peerId) && !hasReady(peerId)) scheduleRetry(peerId)
+        }
+
+        fun closeGracefully(conn: Conn) {
+            if (conn.closed) return
+            flushSend(conn)
+            try {
+                conn.channel.shutdownOutput()
+            } catch (_: Exception) {
+            }
+            dropConn(conn, false)
         }
 
         fun queueSend(conn: Conn, data: ByteArray): Boolean {
@@ -435,6 +455,62 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
             }
         }
 
+        fun sendList(conn: Conn, list: ByteArray) {
+            if (conn.closed || !conn.ready || conn.native == 0L || list.isEmpty()) return
+            handleOutput(conn, NativeSync.sendGroup(conn.native, list))
+        }
+
+        fun sendListToReady(except: Conn?) {
+            val list = store.list() ?: return
+            if (list.isEmpty()) {
+                wipe(list)
+                return
+            }
+            for (conn in conns) {
+                if (conn === except || conn.closed || !conn.ready || conn.native == 0L) continue
+                sendList(conn, list)
+            }
+            wipe(list)
+        }
+
+        fun dropGoneMembers() {
+            for (conn in conns) {
+                if (conn.closed || conn.peerId.isEmpty()) continue
+                if (!isMember(conn.peerId) && (conn.ready || !conn.pairing)) closeGracefully(conn)
+            }
+            for (peer in peers) {
+                if (!isMember(peer.id)) {
+                    peer.retryAt = 0
+                    peer.delayConnect = false
+                    peer.backoff = 0
+                }
+            }
+        }
+
+        fun connectNewMembers() {
+            val sel = selector ?: return
+            for (device in store.members()) {
+                strangers.remove(device.id)
+                val peer = findPeer(device.id) ?: continue
+                if (!hasReady(device.id)) tryConnectPeer(sel, peer, true)
+            }
+        }
+
+        fun rememberStranger(id: String) {
+            if (isMember(id) || id == self.id) {
+                strangers.remove(id)
+                return
+            }
+            if (strangers.contains(id)) return
+            if (strangers.size >= MAX_STRANGERS) {
+                val oldest = strangers.removeAt(0)
+                if (!isMember(oldest) && !hasReady(oldest) && !hasOutgoingAttempt(oldest)) {
+                    peers.removeAll { it.id == oldest }
+                }
+            }
+            strangers.add(id)
+        }
+
         fun handleOutput(conn: Conn, encoded: ByteArray) {
             val output = decode(encoded).also { wipe(encoded) } ?: run {
                 dropConn(conn, true)
@@ -445,7 +521,10 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                 return
             }
             for (event in output.events) {
-                if (conn.closed) continue
+                if (conn.closed) {
+                    wipe(event.data)
+                    continue
+                }
                 when (event.kind) {
                     0 -> {
                         conn.peerId = event.peerId
@@ -453,6 +532,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                         conn.deadline = now() + CODE_WAIT_MS
                         if (conn.pairingId == 0L) {
                             if (!pairingBusy.compareAndSet(false, true)) {
+                                wipe(event.data)
                                 dropConn(conn, false)
                                 break
                             }
@@ -464,18 +544,32 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                             callbacks.onCode(conn.pairingId, event.text, SyncDevice(event.peerId, event.peerName))
                         } catch (_: Exception) {
                         }
+                        wipe(event.data)
                     }
                     1 -> {
                         conn.peerId = event.peerId
-                        conn.pairedSaved = store.add(SyncDevice(event.peerId, event.peerName), event.key)
-                        wipe(event.key)
+                        conn.pairedSaved = store.joined(SyncDevice(event.peerId, event.peerName), event.data)
+                        wipe(event.data)
                         val peer = ensurePeer(conn.peerId)
                         if (conn.address.isNotEmpty()) peer.address = conn.address
                         if (conn.port != 0) peer.port = conn.port
-                        if (conn.pairedSaved) notifyDevices()
+                        if (!conn.pairedSaved) {
+                            dropConn(conn, false)
+                            return
+                        }
+                        strangers.remove(conn.peerId)
+                        sendListToReady(conn)
+                        notifyDevices()
                     }
                     2 -> {
                         if (event.peerId.isNotEmpty()) conn.peerId = event.peerId
+                        val learned = store.seen(SyncDevice(event.peerId, event.peerName), event.data)
+                        wipe(event.data)
+                        if (!isMember(conn.peerId)) {  // removed during the handshake
+                            dropConn(conn, false)
+                            return
+                        }
+                        if (learned) sendListToReady(conn)
                         conn.ready = true
                         val peer = ensurePeer(conn.peerId)
                         peer.backoff = 0
@@ -484,6 +578,12 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                         if (conn.address.isNotEmpty()) peer.address = conn.address
                         if (!conn.incoming && conn.port != 0) peer.port = conn.port
                         replaceOlderReady(conn)
+                        val list = store.list()
+                        if (list != null) {
+                            sendList(conn, list)
+                            wipe(list)
+                        }
+                        if (conn.closed) return
                         if (conn.pairingId != 0L) finishPairing(conn.pairingId, conn.pairedSaved)
                         notifyDevices()
                     }
@@ -496,8 +596,32 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                             }
                         }
                         wipe(bytes)
+                        wipe(event.data)
+                    }
+                    4 -> {
+                        val flags = store.merge(conn.peerId, event.data)
+                        wipe(event.data)
+                        if (flags < 0) {
+                            dropConn(conn, true)
+                            return
+                        }
+                        if (flags and 2 != 0) {
+                            val copy = conns.toList()
+                            for (other in copy) {
+                                if (!other.closed) closeGracefully(other)
+                            }
+                            notifyDevices()
+                            return
+                        }
+                        if (flags and 1 != 0) {
+                            sendListToReady(conn)
+                            notifyDevices()
+                            dropGoneMembers()
+                            connectNewMembers()
+                        }
                     }
                     else -> {
+                        wipe(event.data)
                         dropConn(conn, true)
                         return
                     }
@@ -551,9 +675,9 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                 configure(channel)
                 val connected = channel.connect(InetSocketAddress(inet, port))
                 val native = if (pairing) {
-                    NativeSync.pair(selfId, selfName)
+                    NativeSync.pair(selfId, selfName, selfIdentity)
                 } else {
-                    NativeSync.connect(selfId, selfName, utf8(peerId), lookup)
+                    NativeSync.connect(selfId, selfName, selfIdentity, utf8(peerId), store.keyKind(peerId), lookup)
                 }
                 if (native == 0L) {
                     closeQuietly(channel)
@@ -587,7 +711,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                 try {
                     configure(channel)
                     val allow = allowPairing && !pairingBusy.get()
-                    val native = NativeSync.accept(selfId, selfName, lookup, allow)
+                    val native = NativeSync.accept(selfId, selfName, selfIdentity, lookup, allow)
                     if (native == 0L) {
                         closeQuietly(channel)
                         continue
@@ -666,7 +790,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
 
         fun tryConnectPeer(sel: Selector, peer: Peer, fromDiscovery: Boolean) {
             if (peer.address.isEmpty() || peer.port == 0) return
-            if (!isPaired(peer.id) || hasReady(peer.id) || hasOutgoingAttempt(peer.id)) return
+            if (!isMember(peer.id) || hasReady(peer.id) || hasOutgoingAttempt(peer.id)) return
             if (fromDiscovery && self.id > peer.id) {
                 peer.delayConnect = true
                 peer.delayAt = now() + LARGER_ID_WAIT_MS
@@ -699,20 +823,50 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                     }
                 }
                 is Command.Found -> {
-                    if (!isPaired(command.id) || command.id == self.id) return
+                    if (command.id == self.id) return
                     val peer = ensurePeer(command.id)
                     if (peer.address != command.address || peer.port != command.port) peer.backoff = 0
                     peer.address = command.address
                     peer.port = command.port
                     peer.retryAt = 0
-                    if (!hasReady(command.id)) tryConnectPeer(sel, peer, true)
-                }
-                is Command.Unpair -> {
-                    store.remove(command.id)
-                    for (conn in conns) {
-                        if (!conn.closed && conn.peerId == command.id) dropConn(conn, false)
+                    if (isMember(command.id)) {
+                        if (!hasReady(command.id)) tryConnectPeer(sel, peer, true)
+                    } else {
+                        rememberStranger(command.id)
                     }
-                    peers.removeAll { it.id == command.id }
+                }
+                is Command.Remove -> {
+                    if (!store.remove(command.id)) return
+                    sendListToReady(null)
+                    for (conn in conns) {
+                        if (!conn.closed && conn.peerId == command.id) closeGracefully(conn)
+                    }
+                    findPeer(command.id)?.let {
+                        it.retryAt = 0
+                        it.delayConnect = false
+                        it.backoff = 0
+                    }
+                    strangers.remove(command.id)
+                    notifyDevices()
+                }
+                is Command.Leave -> {
+                    val list = store.leave() ?: return
+                    if (list.isNotEmpty()) {
+                        for (conn in conns) {
+                            if (conn.closed || !conn.ready || conn.native == 0L) continue
+                            sendList(conn, list)
+                        }
+                    }
+                    wipe(list)
+                    val copy = conns.toList()
+                    for (conn in copy) {
+                        if (!conn.closed) closeGracefully(conn)
+                    }
+                    for (peer in peers) {
+                        peer.retryAt = 0
+                        peer.delayConnect = false
+                        peer.backoff = 0
+                    }
                     notifyDevices()
                 }
                 is Command.Local -> {
@@ -775,11 +929,13 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
             for (conn in conns) dropConn(conn, false)
             compact()
             peers.clear()
+            strangers.clear()
             allowPairing = false
             allowPairingUntil = 0
             livePairing = 0
             livePairingEnded = false
             pairingBusy.set(false)
+            wipe(selfIdentity)
             if (gate != 0L) {
                 NativeSync.destroyGate(gate)
                 gate = 0
@@ -792,7 +948,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
         val text: String,
         val peerId: String,
         val peerName: String,
-        val key: ByteArray,
+        val data: ByteArray,
     )
 
     private class Output(val send: ByteArray, val events: List<Event>)
@@ -801,6 +957,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
         private const val MAX_INCOMING = 16
         private const val MAX_INCOMING_NOT_READY = 4
         private const val MAX_PENDING = 2 * 1024 * 1024
+        private const val MAX_STRANGERS = 64
         private const val CONNECT_HANDSHAKE_MS = 10000L
         private const val PAIR_HANDSHAKE_MS = 10000L
         private const val CODE_WAIT_MS = 120000L
@@ -850,14 +1007,14 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                 val text = blob() ?: return null
                 val peerId = blob() ?: return null
                 val peerName = blob() ?: return null
-                val key = blob() ?: return null
+                val payload = blob() ?: return null
                 events.add(
                     Event(
                         kind,
                         String(text, Charsets.UTF_8),
                         String(peerId, Charsets.UTF_8),
                         String(peerName, Charsets.UTF_8),
-                        key,
+                        payload,
                     ),
                 )
             }

@@ -15,7 +15,7 @@ struct SyncCallbacks {  // all run on the node's thread and must return quickly
   std::function<void(const std::string& text)> text;  // put it on the clipboard
   std::function<void(std::uint64_t pairing, const std::string& code, const mk::sync::Device& peer)> code;
   std::function<void(std::uint64_t pairing, bool success)> pairingEnded;
-  std::function<void()> devicesChanged;  // paired or connected devices changed
+  std::function<void()> devicesChanged;  // members or connected devices changed
 };
 
 class SyncNode {
@@ -34,7 +34,8 @@ class SyncNode {
   std::uint64_t pair(const std::string& address, std::uint16_t port);
   void answer(std::uint64_t pairing, bool sameCode);
   void deviceFound(const std::string& deviceId, const std::string& address, std::uint16_t port);
-  void unpair(const std::string& deviceId);
+  void remove(const std::string& deviceId);  // from the group, on all devices
+  void leave();                              // the group, with this device
   void localText(const std::string& text, bool sensitive);
   std::vector<std::string> connected() const;  // ids
 

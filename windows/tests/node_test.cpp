@@ -3,6 +3,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <dpapi.h>
 
 #include "clipboard.h"
 #include "crypto_cng.h"
@@ -57,36 +58,49 @@ std::string content(const std::wstring& path) {
 
 void store(mk::sync::Crypto& c) {
   const std::wstring path = folder + L"\\sub\\devices";
-  const std::string idB(32, 'b');
-  Bytes key(32);
-  for (std::size_t i = 0; i < key.size(); ++i) key[i] = static_cast<std::uint8_t>(i + 'A');
-  std::string self;
+  mk::sync::Group b = *mk::sync::Group::create(c, {std::string(32, 'b'), "Händy"});
+  const std::string idB = b.self().device.id;
+  const auto kind = mk::sync::KeyKind::Identity;
+  mk::sync::Self self;
   {
     DeviceStore s(path, c);
-    check(s.ok() && s.self().id.size() == 32 && !s.self().name.empty(), "new identity");
-    self = s.self().id;
-    check(s.paired().empty() && s.key(idB).empty(), "nothing is paired");
-    check(s.add({idB, "Händy"}, key) && s.key(idB) == key, "device is added");
-    check(!s.add({"x", "bad"}, key) && !s.add({idB, "bad"}, Bytes(31)) && !s.add({self, "me"}, key), "bad devices");
+    check(s.ok() && s.self().device.id.size() == 32 && !s.self().device.name.empty() && s.self().identity.size() == 65,
+          "new identity");
+    self = s.self();
+    check(s.members().empty() && !s.isMember(idB) && s.key(idB, kind).empty(), "no members");
+    check(s.joined(b.self().device, b.self().identity) && s.joined(b.self().device, b.self().identity) && s.isMember(idB),
+          "device joins, also twice");
+    b.joined(self.device, self.identity);
+    check(s.key(idB, kind).size() == 32 && s.key(idB, kind) == b.key(c, self.device.id, kind) && s.keyKind(idB) == kind,
+          "same key on both sides");
+    check(!s.joined({"x", "bad"}, b.self().identity) && !s.joined(b.self().device, Bytes(64)) &&
+              !s.joined(self.device, self.identity), "bad devices");
   }
   {
     DeviceStore s(path, c);
-    check(s.ok() && s.self().id == self && s.key(idB) == key && s.paired().size() == 1 &&
-              s.paired()[0].name == "Händy", "everything is kept");
+    check(s.ok() && s.self().device.id == self.device.id && s.self().identity == self.identity && s.members().size() == 1 &&
+              s.members()[0].name == "Händy" && s.key(idB, kind) == b.key(c, self.device.id, kind), "everything is kept");
     const std::string raw = content(path);
-    check(raw.find(std::string(key.begin(), key.end())) == std::string::npos && raw.find(idB) == std::string::npos,
-          "nothing readable in the file");
-    Bytes other(32, 7);
-    check(s.add({idB, "Neu"}, other) && s.paired().size() == 1 && s.key(idB) == other, "entry is replaced");
-    check(s.remove(idB) && !s.remove(idB) && s.key(idB).empty(), "device is removed");
-    int added = 0;
-    for (int i = 0; i < 40; ++i) {
-      std::string id(32, '0');
-      id[0] = static_cast<char>('a' + i / 10);
-      id[1] = static_cast<char>('0' + i % 10);
-      added += s.add({id, "n"}, key);
-    }
-    check(added == 32, "at most 32 devices");
+    check(raw.find(idB) == std::string::npos && raw.find("mk") == std::string::npos, "nothing readable in the file");
+    mk::sync::Group d = *mk::sync::Group::create(c, {std::string(32, 'd'), "D"});
+    b.joined(d.self().device, d.self().identity);
+    check(s.merge(idB, b.list()).changed && s.members().size() == 2 && s.list() == b.list(), "list of another member");
+    check(!s.merge(idB, Bytes(5)).valid && !s.merge(std::string(32, 'e'), b.list()).valid, "bad lists");
+    check(s.remove(idB) && !s.remove(idB) && !s.isMember(idB), "device is removed");
+  }
+  {
+    DeviceStore s(path, c);
+    check(s.members().size() == 1 && !s.isMember(idB) && !s.leave().empty() && s.members().empty() && s.leave().empty(),
+          "leaving");
+  }
+  {
+    DeviceStore s(path, c);
+    check(s.ok() && s.members().empty() && s.joined(b.self().device, b.self().identity), "left for good, but can join again");
+    // While the file cannot be written, nothing changes.
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    const Bytes before = s.list();
+    check(!s.remove(idB) && s.leave().empty() && s.isMember(idB) && s.list() == before, "file cannot be written");
+    CloseHandle(h);
   }
   std::string raw = content(path);
   for (std::size_t at : {std::size_t{0}, raw.size() / 2, raw.size() - 1}) {
@@ -94,7 +108,7 @@ void store(mk::sync::Crypto& c) {
     bad[at] = static_cast<char>(bad[at] ^ 1);
     std::ofstream(path.c_str(), std::ios::binary) << bad;
     DeviceStore s(path, c);
-    check(!s.ok() && !s.add({idB, "x"}, key) && content(path) == bad, "damaged file is refused and kept");
+    check(!s.ok() && !s.joined(b.self().device, b.self().identity) && content(path) == bad, "damaged file is refused and kept");
   }
   std::ofstream(path.c_str(), std::ios::binary | std::ios::trunc).close();
   DeviceStore s(path, c);
@@ -132,7 +146,7 @@ struct Side {
     node = std::make_unique<SyncNode>(c, *devices, cb);
   }
   bool start(std::uint16_t port = 0) { return node->start("127.0.0.1", port); }
-  std::string id() const { return devices->self().id; }
+  std::string id() const { return devices->self().device.id; }
   std::size_t textCount() const {
     std::lock_guard<std::mutex> l(m);
     return texts.size();
@@ -198,6 +212,50 @@ SOCKET rawClient(std::uint16_t port) {
   return s;
 }
 
+// A file as it was written before there were groups.
+void writeOld(const std::wstring& path, char self, const std::vector<std::pair<char, int>>& peers) {
+  std::string plain = std::string(1, 32) + std::string(32, self) + std::string("\x03\0Alt", 5) +
+                      static_cast<char>(peers.size());
+  for (const auto& [id, key] : peers) {
+    plain += std::string(1, 32) + std::string(32, id) + std::string("\x03\0Alt", 5) + std::string(1, 32) +
+             std::string(32, static_cast<char>(key));
+  }
+  DATA_BLOB in{static_cast<DWORD>(plain.size()), reinterpret_cast<BYTE*>(plain.data())}, out{};
+  check(CryptProtectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out) != FALSE, "old file");
+  std::string data("MKDS\x01\0\0\0", 8);
+  data.append(reinterpret_cast<const char*>(&out.cbData), 4);
+  data.append(reinterpret_cast<const char*>(out.pbData), out.cbData);
+  LocalFree(out.pbData);
+  std::ofstream(path.c_str(), std::ios::binary) << data;
+}
+
+// After the update, devices that were paired one by one find each other and become a group.
+void update(mk::sync::Crypto& c) {
+  writeOld(file(L"f"), 'a', {{'b', 1}});
+  writeOld(file(L"g"), 'b', {{'a', 1}, {'d', 2}});
+  writeOld(file(L"h"), 'd', {{'b', 2}});
+  Side a(c, L"f"), b(c, L"g"), d(c, L"h");
+  check(a.devices->ok() && b.devices->members().size() == 2 && a.id() == std::string(32, 'a'), "old files are read");
+  check(a.start() && b.start() && d.start(), "start after the update");
+  for (Side* from : {&a, &b, &d}) {
+    for (Side* to : {&a, &b, &d}) {
+      if (from != to) from->node->deviceFound(to->id(), "127.0.0.1", to->node->port());
+    }
+  }
+  check(waitFor([&] { return a.connectedTo(b) && b.connectedTo(d) && a.connectedTo(d) && d.connectedTo(a); }, 10000),
+        "old pairs become a group without a new code");
+  check(waitFor([&] { return a.devices->list() == b.devices->list() && b.devices->list() == d.devices->list(); }),
+        "the same list after the update");
+  const auto kind = mk::sync::KeyKind::Old;
+  check(waitFor([&] { return a.devices->key(b.id(), kind).empty() && b.devices->key(a.id(), kind).empty(); }),
+        "old keys are given up");
+  a.node->localText("nach dem Update", false);
+  check(waitFor([&] { return b.lastText() == "nach dem Update" && d.lastText() == "nach dem Update"; }),
+        "text after the update");
+  const DeviceStore again(file(L"f"), c);
+  check(again.ok() && again.list() == a.devices->list(), "converted file is read again");
+}
+
 void nodes(mk::sync::Crypto& c) {
   Side a(c, L"a"), b(c, L"b"), d(c, L"d");
   check(a.start() && b.start() && d.start() && a.node->port() && b.node->port(), "nodes start");
@@ -223,13 +281,28 @@ void nodes(mk::sync::Crypto& c) {
   Sleep(200);
   check(a.textCount() == 1 && b.textCount() == 2, "no echo, nothing sensitive, nothing too long");
 
-  // A third device, paired with b only.
+  // A third device joins at b. Found before, a connects to it by itself.
+  a.node->deviceFound(d.id(), "127.0.0.1", d.node->port());
+  d.node->deviceFound(a.id(), "127.0.0.1", a.node->port());
+  Sleep(100);
+  check(!a.connectedTo(d), "not a member yet");
   pair(d, b, true, true);
-  check(waitFor([&] { return d.connectedTo(b) && b.connectedTo(a); }), "two devices at once");
-  a.node->localText("nur für b", false);
-  check(waitFor([&] { return b.lastText() == "nur für b"; }), "text for b");
-  Sleep(200);
-  check(d.textCount() == 0, "text is not passed on");
+  check(waitFor([&] { return a.connectedTo(d) && d.connectedTo(a) && b.connectedTo(d) && b.connectedTo(a); }, 8000),
+        "all three are connected after one pairing");
+  check(a.devices->list() == b.devices->list() && b.devices->list() == d.devices->list(), "same list everywhere");
+  for (Side* from : {&a, &b, &d}) {
+    for (Side* side : {&a, &b, &d}) side->forget();
+    const std::string text = "von " + from->id();
+    from->node->localText(text, false);
+    check(waitFor([&] {
+            return (from == &a || a.lastText() == text) && (from == &b || b.lastText() == text) &&
+                   (from == &d || d.lastText() == text);
+          }), "one copy reaches all");
+    Sleep(150);
+    check(a.textCount() + b.textCount() + d.textCount() == 2, "and only once");
+  }
+  a.forget();
+  d.forget();
   b.node->localText("für beide", false);
   check(waitFor([&] { return a.lastText() == "für beide" && d.lastText() == "für beide"; }), "text for both");
 
@@ -246,6 +319,7 @@ void nodes(mk::sync::Crypto& c) {
   for (SOCKET s : raw) closesocket(s);
 
   // b goes away and comes back on another port; both find each other.
+  d.node->stop();
   b.node->stop();
   b.node->stop();
   check(waitFor([&] { return a.node->connected().empty(); }), "loss is noticed");
@@ -264,11 +338,30 @@ void nodes(mk::sync::Crypto& c) {
   a.node->deviceFound(std::string(32, 'c'), "127.0.0.1", b.node->port());
   a.node->deviceFound("x", "nonsense", 0);
 
-  b.node->unpair(a.id());
-  check(waitFor([&] { return !a.connectedTo(b) && !b.connectedTo(a); }), "unpairing closes the connection");
+  // Removed while d is away. d learns of it from b.
+  b.node->remove(a.id());
+  check(waitFor([&] { return !a.connectedTo(b) && !b.connectedTo(a); }), "removing closes the connection");
+  check(waitFor([&] { return a.devices->members().empty(); }), "the removed device learns of it");
   a.node->deviceFound(b.id(), "127.0.0.1", b.node->port());
   Sleep(500);
-  check(!a.connectedTo(b) && !b.connectedTo(a), "an unpaired device stays out");
+  check(!a.connectedTo(b) && !b.connectedTo(a), "a removed device stays out");
+  check(d.devices->isMember(a.id()) && d.start(), "d does not know yet");
+  d.node->deviceFound(b.id(), "127.0.0.1", b.node->port());
+  b.node->deviceFound(d.id(), "127.0.0.1", d.node->port());
+  check(waitFor([&] { return d.connectedTo(b) && !d.devices->isMember(a.id()); }, 8000), "d is told later");
+  a.node->deviceFound(d.id(), "127.0.0.1", d.node->port());
+  d.node->deviceFound(a.id(), "127.0.0.1", a.node->port());
+
+  pair(a, d, true, true);  // the other member than before
+  check(waitFor([&] { return a.connectedTo(b) && a.connectedTo(d) && b.connectedTo(d); }, 8000), "back in the group");
+  d.node->leave();
+  check(waitFor([&] { return !a.devices->isMember(d.id()) && !b.devices->isMember(d.id()) && d.devices->members().empty(); }),
+        "one device leaves, all know");
+  check(waitFor([&] { return d.node->connected().empty() && a.node->connected().size() == 1; }) && a.connectedTo(b),
+        "the others stay connected");
+  a.forget();
+  a.node->localText("ohne d", false);
+  check(waitFor([&] { return b.lastText() == "ohne d"; }) && d.lastText() != "ohne d", "no text for a device that left");
 
   // Stop while a code is shown.
   a.forget();
@@ -289,7 +382,8 @@ void nodes(mk::sync::Crypto& c) {
   check(waitFor([&] { return a.node->connected().empty(); }), "stop inside a callback");
   b.node->stop();
   a.node->stop();
-  check(!a.devices->key(b.id()).empty() && a.devices->key(b.id()) == b.devices->key(a.id()), "same stored key");
+  const auto kind = mk::sync::KeyKind::Identity;
+  check(!a.devices->key(b.id(), kind).empty() && a.devices->key(b.id(), kind) == b.devices->key(a.id(), kind), "same key");
 }
 
 void sensitive() {
@@ -384,11 +478,12 @@ int main() {
   if (!crypto) return 2;
   store(*crypto);
   nodes(*crypto);
+  update(*crypto);
   sensitive();
   if (separate) clipboard();
   else std::cout << "SKIPPED clipboard tests: no window station of its own\n";
   WSACleanup();
-  for (const wchar_t* name : {L"a", L"b", L"d", L"e", L"sub\\devices"}) DeleteFileW(file(name).c_str());
+  for (const wchar_t* name : {L"a", L"b", L"d", L"e", L"f", L"g", L"h", L"sub\\devices"}) DeleteFileW(file(name).c_str());
   RemoveDirectoryW((folder + L"\\sub").c_str());
   check(RemoveDirectoryW(folder.c_str()) != FALSE, "no files are left behind");
   std::cout << checks - failures << "/" << checks << " checks passed\n";

@@ -6,6 +6,7 @@
 #include <mstcpip.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -28,6 +29,8 @@ constexpr ULONGLONG kLargerIdWaitMs = 3000;
 constexpr DWORD kKeepAliveMs = 30000;
 constexpr DWORD kKeepAliveIntervalMs = 5000;
 constexpr int kBackoffSec[] = {2, 5, 15, 60};
+constexpr ULONGLONG kCloseWaitMs = 5000;
+constexpr std::size_t kMaxFound = 64;
 
 void wipeBytes(mk::sync::Bytes& data) {
   if (!data.empty()) SecureZeroMemory(data.data(), data.size());
@@ -41,7 +44,7 @@ void wipeString(std::string& text) {
 
 void wipeEvent(mk::sync::Event& event) {
   wipeString(event.text);
-  wipeBytes(event.key);
+  wipeBytes(event.data);
 }
 
 ULONGLONG nowMs() { return GetTickCount64(); }
@@ -77,7 +80,7 @@ std::string ipv4ToString(const in_addr& addr) {
 }  // namespace
 
 struct SyncNode::Impl {
-  enum class CmdType { AllowPairing, Pair, Answer, DeviceFound, Unpair, LocalText, Stop };
+  enum class CmdType { AllowPairing, Pair, Answer, DeviceFound, Remove, Leave, LocalText, Stop };
 
   struct Command {
     CmdType type = CmdType::Stop;
@@ -106,6 +109,14 @@ struct SyncNode::Impl {
     mk::sync::Bytes out;
     std::size_t outAt = 0;
     ULONGLONG deadline = 0;
+    bool closing = false;
+    bool closeLost = false;
+  };
+
+  struct Found {
+    std::string id;
+    std::string address;
+    std::uint16_t port = 0;
   };
 
   struct Peer {
@@ -141,10 +152,11 @@ struct SyncNode::Impl {
   SOCKET listenSock = INVALID_SOCKET;
   WSAEVENT listenEvent = WSA_INVALID_EVENT;
   bool wsaStarted = false;
-  mk::sync::Device self;
+  mk::sync::Self self;
   mk::sync::ClipboardGate gate;
   std::vector<std::unique_ptr<Conn>> conns;
   std::vector<Peer> peers;
+  std::vector<Found> found;
   bool allowPairing = false;
   ULONGLONG allowPairingUntil = 0;
   std::uint64_t livePairing = 0;
@@ -210,7 +222,7 @@ struct SyncNode::Impl {
     return peers.back();
   }
 
-  bool isPaired(const std::string& id) const { return !store.key(id).empty(); }
+  bool isMember(const std::string& id) const { return store.isMember(id); }
 
   bool hasReady(const std::string& id) const {
     for (const auto& conn : conns) {
@@ -244,7 +256,7 @@ struct SyncNode::Impl {
 
   mk::sync::Channel::KeyLookup lookup() {
     DeviceStore* s = &store;
-    return [s](const std::string& id) { return s->key(id); };
+    return [s](const std::string& id, mk::sync::KeyKind kind) { return s->key(id, kind); };
   }
 
   void closeSocket(Conn& conn) {
@@ -263,7 +275,7 @@ struct SyncNode::Impl {
   }
 
   void scheduleRetry(const std::string& id) {
-    if (id.empty() || !isPaired(id) || hasReady(id) || hasOutgoingAttempt(id)) return;
+    if (id.empty() || !isMember(id) || hasReady(id) || hasOutgoingAttempt(id)) return;
     Peer* peer = findPeer(id);
     if (peer == nullptr || peer->address.empty() || peer->port == 0) return;
     if (peer->retryAt != 0 || peer->delayConnect) return;
@@ -284,7 +296,91 @@ struct SyncNode::Impl {
     closeSocket(conn);
     if (pairingId != 0) finishPairing(pairingId, saved);
     if (wasReady) notifyDevices();
-    if (lost && !peerId.empty() && isPaired(peerId) && !hasReady(peerId)) scheduleRetry(peerId);
+    if (lost && !peerId.empty() && isMember(peerId) && !hasReady(peerId)) scheduleRetry(peerId);
+  }
+
+  void closeAfterSend(Conn& conn, bool lost) {
+    if (conn.closed) return;
+    if (!flushSend(conn)) {
+      dropConn(conn, lost);
+      return;
+    }
+    if (conn.outAt < conn.out.size()) {
+      conn.closing = true;
+      conn.closeLost = lost;
+      conn.ready = false;  // callers report the change
+      conn.deadline = nowMs() + kCloseWaitMs;
+      return;
+    }
+    if (conn.sock != INVALID_SOCKET) shutdown(conn.sock, SD_SEND);
+    dropConn(conn, lost);
+  }
+
+  void rememberFound(const std::string& id, const std::string& address, std::uint16_t port) {
+    for (auto& item : found) {
+      if (item.id == id) {
+        item.address = address;
+        item.port = port;
+        return;
+      }
+    }
+    if (found.size() >= kMaxFound) found.erase(found.begin());
+    found.push_back(Found{id, address, port});
+  }
+
+  void forgetPeer(const std::string& id) {
+    for (auto it = peers.begin(); it != peers.end(); ++it) {
+      if (it->id == id) {
+        // The address is of use if the device joins again.
+        if (!it->address.empty() && it->port != 0) rememberFound(it->id, it->address, it->port);
+        peers.erase(it);
+        return;
+      }
+    }
+  }
+
+  void forgetAllPeers() {
+    while (!peers.empty()) forgetPeer(std::string(peers.back().id));
+  }
+
+  void sendList(Conn& conn) {
+    if (conn.closed || !conn.ready || !conn.channel) return;
+    mk::sync::Bytes list = store.list();
+    if (list.empty()) return;
+    handleOutput(conn, conn.channel->sendGroup(list));
+  }
+
+  void sendListToReady(const Conn* except) {
+    for (auto& slot : conns) {
+      if (slot && slot.get() != except) sendList(*slot);
+    }
+  }
+
+  void dropFormerMembers() {
+    for (auto& slot : conns) {
+      if (!slot || slot->closed || slot->peerId.empty()) continue;
+      if (!isMember(slot->peerId) && (slot->ready || !slot->pairing)) closeAfterSend(*slot, false);
+    }
+    std::vector<std::string> former;
+    for (const auto& peer : peers) {
+      if (!isMember(peer.id)) former.push_back(peer.id);
+    }
+    for (const auto& id : former) forgetPeer(id);
+  }
+
+  void connectRemembered() {
+    for (std::size_t i = 0; i < found.size();) {
+      if (!isMember(found[i].id)) {
+        ++i;
+        continue;
+      }
+      const Found item = found[i];
+      found.erase(found.begin() + static_cast<std::ptrdiff_t>(i));
+      Peer& peer = ensurePeer(item.id);
+      peer.address = item.address;
+      peer.port = item.port;
+      tryConnectPeer(peer, true);
+    }
   }
 
   bool flushSend(Conn& conn) {
@@ -362,17 +458,28 @@ struct SyncNode::Impl {
         }
         case mk::sync::Event::Kind::Paired: {
           conn.peerId = event.peer.id;
-          mk::sync::Bytes key = event.key;
-          conn.pairedSaved = store.add(event.peer, key);
-          wipeBytes(key);
+          conn.pairedSaved = store.joined(event.peer, event.data);
           Peer& peer = ensurePeer(conn.peerId);
           if (!conn.address.empty()) peer.address = conn.address;
           if (conn.port != 0) peer.port = conn.port;
-          if (conn.pairedSaved) notifyDevices();
+          if (!conn.pairedSaved) {
+            wipeEvent(event);
+            dropConn(conn, false);
+            return;
+          }
+          sendListToReady(&conn);
+          notifyDevices();
           break;
         }
         case mk::sync::Event::Kind::Ready: {
           if (!event.peer.id.empty()) conn.peerId = event.peer.id;
+          const bool learned = store.seen(event.peer, event.data);
+          if (!isMember(conn.peerId)) {  // removed during the handshake
+            wipeEvent(event);
+            dropConn(conn, false);
+            return;
+          }
+          if (learned) sendListToReady(&conn);
           conn.ready = true;
           Peer& peer = ensurePeer(conn.peerId);
           peer.backoff = 0;
@@ -382,6 +489,7 @@ struct SyncNode::Impl {
           if (!conn.incoming && conn.port != 0) peer.port = conn.port;
           replaceOlderReady(conn);
           if (conn.pairingId != 0) finishPairing(conn.pairingId, conn.pairedSaved);
+          sendList(conn);
           notifyDevices();
           break;
         }
@@ -391,6 +499,29 @@ struct SyncNode::Impl {
               callbacks.text(event.text);
             } catch (...) {
             }
+          }
+          break;
+        }
+        case mk::sync::Event::Kind::Group: {
+          const mk::sync::Group::Merge merged = store.merge(conn.peerId, event.data);
+          if (!merged.valid) {
+            wipeEvent(event);
+            dropConn(conn, true);
+            return;
+          }
+          if (merged.left) {
+            for (auto& slot : conns) {
+              if (slot && !slot->closed) closeAfterSend(*slot, false);
+            }
+            forgetAllPeers();
+            notifyDevices();
+            return;
+          }
+          if (merged.changed) {
+            sendListToReady(&conn);
+            dropFormerMembers();
+            connectRemembered();
+            notifyDevices();
           }
           break;
         }
@@ -456,7 +587,7 @@ struct SyncNode::Impl {
       conn->channel = std::make_unique<mk::sync::Channel>(mk::sync::Channel::pair(crypto, self));
     } else {
       conn->channel = std::make_unique<mk::sync::Channel>(
-          mk::sync::Channel::connect(crypto, self, peerId, lookup()));
+          mk::sync::Channel::connect(crypto, self, peerId, store.keyKind(peerId), lookup()));
     }
     const bool connectedNow = rc == 0;
     Conn* raw = conn.get();
@@ -558,6 +689,11 @@ struct SyncNode::Impl {
         dropConn(conn, true);
         return;
       }
+      if (conn.closing && conn.outAt >= conn.out.size()) {
+        if (conn.sock != INVALID_SOCKET) shutdown(conn.sock, SD_SEND);
+        dropConn(conn, conn.closeLost);
+        return;
+      }
     }
     if ((ev.lNetworkEvents & FD_CLOSE) != 0) {
       onReadable(conn);
@@ -580,8 +716,8 @@ struct SyncNode::Impl {
 
   void tryConnectPeer(Peer& peer, bool fromDiscovery) {
     if (peer.address.empty() || peer.port == 0) return;
-    if (!isPaired(peer.id) || hasReady(peer.id) || hasOutgoingAttempt(peer.id)) return;
-    if (fromDiscovery && self.id > peer.id) {
+    if (!isMember(peer.id) || hasReady(peer.id) || hasOutgoingAttempt(peer.id)) return;
+    if (fromDiscovery && self.device.id > peer.id) {
       peer.delayConnect = true;
       peer.delayAt = nowMs() + kLargerIdWaitMs;
       peer.retryAt = 0;
@@ -631,7 +767,11 @@ struct SyncNode::Impl {
         break;
       }
       case CmdType::DeviceFound: {
-        if (!isPaired(cmd.a) || cmd.a == self.id) break;
+        if (cmd.a == self.device.id || cmd.a.size() != 32 || cmd.port == 0 || cmd.b.empty()) break;
+        if (!isMember(cmd.a)) {
+          rememberFound(cmd.a, cmd.b, cmd.port);
+          break;
+        }
         Peer& peer = ensurePeer(cmd.a);
         if (peer.address != cmd.b || peer.port != cmd.port) peer.backoff = 0;
         peer.address = cmd.b;
@@ -640,17 +780,34 @@ struct SyncNode::Impl {
         if (!hasReady(cmd.a)) tryConnectPeer(peer, true);
         break;
       }
-      case CmdType::Unpair: {
-        store.remove(cmd.a);
+      case CmdType::Remove: {
+        if (!store.remove(cmd.a)) break;
+        sendListToReady(nullptr);
         for (auto& slot : conns) {
-          if (slot && !slot->closed && slot->peerId == cmd.a) dropConn(*slot, false);
+          if (slot && !slot->closed && slot->peerId == cmd.a) closeAfterSend(*slot, false);
         }
-        for (auto it = peers.begin(); it != peers.end(); ++it) {
-          if (it->id == cmd.a) {
-            peers.erase(it);
-            break;
+        forgetPeer(cmd.a);
+        notifyDevices();
+        break;
+      }
+      case CmdType::Leave: {
+        const bool had = !store.members().empty();
+        mk::sync::Bytes farewell = store.leave();
+        if (had && !store.members().empty()) {
+          wipeBytes(farewell);
+          break;
+        }
+        if (!farewell.empty()) {
+          for (auto& slot : conns) {
+            if (!slot || slot->closed || !slot->ready || !slot->channel) continue;
+            handleOutput(*slot, slot->channel->sendGroup(farewell));
           }
         }
+        wipeBytes(farewell);
+        for (auto& slot : conns) {
+          if (slot && !slot->closed) closeAfterSend(*slot, false);
+        }
+        forgetAllPeers();
         notifyDevices();
         break;
       }
@@ -743,6 +900,7 @@ struct SyncNode::Impl {
       listenEvent = WSA_INVALID_EVENT;
     }
     peers.clear();
+    found.clear();
     allowPairing = false;
     allowPairingUntil = 0;
     livePairing = 0;
@@ -879,7 +1037,10 @@ bool SyncNode::start(const std::string& address, std::uint16_t port) {
     if (impl_->running.load()) return false;
     if (!impl_->store.ok()) return false;
     impl_->self = impl_->store.self();
-    if (impl_->self.id.size() != 32) return false;
+    if (impl_->self.device.id.size() != 32 || impl_->self.identity.size() != 65 ||
+        impl_->self.identity[0] != 4) {
+      return false;
+    }
 
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
@@ -1016,12 +1177,22 @@ void SyncNode::deviceFound(const std::string& deviceId, const std::string& addre
   }
 }
 
-void SyncNode::unpair(const std::string& deviceId) {
+void SyncNode::remove(const std::string& deviceId) {
   try {
     if (!impl_ || !impl_->running.load() || impl_->stopRequested.load()) return;
     Impl::Command cmd;
-    cmd.type = Impl::CmdType::Unpair;
+    cmd.type = Impl::CmdType::Remove;
     cmd.a = deviceId;
+    impl_->post(std::move(cmd));
+  } catch (...) {
+  }
+}
+
+void SyncNode::leave() {
+  try {
+    if (!impl_ || !impl_->running.load() || impl_->stopRequested.load()) return;
+    Impl::Command cmd;
+    cmd.type = Impl::CmdType::Leave;
     impl_->post(std::move(cmd));
   } catch (...) {
   }

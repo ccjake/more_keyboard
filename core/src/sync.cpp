@@ -1,5 +1,7 @@
 #include "mk/sync.h"
 
+#include "sync_util.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -12,7 +14,6 @@ namespace mk::sync {
 namespace {
 
 constexpr std::size_t kHandshakeMax = 1024;
-constexpr std::size_t kIdLen = 32;
 constexpr std::size_t kPubLen = 65;
 constexpr std::size_t kNonceLen = 32;
 constexpr std::size_t kCommitLen = 32;
@@ -25,26 +26,13 @@ constexpr std::uint8_t kTypeOpen = 3;
 constexpr std::uint8_t kTypeFinished = 4;
 constexpr std::uint8_t kTypeConfirm = 5;
 constexpr std::uint8_t kTypeText = 6;
-constexpr std::uint8_t kModeConnect = 0;
+constexpr std::uint8_t kTypeGroup = 7;
+constexpr std::uint8_t kModeConnectOld = 0;
 constexpr std::uint8_t kModePair = 1;
+constexpr std::uint8_t kModeConnectIdentity = 2;
+constexpr std::uint8_t kProtocolVersion = 2;
 constexpr char kFinished[] = "mk finished";
 constexpr char kConfirm[] = "mk confirm";
-
-void wipeBytes(Bytes& b) {
-  if (!b.empty()) {
-    volatile std::uint8_t* p = b.data();
-    for (std::size_t i = 0; i < b.size(); ++i) p[i] = 0;
-  }
-  b.clear();
-}
-
-void wipeString(std::string& s) {
-  if (!s.empty()) {
-    volatile char* p = &s[0];
-    for (std::size_t i = 0; i < s.size(); ++i) p[i] = 0;
-  }
-  s.clear();
-}
 
 bool equalConst(const Bytes& a, const Bytes& b) {
   if (a.size() != b.size()) return false;
@@ -53,73 +41,6 @@ bool equalConst(const Bytes& a, const Bytes& b) {
     diff = static_cast<unsigned char>(diff | (a[i] ^ b[i]));
   }
   return diff == 0;
-}
-
-bool validId(std::string_view id) {
-  if (id.size() != kIdLen) return false;
-  for (char c : id) {
-    const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-    if (!hex) return false;
-  }
-  return true;
-}
-
-bool decodeUtf8(std::string_view s, std::size_t& i, char32_t& out) {
-  if (i >= s.size()) return false;
-  const unsigned char c0 = static_cast<unsigned char>(s[i]);
-  if (c0 <= 0x7F) {
-    out = c0;
-    ++i;
-    return true;
-  }
-  int len = 0;
-  char32_t cp = 0;
-  if ((c0 & 0xE0) == 0xC0) {
-    len = 2;
-    cp = c0 & 0x1F;
-  } else if ((c0 & 0xF0) == 0xE0) {
-    len = 3;
-    cp = c0 & 0x0F;
-  } else if ((c0 & 0xF8) == 0xF0) {
-    len = 4;
-    cp = c0 & 0x07;
-  } else {
-    return false;
-  }
-  if (i + static_cast<std::size_t>(len) > s.size()) return false;
-  for (int k = 1; k < len; ++k) {
-    const unsigned char cx = static_cast<unsigned char>(s[i + static_cast<std::size_t>(k)]);
-    if ((cx & 0xC0) != 0x80) return false;
-    cp = (cp << 6) | (cx & 0x3F);
-  }
-  if (len == 2 && cp < 0x80) return false;
-  if (len == 3 && cp < 0x800) return false;
-  if (len == 4 && cp < 0x10000) return false;
-  if (cp >= 0xD800 && cp <= 0xDFFF) return false;
-  if (cp > 0x10FFFF) return false;
-  i += static_cast<std::size_t>(len);
-  out = cp;
-  return true;
-}
-
-bool validUtf8(std::string_view s) {
-  std::size_t i = 0;
-  while (i < s.size()) {
-    char32_t cp = 0;
-    if (!decodeUtf8(s, i, cp)) return false;
-  }
-  return true;
-}
-
-bool validName(std::string_view name) {
-  if (name.size() > kMaxName) return false;
-  std::size_t i = 0;
-  while (i < name.size()) {
-    char32_t cp = 0;
-    if (!decodeUtf8(name, i, cp)) return false;
-    if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp <= 0x9F)) return false;
-  }
-  return true;
 }
 
 bool usableText(std::string_view text) {
@@ -162,14 +83,32 @@ bool take(const Bytes& body, std::size_t& i, std::size_t n, const std::uint8_t*&
   return true;
 }
 
-bool bytesEqual(const Bytes& data, const char* text) {
+bool takeIdentity(const Bytes& data, const char* prefix, Bytes& identity) {
+  identity.clear();
   std::size_t n = 0;
-  while (text[n] != '\0') ++n;
-  if (data.size() != n) return false;
+  while (prefix[n] != '\0') ++n;
+  if (data.size() != n + kIdentityLen) return false;
   for (std::size_t i = 0; i < n; ++i) {
-    if (data[i] != static_cast<std::uint8_t>(text[i])) return false;
+    if (data[i] != static_cast<std::uint8_t>(prefix[i])) return false;
   }
+  if (data[n] != 4) return false;
+  identity.assign(data.begin() + static_cast<std::ptrdiff_t>(n), data.end());
   return true;
+}
+
+Bytes withIdentity(const char* prefix, const Bytes& identity) {
+  Bytes out;
+  appendRaw(out, prefix);
+  out.insert(out.end(), identity.begin(), identity.end());
+  return out;
+}
+
+std::uint8_t modeByte(KeyKind kind) {
+  return kind == KeyKind::Identity ? kModeConnectIdentity : kModeConnectOld;
+}
+
+KeyKind kindFromMode(std::uint8_t mode) {
+  return mode == kModeConnectIdentity ? KeyKind::Identity : KeyKind::Old;
 }
 
 std::string sixDigits(std::uint64_t v) {
@@ -210,7 +149,8 @@ struct Channel::Impl {
   Crypto& crypto;
   Role role;
   Mode mode;
-  Device self;
+  KeyKind keyKind = KeyKind::Old;
+  Self self;
   std::string peerId;
   KeyLookup keys;
   bool allowPairing = false;
@@ -229,6 +169,7 @@ struct Channel::Impl {
   std::uint64_t recvCounter = 0;
 
   Device peer;
+  Bytes peerIdentity;
   Bytes inbuf;
   Bytes priv;
   Bytes pub;
@@ -242,13 +183,13 @@ struct Channel::Impl {
   Bytes openFrame;
   Bytes sendKey;
   Bytes recvKey;
-  Bytes pairKey;
   Bytes codeBlock;
 
-  Impl(Crypto& c, Role r, Mode m, Device s, std::string pid, KeyLookup k, bool allow)
+  Impl(Crypto& c, Role r, Mode m, KeyKind kind, Self s, std::string pid, KeyLookup k, bool allow)
       : crypto(c),
         role(r),
         mode(m),
+        keyKind(kind),
         self(std::move(s)),
         peerId(std::move(pid)),
         keys(std::move(k)),
@@ -271,9 +212,9 @@ struct Channel::Impl {
     wipeHandshakeSecrets();
     wipeBytes(pub);
     wipeBytes(peerPub);
+    wipeBytes(peerIdentity);
     wipeBytes(sendKey);
     wipeBytes(recvKey);
-    wipeBytes(pairKey);
     wipeBytes(codeBlock);
     wipeBytes(inbuf);
   }
@@ -291,10 +232,10 @@ struct Channel::Impl {
     return out;
   }
 
-  bool lookupKey(const std::string& id, Bytes& out) {
+  bool lookupKey(const std::string& id, KeyKind kind, Bytes& out) {
     out.clear();
     if (!keys) return false;
-    out = keys(id);
+    out = keys(id, kind);
     if (out.size() != kKeyLen) {
       wipeBytes(out);
       return false;
@@ -420,7 +361,7 @@ struct Channel::Impl {
     wipeBytes(r2i);
 
     if (mode == Mode::Pair) {
-      if (!expand(prk, "mk pair key", pairKey) || !expand(prk, "mk code", codeBlock)) {
+      if (!expand(prk, "mk code", codeBlock)) {
         wipeBytes(prk);
         return false;
       }
@@ -454,36 +395,39 @@ struct Channel::Impl {
   }
 
   bool emitPairedReady(Output& out) {
-    if (pairKey.size() != kKeyLen) return false;
+    if (!validIdentity(peerIdentity)) return false;
     Event paired;
     paired.kind = Event::Kind::Paired;
     paired.peer = peer;
-    paired.key = pairKey;
+    paired.data = peerIdentity;
     out.events.push_back(std::move(paired));
-    wipeBytes(pairKey);
     Event readyEv;
     readyEv.kind = Event::Kind::Ready;
     readyEv.peer = peer;
+    readyEv.data = peerIdentity;
     out.events.push_back(std::move(readyEv));
     ready = true;
     phase = Phase::Ready;
     return true;
   }
 
-  void emitReady(Output& out) {
+  bool emitReady(Output& out) {
+    if (!validIdentity(peerIdentity)) return false;
     Event e;
     e.kind = Event::Kind::Ready;
     e.peer = peer;
+    e.data = peerIdentity;
     out.events.push_back(std::move(e));
     ready = true;
     phase = Phase::Ready;
+    return true;
   }
 
   bool parseNameId(const Bytes& body, std::size_t& i, Device& outDev) {
     const std::uint8_t* p = nullptr;
     if (!take(body, i, kIdLen, p)) return false;
     outDev.id.assign(reinterpret_cast<const char*>(p), kIdLen);
-    if (!validId(outDev.id) || outDev.id == self.id) return false;
+    if (!validId(outDev.id) || outDev.id == self.device.id) return false;
     if (!take(body, i, 1, p)) return false;
     const std::size_t nameLen = p[0];
     if (nameLen > kMaxName) return false;
@@ -502,10 +446,11 @@ struct Channel::Impl {
     const std::uint8_t* p = nullptr;
     if (!take(body, i, 4, p)) return false;
     if (p[0] != 'M' || p[1] != 'K' || p[2] != 'S' || p[3] != 'Y') return false;
-    if (!take(body, i, 1, p) || p[0] != 1) return false;
+    if (!take(body, i, 1, p) || p[0] != kProtocolVersion) return false;
     if (!take(body, i, 1, p)) return false;
-    if (p[0] == kModeConnect) {
+    if (p[0] == kModeConnectOld || p[0] == kModeConnectIdentity) {
       mode = Mode::Connect;
+      keyKind = kindFromMode(p[0]);
     } else if (p[0] == kModePair) {
       mode = Mode::Pair;
     } else {
@@ -520,7 +465,7 @@ struct Channel::Impl {
     if (mode == Mode::Pair) {
       if (!allowPairing) return false;
     } else {
-      if (!lookupKey(remote.id, pairedKey)) return false;
+      if (!lookupKey(remote.id, keyKind, pairedKey)) return false;
     }
     peer = std::move(remote);
 
@@ -529,9 +474,9 @@ struct Channel::Impl {
     if (!crypto.random(kNonceLen, nonce) || nonce.size() != kNonceLen) return false;
 
     Bytes replyBody;
-    appendRaw(replyBody, self.id);
-    replyBody.push_back(static_cast<std::uint8_t>(self.name.size()));
-    appendRaw(replyBody, self.name);
+    appendRaw(replyBody, self.device.id);
+    replyBody.push_back(static_cast<std::uint8_t>(self.device.name.size()));
+    appendRaw(replyBody, self.device.name);
     replyBody.insert(replyBody.end(), pub.begin(), pub.end());
     replyBody.insert(replyBody.end(), nonce.begin(), nonce.end());
     replyFrame = frameBytes(kTypeReply, replyBody);
@@ -565,7 +510,7 @@ struct Channel::Impl {
     wipeHandshakeSecrets();
 
     if (mode == Mode::Connect) {
-      Bytes plain(kFinished, kFinished + sizeof(kFinished) - 1);
+      Bytes plain = withIdentity(kFinished, self.identity);
       if (!sealFrame(kTypeFinished, plain, out.send)) {
         wipeBytes(plain);
         return false;
@@ -602,7 +547,7 @@ struct Channel::Impl {
     wipeHandshakeSecrets();
 
     if (mode == Mode::Connect) {
-      Bytes plain(kFinished, kFinished + sizeof(kFinished) - 1);
+      Bytes plain = withIdentity(kFinished, self.identity);
       if (!sealFrame(kTypeFinished, plain, out.send)) {
         wipeBytes(plain);
         return false;
@@ -619,11 +564,10 @@ struct Channel::Impl {
     if (mode != Mode::Connect || phase != Phase::WaitPeerSeal || !keysReady) return false;
     Bytes plain;
     if (!openSealed(header, body, plain)) return false;
-    const bool match = bytesEqual(plain, kFinished);
+    const bool match = takeIdentity(plain, kFinished, peerIdentity);
     wipeBytes(plain);
     if (!match) return false;
-    emitReady(out);
-    return true;
+    return emitReady(out);
   }
 
   bool handleConfirm(const Bytes& header, const Bytes& body, Output& out) {
@@ -632,7 +576,7 @@ struct Channel::Impl {
     if (gotConfirm) return false;
     Bytes plain;
     if (!openSealed(header, body, plain)) return false;
-    const bool match = bytesEqual(plain, kConfirm);
+    const bool match = takeIdentity(plain, kConfirm, peerIdentity);
     wipeBytes(plain);
     if (!match) return false;
     gotConfirm = true;
@@ -661,6 +605,21 @@ struct Channel::Impl {
     return true;
   }
 
+  bool handleGroup(const Bytes& header, const Bytes& body, Output& out) {
+    if (!ready || phase != Phase::Ready) return false;
+    Bytes plain;
+    if (!openSealed(header, body, plain)) return false;
+    if (plain.empty() || plain.size() > kMaxText) {
+      wipeBytes(plain);
+      return false;
+    }
+    Event e;
+    e.kind = Event::Kind::Group;
+    e.data = std::move(plain);
+    out.events.push_back(std::move(e));
+    return true;
+  }
+
   bool handleFrame(std::uint8_t type, const Bytes& header, const Bytes& body, Output& out) {
     switch (type) {
       case kTypeHello:
@@ -681,6 +640,8 @@ struct Channel::Impl {
         return handleConfirm(header, body, out);
       case kTypeText:
         return handleText(header, body, out);
+      case kTypeGroup:
+        return handleGroup(header, body, out);
       default:
         return false;
     }
@@ -691,11 +652,14 @@ struct Channel::Impl {
     if (failed) return out;
     if (started) return out;
     started = true;
-    if (!validId(self.id) || !validName(self.name)) return fail(std::move(out));
+    if (!validId(self.device.id) || !validName(self.device.name) || !validIdentity(self.identity)) {
+      return fail(std::move(out));
+    }
     if (role == Role::Initiator) {
       if (mode == Mode::Connect) {
-        if (!validId(peerId) || peerId == self.id) return fail(std::move(out));
-        if (!lookupKey(peerId, pairedKey)) return fail(std::move(out));
+        if (keyKind != KeyKind::Old && keyKind != KeyKind::Identity) return fail(std::move(out));
+        if (!validId(peerId) || peerId == self.device.id) return fail(std::move(out));
+        if (!lookupKey(peerId, keyKind, pairedKey)) return fail(std::move(out));
       }
       if (!crypto.generateKeyPair(priv, pub) || pub.size() != kPubLen || pub[0] != 4) {
         return fail(std::move(out));
@@ -714,11 +678,11 @@ struct Channel::Impl {
 
       Bytes helloBody;
       appendRaw(helloBody, "MKSY");
-      helloBody.push_back(1);
-      helloBody.push_back(mode == Mode::Pair ? kModePair : kModeConnect);
-      appendRaw(helloBody, self.id);
-      helloBody.push_back(static_cast<std::uint8_t>(self.name.size()));
-      appendRaw(helloBody, self.name);
+      helloBody.push_back(kProtocolVersion);
+      helloBody.push_back(mode == Mode::Pair ? kModePair : modeByte(keyKind));
+      appendRaw(helloBody, self.device.id);
+      helloBody.push_back(static_cast<std::uint8_t>(self.device.name.size()));
+      appendRaw(helloBody, self.device.name);
       helloBody.insert(helloBody.end(), commit.begin(), commit.end());
       helloFrame = frameBytes(kTypeHello, helloBody);
       out.send = helloFrame;
@@ -766,7 +730,7 @@ struct Channel::Impl {
     if (phase != Phase::WaitUser && phase != Phase::WaitPeerSeal) return out;
     userAnswered = true;
     if (!sameCode) return fail(std::move(out));
-    Bytes plain(kConfirm, kConfirm + sizeof(kConfirm) - 1);
+    Bytes plain = withIdentity(kConfirm, self.identity);
     if (!sealFrame(kTypeConfirm, plain, out.send)) {
       wipeBytes(plain);
       return fail(std::move(out));
@@ -793,21 +757,29 @@ struct Channel::Impl {
     wipeBytes(plain);
     return out;
   }
+
+  Output sendGroup(const Bytes& list) {
+    Output out;
+    if (failed || !ready) return out;
+    if (list.empty() || list.size() > kMaxText) return out;
+    if (!sealFrame(kTypeGroup, list, out.send)) return fail(std::move(out));
+    return out;
+  }
 };
 
-Channel Channel::connect(Crypto& crypto, Device self, std::string peerId, KeyLookup keys) {
-  return Channel(std::make_unique<Impl>(crypto, Impl::Role::Initiator, Impl::Mode::Connect,
+Channel Channel::connect(Crypto& crypto, Self self, std::string peerId, KeyKind kind, KeyLookup keys) {
+  return Channel(std::make_unique<Impl>(crypto, Impl::Role::Initiator, Impl::Mode::Connect, kind,
                                         std::move(self), std::move(peerId), std::move(keys), false));
 }
 
-Channel Channel::pair(Crypto& crypto, Device self) {
-  return Channel(std::make_unique<Impl>(crypto, Impl::Role::Initiator, Impl::Mode::Pair, std::move(self),
-                                        std::string(), KeyLookup(), false));
+Channel Channel::pair(Crypto& crypto, Self self) {
+  return Channel(std::make_unique<Impl>(crypto, Impl::Role::Initiator, Impl::Mode::Pair, KeyKind::Old,
+                                        std::move(self), std::string(), KeyLookup(), false));
 }
 
-Channel Channel::accept(Crypto& crypto, Device self, KeyLookup keys, bool allowPairing) {
-  return Channel(std::make_unique<Impl>(crypto, Impl::Role::Responder, Impl::Mode::Connect, std::move(self),
-                                        std::string(), std::move(keys), allowPairing));
+Channel Channel::accept(Crypto& crypto, Self self, KeyLookup keys, bool allowPairing) {
+  return Channel(std::make_unique<Impl>(crypto, Impl::Role::Responder, Impl::Mode::Connect, KeyKind::Old,
+                                        std::move(self), std::string(), std::move(keys), allowPairing));
 }
 
 Channel::Channel(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -861,6 +833,19 @@ Output Channel::sendText(std::string_view text) {
   if (!impl_) return {};
   try {
     return impl_->sendText(text);
+  } catch (...) {
+    try {
+      return impl_->fail({});
+    } catch (...) {
+      return {};
+    }
+  }
+}
+
+Output Channel::sendGroup(const Bytes& list) {
+  if (!impl_) return {};
+  try {
+    return impl_->sendGroup(list);
   } catch (...) {
     try {
       return impl_->fail({});

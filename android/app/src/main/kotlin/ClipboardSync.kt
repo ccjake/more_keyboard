@@ -113,7 +113,7 @@ object ClipboardSync {
         if (enabled) startSync()
     }
 
-    /** For the settings: the own name and the paired devices, also while sync is off. */
+    /** For the settings: the own name and the members, also while sync is off. */
     fun open(context: Context) {
         start(context)
         ensureStore()
@@ -127,18 +127,18 @@ object ClipboardSync {
         observers.remove(observer)
     }
 
-    fun foundUnpaired(): List<FoundDevice> {
+    fun foundDevices(): List<FoundDevice> {
         forgetOld()
-        val paired = store?.paired()?.map { it.id }?.toSet() ?: emptySet()
+        val members = store?.members()?.map { it.id }?.toSet() ?: emptySet()
         val selfId = store?.self?.id
-        return found.values.map { it.first }.filter { it.device.id !in paired && it.device.id != selfId }
+        return found.values.map { it.first }.filter { it.device.id !in members && it.device.id != selfId }
     }
 
-    fun pairedDevices(): List<PairedState> {
+    fun members(): List<PairedState> {
         val current = store ?: return emptyList()
         if (!current.ok) return emptyList()
         val connected = node?.connected() ?: emptySet()
-        return current.paired().map { PairedState(it, it.id in connected) }
+        return current.members().map { PairedState(it, it.id in connected) }
     }
 
     fun allowPairing(allow: Boolean) {
@@ -158,14 +158,20 @@ object ClipboardSync {
         notifyObservers()
     }
 
-    fun unpair(id: String) {
+    fun remove(id: String) {
         val current = node
         if (current != null) {
-            current.unpair(id)
+            current.remove(id)
         } else {
             store?.remove(id)
             notifyObservers()
         }
+    }
+
+    fun leave(): Boolean {
+        if (!started) return false
+        node?.leave()
+        return true
     }
 
     fun clearResult() {

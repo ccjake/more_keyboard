@@ -49,6 +49,7 @@ constexpr UINT kTimerRefresh = 1;
 constexpr UINT kTimerNet = 2;
 constexpr UINT kIdSync = 100;
 constexpr UINT kIdAllow = 101;
+constexpr UINT kIdLeave = 102;
 constexpr UINT kIdPairBase = 200;
 constexpr UINT kIdUnpairBase = 400;
 constexpr UINT kPairSame = 501;
@@ -344,7 +345,7 @@ struct SyncApp::Impl {
       }
       if (!postOwned(self->hwnd, kMsgFound, msg)) delete msg;
     });
-    if (!discovery->start(store->self().id, store->self().name, node->port())) {
+    if (!discovery->start(store->self().device.id, store->self().device.name, node->port())) {
       failStart(L"无法启动同步：发现服务失败");
       return false;
     }
@@ -375,13 +376,7 @@ struct SyncApp::Impl {
     discovery->refresh();
   }
 
-  bool isPaired(const std::string& id) const {
-    if (!store) return false;
-    for (const auto& device : store->paired()) {
-      if (device.id == id) return true;
-    }
-    return false;
-  }
+  bool isPaired(const std::string& id) const { return store && store->isMember(id); }
 
   bool isConnected(const std::string& id) const {
     if (!node) return false;
@@ -417,7 +412,7 @@ struct SyncApp::Impl {
     if (syncOn) {
       for (const auto& item : found) {
         if (isPaired(item.first)) continue;
-        if (store && item.first == store->self().id) continue;
+        if (store && item.first == store->self().device.id) continue;
         menuFound.push_back(item.second.device);
       }
     }
@@ -427,20 +422,26 @@ struct SyncApp::Impl {
         AppendMenuW(pairMenu, MF_STRING, kIdPairBase + static_cast<UINT>(i), label.c_str());
       }
       if (!menuFound.empty()) AppendMenuW(pairMenu, MF_SEPARATOR, 0, nullptr);
-      AppendMenuW(pairMenu, MF_STRING | (syncOn ? 0 : MF_GRAYED), kIdAllow, L"允许被配对（2 分钟）");
+      AppendMenuW(pairMenu, MF_STRING | (syncOn ? 0 : MF_GRAYED), kIdAllow, L"允许加入（2 分钟）");
       AppendMenuW(menu, MF_POPUP | (syncOn ? 0 : MF_GRAYED), reinterpret_cast<UINT_PTR>(pairMenu),
-                  L"配对新设备");
+                  L"添加设备");
     }
 
     menuPaired.clear();
-    if (syncOn && store) menuPaired = store->paired();
+    if (syncOn && store) menuPaired = store->members();
+    if (!menuPaired.empty()) {
+      AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"设备组");
+    }
     for (std::size_t i = 0; i < menuPaired.size(); ++i) {
       HMENU sub = CreatePopupMenu();
       if (sub == nullptr) continue;
-      AppendMenuW(sub, MF_STRING, kIdUnpairBase + static_cast<UINT>(i), L"取消配对");
+      AppendMenuW(sub, MF_STRING, kIdUnpairBase + static_cast<UINT>(i), L"移出设备组");
       std::wstring label = escapeMenu(displayName(menuPaired[i].name, menuPaired[i].id));
       label += isConnected(menuPaired[i].id) ? L"（已连接）" : L"（未连接）";
       AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sub), label.c_str());
+    }
+    if (!menuPaired.empty()) {
+      AppendMenuW(menu, MF_STRING, kIdLeave, L"离开设备组");
     }
 
     POINT pt{};
@@ -457,12 +458,19 @@ struct SyncApp::Impl {
     if (!syncOn || !node || index >= menuPaired.size()) return;
     const mk::sync::Device device = menuPaired[index];
     std::wstring name = displayName(device.name, device.id);
-    std::wstring text = L"要取消与“";
+    std::wstring text = L"要把“";
     text += name;
-    text += L"”的配对吗？";
+    text += L"”移出设备组吗？组里的所有设备都会停止与它同步。";
     const int answer = MessageBoxW(hwnd, text.c_str(), L"more_keyboard",
                                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND);
-    if (answer == IDYES && node) node->unpair(device.id);
+    if (answer == IDYES && node) node->remove(device.id);
+  }
+
+  void confirmLeave() {
+    if (!syncOn || !node) return;
+    const int answer = MessageBoxW(hwnd, L"要让这台设备离开设备组吗？其他设备之间继续同步。", L"more_keyboard",
+                                   MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND);
+    if (answer == IDYES && node) node->leave();
   }
 
   void handleCommand(UINT cmd) {
@@ -478,14 +486,18 @@ struct SyncApp::Impl {
     if (cmd == kIdAllow) {
       if (!syncOn || !node) return;
       node->allowPairing(true);
-      balloon(L"2 分钟内，其他设备可以与这台电脑配对");
+      balloon(L"2 分钟内，其他设备可以加入");
+      return;
+    }
+    if (cmd == kIdLeave) {
+      confirmLeave();
       return;
     }
     if (cmd >= kIdPairBase && cmd < kIdPairBase + 100) {
       const std::size_t index = cmd - kIdPairBase;
       if (!syncOn || !node || index >= menuFound.size()) return;
       const FoundDevice device = menuFound[index];
-      if (node->pair(device.address, device.port) == 0) balloon(L"已有配对正在进行", NIIF_WARNING);
+      if (node->pair(device.address, device.port) == 0) balloon(L"已有添加正在进行", NIIF_WARNING);
       return;
     }
     if (cmd >= kIdUnpairBase && cmd < kIdUnpairBase + 100) {
@@ -504,7 +516,7 @@ struct SyncApp::Impl {
                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                               DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
     const int w = scale(320, pairDpi);
-    const int h = scale(198, pairDpi);
+    const int h = scale(244, pairDpi);
     RECT rc{0, 0, w, h};
     AdjustWindowRectExForDpi(&rc, static_cast<DWORD>(GetWindowLongPtrW(pairHwnd, GWL_STYLE)), FALSE,
                              static_cast<DWORD>(GetWindowLongPtrW(pairHwnd, GWL_EXSTYLE)), pairDpi);
@@ -520,6 +532,7 @@ struct SyncApp::Impl {
     HWND peer = GetDlgItem(pairHwnd, 601);
     HWND code = GetDlgItem(pairHwnd, 602);
     HWND ask = GetDlgItem(pairHwnd, 603);
+    HWND note = GetDlgItem(pairHwnd, 604);
     HWND same = GetDlgItem(pairHwnd, kPairSame);
     HWND diff = GetDlgItem(pairHwnd, kPairDiff);
     const int pad = scale(16, pairDpi);
@@ -533,12 +546,16 @@ struct SyncApp::Impl {
       if (pairBigFont) SendMessageW(code, WM_SETFONT, reinterpret_cast<WPARAM>(pairBigFont), TRUE);
     }
     if (ask) {
-      MoveWindow(ask, pad, scale(108, pairDpi), inner, scale(24, pairDpi), TRUE);
+      MoveWindow(ask, pad, scale(104, pairDpi), inner, scale(24, pairDpi), TRUE);
       if (pairFont) SendMessageW(ask, WM_SETFONT, reinterpret_cast<WPARAM>(pairFont), TRUE);
+    }
+    if (note) {
+      MoveWindow(note, pad, scale(130, pairDpi), inner, scale(46, pairDpi), TRUE);
+      if (pairFont) SendMessageW(note, WM_SETFONT, reinterpret_cast<WPARAM>(pairFont), TRUE);
     }
     const int bw = scale(100, pairDpi);
     const int bh = scale(32, pairDpi);
-    const int by = scale(150, pairDpi);
+    const int by = scale(192, pairDpi);
     if (same) {
       MoveWindow(same, pad, by, bw, bh, TRUE);
       if (pairFont) SendMessageW(same, WM_SETFONT, reinterpret_cast<WPARAM>(pairFont), TRUE);
@@ -567,8 +584,8 @@ struct SyncApp::Impl {
       utf8ToWide(code, pairCode);
     }
     if (!pairClassRegistered) return;
-    pairHwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, kPairClass, L"配对",
-                               WS_POPUP | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 320, 220,
+    pairHwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, kPairClass, L"添加设备",
+                               WS_POPUP | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 320, 260,
                                hwnd, nullptr, GetModuleHandleW(nullptr), this);
     if (pairHwnd == nullptr) return;
     std::wstring peerText = L"设备：";
@@ -579,6 +596,9 @@ struct SyncApp::Impl {
                     reinterpret_cast<HMENU>(static_cast<UINT_PTR>(602)), GetModuleHandleW(nullptr), nullptr);
     CreateWindowExW(0, L"STATIC", L"两台设备显示的数字相同吗？", WS_CHILD | WS_VISIBLE | SS_CENTER, 0, 0, 0,
                     0, pairHwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(603)),
+                    GetModuleHandleW(nullptr), nullptr);
+    CreateWindowExW(0, L"STATIC", L"确认后，双方的设备都会互相同步。", WS_CHILD | WS_VISIBLE | SS_CENTER, 0, 0,
+                    0, 0, pairHwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(604)),
                     GetModuleHandleW(nullptr), nullptr);
     CreateWindowExW(0, L"BUTTON", L"相同", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 0,
                     pairHwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(kPairSame)),
@@ -608,7 +628,8 @@ struct SyncApp::Impl {
     if (pairingId != 0 && pairing != pairingId) return;
     closePairWindow();
     pairingId = 0;
-    balloon(success ? L"配对成功" : L"配对失败。另一台设备需要先选择“允许被配对”，并确认数字相同", success ? NIIF_INFO : NIIF_WARNING);
+    balloon(success ? L"设备已加入" : L"添加失败。另一台设备需要先选择“允许加入”，并确认数字相同",
+            success ? NIIF_INFO : NIIF_WARNING);
   }
 
   void freePending() {
@@ -699,7 +720,7 @@ struct SyncApp::Impl {
         case kMsgFound: {
           std::unique_ptr<FoundMsg> owned(reinterpret_cast<FoundMsg*>(lParam));
           if (!owned || !impl->syncOn || !impl->node) return 0;
-          if (impl->store && owned->device.id == impl->store->self().id) return 0;
+          if (impl->store && owned->device.id == impl->store->self().device.id) return 0;
           impl->forgetOld();
           if (impl->found.size() < kMaxFound || impl->found.count(owned->device.id) != 0) {
             impl->found[owned->device.id] = *owned;
