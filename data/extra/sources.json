@@ -1,0 +1,26 @@
+[
+  {
+    "repo": "rime/rime-pinyin-simp",
+    "commit": "615f87326eb3a03bc529c1e0c63b2f6bd30fa456",
+    "file": "pinyin_simp.dict.yaml",
+    "sha256": "e341598343a0f0f2035bb1aafc34a7f3bb7887deeecb3f60796262aaa2983e6b",
+    "url": "https://raw.githubusercontent.com/rime/rime-pinyin-simp/615f87326eb3a03bc529c1e0c63b2f6bd30fa456/pinyin_simp.dict.yaml",
+    "local": "pinyin-simp/pinyin_simp.dict.yaml"
+  },
+  {
+    "repo": "hermitdave/FrequencyWords",
+    "commit": "525f9b560de45753a5ea01069454e72e9aa541c6",
+    "file": "content/2018/de/de_full.txt",
+    "sha256": "a5fc13f4efaaf70fd9226d11295fd3cd4c2264852ee1fad22c0abaf64acec8dc",
+    "url": "https://raw.githubusercontent.com/hermitdave/FrequencyWords/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018/de/de_full.txt",
+    "local": "frequencywords/de_full.txt"
+  },
+  {
+    "repo": "enz/german-wordlist",
+    "commit": "1071d87d9535b57b80ec076c699f2578a28ee9dc",
+    "file": "words",
+    "sha256": "20095928ca70974fb5d86e44f10181cee16e2831b0d4b1a4ddd12c261aebc5e9",
+    "url": "https://raw.githubusercontent.com/enz/german-wordlist/1071d87d9535b57b80ec076c699f2578a28ee9dc/words",
+    "local": "german-wordlist/words"
+  }
+]

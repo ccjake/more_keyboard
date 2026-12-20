@@ -1,15 +1,17 @@
-// Query latency with synthetic dictionaries of realistic size.
+// Query latency. Without arguments it uses large synthetic dictionaries,
+// with a pinyin and a german file it uses those.
 #include "mk/engine.h"
 
 #include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <sstream>
 #include <string>
 #include <vector>
 
-int main() {
+int main(int argc, char** argv) {
   using Clock = std::chrono::steady_clock;
   std::cout << std::unitbuf;  // keep finished lines if the run is stopped
   std::mt19937 rng(42);
@@ -22,8 +24,9 @@ int main() {
   const std::vector<std::string> german{"ver", "ge", "be", "ein", "aus", "schön", "haus", "stra",
                                         "ße", "ung", "lich", "keit", "über", "mann", "tag", "en"};
 
+  const bool files = argc == 3;
   std::ostringstream zh;
-  for (int i = 0; i < 100000; ++i) {
+  for (int i = 0; i < 100000 && !files; ++i) {
     std::size_t n = i < 8000 ? 1 : 2 + pick(3);
     std::string pinyin;
     for (std::size_t k = 0; k < n; ++k) {
@@ -33,7 +36,7 @@ int main() {
     zh << "词" << i << '\t' << pinyin << '\t' << 1 + pick(100000) << '\n';
   }
   std::ostringstream de;
-  for (int i = 0; i < 300000; ++i) {
+  for (int i = 0; i < 300000 && !files; ++i) {
     std::string word;
     for (std::size_t k = 0, n = 2 + pick(4); k < n; ++k) word += german[pick(german.size())];
     de << word << static_cast<char>('a' + pick(26)) << static_cast<char>('a' + pick(26)) << '\t'
@@ -41,7 +44,18 @@ int main() {
   }
 
   mk::Engine e;
-  std::istringstream zhIn(zh.str()), deIn(de.str());
+  std::istringstream zhText(zh.str()), deText(de.str());
+  std::ifstream zhFile, deFile;
+  if (files) {
+    zhFile.open(argv[1], std::ios::binary);
+    deFile.open(argv[2], std::ios::binary);
+    if (!zhFile || !deFile) {
+      std::cout << "cannot open dictionaries\n";
+      return 2;
+    }
+  }
+  std::istream& zhIn = files ? static_cast<std::istream&>(zhFile) : zhText;
+  std::istream& deIn = files ? static_cast<std::istream&>(deFile) : deText;
   std::string error;
   auto t0 = Clock::now();
   if (!e.loadPinyin(zhIn, &error) || !e.loadGerman(deIn, &error)) {

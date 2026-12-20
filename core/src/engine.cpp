@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <istream>
 #include <string>
@@ -21,14 +22,33 @@ using detail::GermanHit;
 using detail::Unit;
 using detail::ZhKind;
 
-enum class Tier { Raw = 0, Partial = 1, Completion = 2, Sentence = 3, Exact = 4 };
+enum class Tier { Raw = 0, Partial = 1, Mixed = 2, Exact = 3 };
 
 struct Hit {
   Candidate cand;
   Tier tier = Tier::Raw;
-  double norm = 0.0;
+  double logProb = 0.0;
   std::uint64_t count = 0;
 };
+
+double foldedLog(double logProb) {
+  return logProb / (1.0 + std::fabs(logProb));
+}
+
+double scoreFor(Tier tier, double logProb, std::size_t consumed) {
+  const double folded = foldedLog(logProb);
+  switch (tier) {
+    case Tier::Exact:
+      return 4000.0 + folded;
+    case Tier::Mixed:
+      return 3000.0 + folded;
+    case Tier::Partial:
+      return 1000.0 + static_cast<double>(consumed) + folded;
+    case Tier::Raw:
+    default:
+      return 0.0;
+  }
+}
 
 void setError(std::string* error, int line, const char* msg) {
   if (!error) return;
@@ -46,7 +66,7 @@ bool betterHit(const Hit& a, const Hit& b) {
   if (a.tier == Tier::Partial && a.cand.consumed != b.cand.consumed) {
     return a.cand.consumed > b.cand.consumed;
   }
-  if (a.norm != b.norm) return a.norm > b.norm;
+  if (a.logProb != b.logProb) return a.logProb > b.logProb;
   if (a.cand.consumed != b.cand.consumed) return a.cand.consumed > b.cand.consumed;
   if (a.count != b.count) return a.count > b.count;
   if (a.cand.lang != b.cand.lang) return static_cast<int>(a.cand.lang) < static_cast<int>(b.cand.lang);
@@ -195,10 +215,17 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit) 
     h.cand.text = g.text;
     h.cand.lang = Lang::German;
     h.cand.consumed = input.size();
-    h.norm = static_cast<double>(g.count) / gTotal;
     h.count = g.count;
-    h.tier = g.exact ? Tier::Exact : Tier::Completion;
-    h.cand.score = (g.exact ? 4000.0 : 2000.0) + h.norm;
+    if (g.exact) {
+      h.tier = Tier::Exact;
+      double prob = static_cast<double>(g.count) / gTotal;
+      if (last == Lang::German) prob *= 50.0;
+      h.logProb = std::log(prob);
+    } else {
+      h.tier = Tier::Mixed;
+      h.logProb = std::log(0.5 * static_cast<double>(g.count) / gTotal);
+    }
+    h.cand.score = scoreFor(h.tier, h.logProb, h.cand.consumed);
     hits.push_back(std::move(h));
   }
 
@@ -212,21 +239,20 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit) 
     h.count = z.count;
     if (z.kind == ZhKind::Exact) {
       h.tier = Tier::Exact;
-      h.norm = static_cast<double>(z.count) / zTotal;
-      h.cand.score = 4000.0 + h.norm;
+      double prob = static_cast<double>(z.count) / zTotal;
+      if (last == Lang::Chinese) prob *= 50.0;
+      h.logProb = std::log(prob);
     } else if (z.kind == ZhKind::Sentence) {
-      h.tier = Tier::Sentence;
-      h.norm = z.pathScore;
-      h.cand.score = 3000.0 + h.norm;
+      h.tier = Tier::Mixed;
+      h.logProb = z.pathScore;
     } else if (z.kind == ZhKind::Completion) {
-      h.tier = Tier::Completion;
-      h.norm = static_cast<double>(z.count) / zTotal;
-      h.cand.score = 2000.0 + h.norm;
+      h.tier = Tier::Mixed;
+      h.logProb = std::log(0.5 * static_cast<double>(z.count) / zTotal);
     } else {
       h.tier = Tier::Partial;
-      h.norm = static_cast<double>(z.count) / zTotal;
-      h.cand.score = 1000.0 + static_cast<double>(z.consumed) + h.norm;
+      h.logProb = std::log(static_cast<double>(z.count) / zTotal);
     }
+    h.cand.score = scoreFor(h.tier, h.logProb, h.cand.consumed);
     hits.push_back(std::move(h));
   }
 
@@ -245,29 +271,14 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit) 
   const int bestZh = findBestLang(hits, Lang::Chinese);
   const bool dualExact = bestDe >= 0 && bestZh >= 0;
   if (dualExact) {
-    if (last == Lang::German) {
-      moveTo(hits, findBestLang(hits, Lang::German), 0);
-    } else if (last == Lang::Chinese) {
-      moveTo(hits, findBestLang(hits, Lang::Chinese), 0);
-    }
     ensureLangInWindow(hits, Lang::German, Lang::Chinese, 3);
     ensureLangInWindow(hits, Lang::Chinese, Lang::German, 3);
-    if (last == Lang::German) {
-      moveTo(hits, findBestLang(hits, Lang::German), 0);
-    } else if (last == Lang::Chinese) {
-      moveTo(hits, findBestLang(hits, Lang::Chinese), 0);
-    }
   }
 
   if (hits.size() > limit) {
     if (dualExact && limit >= 2) {
       keepLangBest(hits, Lang::German, Lang::Chinese, limit);
       keepLangBest(hits, Lang::Chinese, Lang::German, limit);
-      if (last == Lang::German) {
-        moveTo(hits, findBestLang(hits, Lang::German), 0);
-      } else if (last == Lang::Chinese) {
-        moveTo(hits, findBestLang(hits, Lang::Chinese), 0);
-      }
     }
     hits.resize(limit);
   }
