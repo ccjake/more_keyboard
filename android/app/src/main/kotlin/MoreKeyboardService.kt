@@ -1,8 +1,11 @@
 package io.github.ccjake.morekeyboard
 
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.SystemClock
 import android.text.InputType
 import android.view.KeyCharacterMap
@@ -21,6 +24,16 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     private var noPersonalizedLearning = false
     private var composingActive = false
     private var lastComposing = ""
+    private var clipboardManager: ClipboardManager? = null
+    private var clipOffer: String? = null
+    private var clipOfferSeen = 0L
+    private var clipOfferShown = false
+    private var clipOfferDone: String? = null
+    private var inputViewShown = false
+
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        onPrimaryClipChanged()
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -29,9 +42,13 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         Dictionaries.load(this) { loaded ->
             if (loaded != 0L) session?.setEngine(loaded)
         }
+        startClipboardWatch()
     }
 
     override fun onDestroy() {
+        stopClipboardWatch()
+        clearClipOffer()
+        clipOfferDone = null
         session?.close()
         session = null
         super.onDestroy()
@@ -59,10 +76,12 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             info?.packageName == packageName && info.privateImeOptions == KeyboardPrefs.RESIZE_FIELD,
         )
         if (opensOnNumbers(info)) keyboard?.showNumbers() else keyboard?.showLetters()
+        inputViewShown = true
         refreshCandidates()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        inputViewShown = false
         abandonComposition()
         super.onFinishInputView(finishingInput)
     }
@@ -114,6 +133,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onCodePoint(codePoint: Int) {
+        dismissOfferIfShown()
         if (direct) {
             sendDirect(codePoint)
             return
@@ -134,6 +154,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onBackspace() {
+        dismissOfferIfShown()
         if (direct) {
             deleteInEditor()
             return
@@ -152,12 +173,21 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             sendDirect(' '.code)
             return
         }
+        if (offerVisible()) {
+            pasteOffer()
+            return
+        }
+        if (clipOfferShown) {
+            clipOfferShown = false
+            refreshCandidates()
+        }
         val current = session ?: return
         val commit = current.space()
         if (commit != null) applyCommit(commit) else commitText(" ")
     }
 
     override fun onEnter() {
+        dismissOfferIfShown()
         if (direct) {
             sendEnter()
             return
@@ -169,6 +199,10 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onCandidate(index: Int) {
         if (direct) return
+        if (offerVisible() && index == 0) {
+            pasteOffer()
+            return
+        }
         val current = session ?: return
         val commit = current.choose(index) ?: return
         applyCommit(commit)
@@ -184,11 +218,13 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onShowInputMethodPicker() {
+        dismissOfferIfShown()
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         imm.showInputMethodPicker()
     }
 
     override fun onShortcut(shortcut: Shortcut) {
+        dismissOfferIfShown()
         finishCompositionLikeEnter()
         val action = when (shortcut) {
             Shortcut.SelectAll -> android.R.id.selectAll
@@ -205,6 +241,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onEmoji(text: String) {
+        dismissOfferIfShown()
         if (typeNull || text.isEmpty()) return
         if (!direct) {
             val current = session
@@ -225,6 +262,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onDeleteBefore() {
+        dismissOfferIfShown()
         if (typeNull) return
         val current = session
         if (current != null && (current.isComposing() || composingActive)) {
@@ -404,13 +442,172 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     private fun refreshCandidates() {
         val current = session
-        if (direct || current == null || !current.isComposing()) {
-            keyboard?.setCandidates(emptyList())
-        } else {
+        if (!direct && current != null && current.isComposing()) {
+            clipOfferShown = false
             val texts = current.candidates
             val removable = BooleanArray(texts.size) { index -> !current.isRawCandidate(index) }
             keyboard?.setCandidates(texts, removable)
+            return
         }
+        if (offerVisible()) {
+            val offer = clipOffer
+            if (offer != null) {
+                clipOfferShown = true
+                keyboard?.setCandidates(listOf(shortClip(offer)), booleanArrayOf(false))
+                return
+            }
+        }
+        clipOfferShown = false
+        keyboard?.setCandidates(emptyList())
+    }
+
+    private fun startClipboardWatch() {
+        try {
+            val manager = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            clipboardManager = manager
+            manager.addPrimaryClipChangedListener(clipListener)
+        } catch (_: Exception) {
+            clipboardManager = null
+        }
+    }
+
+    private fun stopClipboardWatch() {
+        try {
+            clipboardManager?.removePrimaryClipChangedListener(clipListener)
+        } catch (_: Exception) {
+        }
+        clipboardManager = null
+    }
+
+    private fun onPrimaryClipChanged() {
+        try {
+            val manager = clipboardManager ?: return
+            val clip = try {
+                manager.primaryClip
+            } catch (_: Exception) {
+                return
+            }
+            if (clip == null || clip.itemCount <= 0) {
+                dropClipOffer()
+                refreshCandidates()
+                return
+            }
+            val desc = try {
+                clip.description
+            } catch (_: Exception) {
+                return
+            } ?: return
+            val plain = desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)
+            val html = desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
+            if ((!plain && !html) || sensitiveClip(desc)) {
+                dropClipOffer()
+                refreshCandidates()
+                return
+            }
+            val item = clip.getItemAt(0)
+            val text = try {
+                item?.text?.toString() ?: item?.coerceToText(this)?.toString()
+            } catch (_: Exception) {
+                return
+            }
+            if (text == null || text.trim().isEmpty() ||
+                text.toByteArray(Charsets.UTF_8).size > CLIP_MAX_BYTES
+            ) {
+                dropClipOffer()
+                refreshCandidates()
+                return
+            }
+            if (composingActive || session?.isComposing() == true) {
+                // A copy made while typing is never offered, also not after the composition ends.
+                dropClipOffer()
+                clipOfferDone = text
+                refreshCandidates()
+                return
+            }
+            if (text == clipOfferDone) {
+                // The system may report a clip twice; a used or dismissed text stays gone.
+                if (clipOffer != null && clipOffer != text) dropClipOffer()
+                refreshCandidates()
+                return
+            }
+            clipOfferDone = null
+            clipOffer = text
+            clipOfferSeen = SystemClock.elapsedRealtime()
+            refreshCandidates()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun offerVisible(): Boolean {
+        val offer = clipOffer ?: return false
+        if (keyboard == null || !inputViewShown) return false
+        if (direct) return false
+        if (composingActive || session?.isComposing() == true) return false
+        if (offer == clipOfferDone) return false
+        if (SystemClock.elapsedRealtime() - clipOfferSeen >= OFFER_MS) {
+            clearClipOffer()
+            return false
+        }
+        return true
+    }
+
+    private fun shortClip(text: String): String {
+        val collapsed = StringBuilder()
+        var pendingSpace = false
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            i += Character.charCount(cp)
+            if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
+                pendingSpace = collapsed.isNotEmpty()
+            } else {
+                if (pendingSpace) {
+                    collapsed.append(' ')
+                    pendingSpace = false
+                }
+                collapsed.appendCodePoint(cp)
+            }
+        }
+        val flat = collapsed.toString()
+        val count = flat.codePointCount(0, flat.length)
+        if (count <= 20) return flat
+        val end = flat.offsetByCodePoints(0, 19)
+        return flat.substring(0, end).trimEnd() + "…"
+    }
+
+    private fun pasteOffer() {
+        val text = clipOffer ?: return
+        clipOfferDone = text
+        clearClipOffer()
+        commitText(text)
+        refreshCandidates()
+    }
+
+    private fun dismissOfferIfShown() {
+        if (direct) return
+        if (!clipOfferShown && !offerVisible()) return
+        val text = clipOffer
+        if (text != null) clipOfferDone = text
+        clearClipOffer()
+        refreshCandidates()
+    }
+
+    private fun dropClipOffer() {
+        clearClipOffer()
+    }
+
+    private fun clearClipOffer() {
+        clipOffer = null
+        clipOfferSeen = 0L
+        clipOfferShown = false
+    }
+
+    private fun sensitiveClip(desc: ClipDescription): Boolean {
+        val extras = desc.extras ?: return false
+        if (Build.VERSION.SDK_INT >= 33 && extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)) {
+            return true
+        }
+        return extras.getBoolean(SENSITIVE_EXTRA, false)
     }
 
     private fun learnFromLastKey() {
@@ -480,6 +677,9 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     private companion object {
         const val DELETE_BEFORE_CHUNK = 10_000
         const val DELETE_BEFORE_ROUNDS = 64
+        const val OFFER_MS = 180_000L
+        const val CLIP_MAX_BYTES = 256 * 1024
+        const val SENSITIVE_EXTRA = "android.content.extra.IS_SENSITIVE"
 
         fun isLetter(codePoint: Int): Boolean {
             if (codePoint in 'A'.code..'Z'.code || codePoint in 'a'.code..'z'.code) return true

@@ -522,6 +522,94 @@ class KeyboardTest {
         return text
     }
 
+    private fun copy(text: String, sensitive: Boolean = false) = instrumentation.runOnMainSync {
+        val clip = ClipData.newPlainText("test", text)
+        if (sensitive) {
+            clip.description.extras = android.os.PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+        }
+        activity.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+    }
+
+    @Test
+    fun clipboardSuggestion() {
+        // A new copy is offered in the candidate row; a tap pastes it once.
+        copy("hallo clip")
+        waitFor("offered") { candidate("hallo clip") != null }
+        assertEquals(null, key("设置"))
+        tap(candidate("hallo clip")!!)
+        expect("hallo clip")
+        waitFor("gone after pasting") { candidate("hallo clip") == null && key("设置") != null }
+
+        // Space pastes it too; the next space is a space again.
+        set("")
+        copy("zweiter")
+        waitFor("offered") { candidate("zweiter") != null }
+        type(" ")
+        expect("zweiter")
+        type(" ")
+        expect("zweiter ")
+
+        // Typing something else dismisses it for good.
+        set("")
+        copy("dritter")
+        waitFor("offered") { candidate("dritter") != null }
+        type("a")
+        expect("a")
+        assertEquals(null, candidate("dritter"))
+        tap("删除")
+        expect("")
+        SystemClock.sleep(300)
+        assertEquals("not again", null, candidate("dritter"))
+        type(" ")
+        expect(" ")
+
+        // Long texts are shortened in the row and pasted whole.
+        set("")
+        val long = "eins\nzwei drei vier fünf sechs sieben"
+        copy(long)
+        waitFor("shortened") { candidate("eins zwei drei vier…") != null }
+        tap(candidate("eins zwei drei vier…")!!)
+        expect(long)
+
+        // Nothing sensitive, and nothing while typing.
+        set("")
+        copy("geheim", sensitive = true)
+        SystemClock.sleep(500)
+        assertEquals(null, candidate("geheim"))
+        type("ni")
+        waitFor("candidates") { candidate("你") != null }
+        copy("später")
+        SystemClock.sleep(500)
+        assertEquals(null, candidate("später"))
+        type(" ")
+        expect("你")
+        SystemClock.sleep(300)
+        assertEquals("a copy made while typing is not offered later", null, candidate("später"))
+    }
+
+    @Test
+    fun clipboardSuggestionInOtherFields() {
+        copy("überall")
+        waitFor("offered") { candidate("überall") != null }
+        // Still offered in the next field until it is used.
+        focus(second)
+        first = second
+        waitFor("offered in the next field") { candidate("überall") != null }
+        type(" ")
+        expect("überall")
+        // Never in a password field.
+        copy("kein passwort")
+        waitFor("offered") { candidate("kein passwort") != null }
+        useField(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        set("")
+        SystemClock.sleep(500)
+        assertEquals(null, candidate("kein passwort"))
+        type(" ")
+        expect(" ")
+    }
+
     @Test
     fun modifierShortcuts() {
         set("hallo welt")
