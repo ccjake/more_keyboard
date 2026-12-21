@@ -326,12 +326,15 @@ void nodes(mk::sync::Crypto& c) {
   b.node->stop();
   b.node->stop();
   check(waitFor([&] { return a.node->connected().empty(); }), "loss is noticed");
+  b.forget();
+  a.node->localText("verpasst", false);  // b gets it when it is back
   check(b.start(), "node starts again");
   a.node->deviceFound(b.id(), "127.0.0.1", b.node->port());
   b.node->deviceFound(a.id(), "127.0.0.1", a.node->port());
   check(waitFor([&] { return a.connectedTo(b) && b.connectedTo(a); }), "connected again with the stored key");
   Sleep(3500);
   check(a.connectedTo(b) && b.connectedTo(a) && a.node->connected().size() == 1, "one connection stays");
+  check(b.lastText() == "verpasst" && b.textCount() == 1, "a copy made while b was away arrives once");
   a.forget();
   b.forget();
   a.node->localText("wieder da", false);

@@ -565,6 +565,13 @@ struct SyncNode::Impl {
           if (conn.pairingId != 0) finishPairing(conn.pairingId, conn.pairedSaved);
           sendList(conn);
           sendWordsTo(conn);
+          if (!conn.closed && conn.channel) {  // what was copied here while it was away
+            std::string missed = gate.catchUp(conn.peerId);
+            if (!missed.empty()) {
+              handleOutput(conn, conn.channel->sendText(missed));
+              wipeString(missed);
+            }
+          }
           notifyDevices();
           break;
         }
@@ -921,7 +928,11 @@ struct SyncNode::Impl {
         break;
       }
       case CmdType::LocalText: {
-        if (gate.onLocal(cmd.a, cmd.flag)) {
+        std::vector<std::string> missed;
+        for (const auto& member : store.members()) {
+          if (!hasReady(member.id)) missed.push_back(member.id);
+        }
+        if (gate.onLocal(cmd.a, cmd.flag, std::move(missed))) {
           for (auto& slot : conns) {
             if (!slot || slot->closed || !slot->ready || !slot->channel) continue;
             handleOutput(*slot, slot->channel->sendText(cmd.a));
