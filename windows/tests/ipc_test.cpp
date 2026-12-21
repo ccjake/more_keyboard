@@ -175,6 +175,50 @@ void wordsThroughThePipe() {
   check(!none.remove({Lang::Chinese, "a", "a"}), "no server: nothing removed, no hang");
 }
 
+void settingsThroughThePipe() {
+  Request q;
+  q.limit = 9;
+  q.input = "nihao";
+  const Bytes s = encodeSettingsRequest();
+  Request r;
+  WordsRequest w;
+  check(decodeSettingsRequest(s), "settings round trip");
+  check(!decodeRequest(s, r) && !decodeWords(s, w), "settings is not a query or a word");
+  check(!decodeSettingsRequest(encodeRequest(q)) && !decodeSettingsRequest({}), "a query is not settings");
+  Bytes longer = s;
+  longer.push_back(0);
+  Bytes shorter(s.begin(), s.end() - 1);
+  check(!decodeSettingsRequest(longer) && !decodeSettingsRequest(shorter), "settings is strict");
+
+  const std::wstring name = testName(L"s");
+  Engine e;
+  load(e);
+  std::atomic<int> opened{0};
+  PipeServer server(e, name, {}, [&] {
+    ++opened;
+    return true;
+  });
+  check(server.start(), "server with settings starts");
+  PipeSource client(name, 2000);
+  check(client.openSettings(), "settings answers true");
+  check(opened == 1, "settings reach the server");
+  check(!client.query("nihao", 9, Lang::None).empty(), "queries go on after settings");
+  check(client.openSettings() && opened == 2, "settings twice");
+
+  const std::wstring plainName = testName(L"s2");
+  Engine e2;
+  load(e2);
+  PipeServer plain(e2, plainName);
+  check(plain.start(), "server without settings starts");
+  PipeSource c2(plainName, 2000);
+  check(!c2.openSettings(), "no settings handler: false");
+  check(!c2.query("nihao", 9, Lang::None).empty(), "connection survives a refused settings request");
+
+  PipeSource none(testName(L"nothing2"), 100);
+  const ULONGLONG t = GetTickCount64();
+  check(!none.openSettings() && GetTickCount64() - t < 1500, "no server: false, no hang");
+}
+
 void roundTrip() {
   const std::wstring name = testName(L"a");
   Engine e, reference;
@@ -302,6 +346,7 @@ int main() {
   silentServer();
   wordsProtocol();
   wordsThroughThePipe();
+  settingsThroughThePipe();
   check(defaultPipeName().rfind(L"\\\\.\\pipe\\more_keyboard.", 0) == 0, "default name");
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures == 0 ? 0 : 1;

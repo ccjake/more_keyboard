@@ -15,6 +15,7 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "comctl32.lib")
 
+#include <atomic>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -176,12 +177,19 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
   InitCommonControlsEx(&icc);
 
   const std::wstring argument = commandArgument();
-  const bool startedWithoutDictArg = argument.empty();
-  std::wstring folder = argument;
+  const bool openSettingsArg = argument == L"--settings";
+  const bool startedWithoutDictArg = argument.empty() || openSettingsArg;
+  std::wstring folder = startedWithoutDictArg ? std::wstring() : argument;
   if (folder.empty()) folder = joinPath(directoryOf(modulePath()), L"dict");
 
   const std::wstring pipeName = mk::win::defaultPipeName();
-  if (serverAlreadyRunning(pipeName)) return 2;
+  if (serverAlreadyRunning(pipeName)) {
+    if (openSettingsArg) {
+      mk::win::PipeSource client(pipeName, 2000);
+      client.openSettings();
+    }
+    return 2;
+  }
 
   mk::Engine engine;
   if (!loadDictionaries(engine, folder)) return 1;
@@ -207,14 +215,31 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     handler = {};
   }
 
-  mk::win::PipeServer server(engine, pipeName, handler);
+  HANDLE settingsEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  if (!settingsEvent) {
+    return 1;
+  }
+  std::atomic<bool> settingsReady{false};
+  mk::win::PipeServer server(engine, pipeName, handler, [&] {
+    if (!settingsReady.load()) return false;
+    return SetEvent(settingsEvent) != FALSE;
+  });
   if (!server.start()) {
-    return serverAlreadyRunning(pipeName) ? 2 : 1;
+    CloseHandle(settingsEvent);
+    if (serverAlreadyRunning(pipeName)) {
+      if (openSettingsArg) {
+        mk::win::PipeSource client(pipeName, 2000);
+        client.openSettings();
+      }
+      return 2;
+    }
+    return 1;
   }
 
   HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, L"Local\\more_keyboard.stop");
   if (!stopEvent) {
     server.stop();
+    CloseHandle(settingsEvent);
     return 1;
   }
 
@@ -226,11 +251,14 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     } catch (...) {
     }
   }
+  settingsReady.store(sync != nullptr);
+  if (openSettingsArg && sync) sync->showSettings();
 
+  HANDLE waits[2] = {stopEvent, settingsEvent};
   for (;;) {
-    const DWORD wait =
-        MsgWaitForMultipleObjectsEx(1, &stopEvent, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    const DWORD wait = MsgWaitForMultipleObjectsEx(2, waits, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) break;
+    if (wait == WAIT_OBJECT_0 + 1 && sync) sync->showSettings();
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
       if (sync && sync->dialogMessage(msg)) continue;
@@ -238,8 +266,10 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
       DispatchMessageW(&msg);
     }
   }
+  settingsReady.store(false);
   server.stop();
   sync.reset();
   CloseHandle(stopEvent);
+  CloseHandle(settingsEvent);
   return 0;
 }

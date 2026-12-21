@@ -15,6 +15,7 @@ constexpr std::uint8_t kKindRequest = 1;
 constexpr std::uint8_t kKindResponse = 2;
 constexpr std::uint8_t kKindWords = 3;
 constexpr std::uint8_t kKindWordsResult = 4;
+constexpr std::uint8_t kKindSettings = 5;
 constexpr std::uint32_t kMaxInput = 1024;
 constexpr std::uint32_t kMaxLimit = 100;
 constexpr std::uint32_t kMaxCandidates = 100;
@@ -376,6 +377,22 @@ bool decodeWordsResult(const Bytes& data, bool& out) {
   if (ok > 1) return false;
   out = ok != 0;
   return true;
+}
+
+Bytes encodeSettingsRequest() {
+  Bytes out;
+  out.reserve(7);
+  putU32(out, kMagic);
+  putU16(out, kVersion);
+  putU8(out, kKindSettings);
+  return out;
+}
+
+bool decodeSettingsRequest(const Bytes& data) {
+  if (data.size() > kMaxMessage) return false;
+  Reader r{data.data(), data.size(), 0};
+  if (!readHeader(r, kKindSettings)) return false;
+  return r.done();
 }
 
 }  // namespace mk::win

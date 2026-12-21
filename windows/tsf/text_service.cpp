@@ -319,6 +319,7 @@ HRESULT executePayload(TextService* service, ITfContext* context, TfEditCookie c
 
 TextService::TextService() : session_(source_) {
   InterlockedIncrement(&g_objectCount);
+  session_.setPageKeys(true);  // - and = turn the pages
   window_.setChooseCallback([this](std::size_t index) {
     try {
       chooseCandidate(index);
@@ -341,6 +342,12 @@ TextService::TextService() : session_(source_) {
   window_.setRemoveCallback([this](std::size_t index) {
     try {
       removeCandidate(index);
+    } catch (...) {
+    }
+  });
+  window_.setSettingsCallback([this] {
+    try {
+      openSettings();
     } catch (...) {
     }
   });
@@ -1139,6 +1146,7 @@ HRESULT TextService::readCaretRect(const std::shared_ptr<CompositionTarget>& tar
 
 void TextService::refreshModel() {
   model_ = {};
+  model_.settings = true;
   if (!session_.composing()) return;
   const auto page = session_.page();
   for (const Candidate& candidate : page) model_.items.push_back(utf8ToWide(candidate.text));
@@ -1342,6 +1350,31 @@ void TextService::startServer() {
   const std::wstring dir = full.substr(0, slash);
   const std::wstring exe = dir + L"\\mk_server.exe";
   std::wstring cmd = L"\"" + exe + L"\"";
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si,
+                     &pi)) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+}
+
+void TextService::openSettings() {
+  AllowSetForegroundWindow(ASFW_ANY);
+  if (source_.openSettings()) return;
+  if (processIsRestricted()) return;
+
+  wchar_t path[MAX_PATH] = {};
+  const DWORD n = GetModuleFileNameW(g_module, path, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH) return;
+  const std::wstring full(path, n);
+  const std::size_t slash = full.find_last_of(L"\\/");
+  if (slash == std::wstring::npos) return;
+  const std::wstring dir = full.substr(0, slash);
+  const std::wstring exe = dir + L"\\mk_server.exe";
+  std::wstring cmd = L"\"" + exe + L"\" --settings";
 
   STARTUPINFOW si{};
   si.cb = sizeof(si);

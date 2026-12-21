@@ -80,6 +80,8 @@ void CandidateWindow::setRemoveCallback(IndexCallback callback) { remove_ = std:
 
 void CandidateWindow::setCanRemoveCallback(CanRemoveCallback callback) { canRemove_ = std::move(callback); }
 
+void CandidateWindow::setSettingsCallback(std::function<void()> callback) { settings_ = std::move(callback); }
+
 void CandidateWindow::selectAt(std::size_t index) {
   if (index >= model_.items.size()) return;
   model_.selected = index;
@@ -229,14 +231,27 @@ LRESULT CandidateWindow::handle(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_PAINT:
       paint();
       return 0;
+    case WM_SETCURSOR: {
+      POINT pt{};
+      if (GetCursorPos(&pt) && ScreenToClient(hwnd_, &pt) && hitSettings(layout_, pt)) {
+        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+        return TRUE;
+      }
+      break;
+    }
     case WM_LBUTTONUP: {
       POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+      if (hitSettings(layout_, pt)) {
+        if (settings_) settings_();
+        return 0;
+      }
       const int index = hitTest(layout_, pt);
       if (index >= 0 && choose_) choose_(static_cast<std::size_t>(index));
       return 0;
     }
     case WM_RBUTTONUP: {
       POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+      if (hitSettings(layout_, pt)) return 0;
       const int index = hitTest(layout_, pt);
       if (index < 0) return 0;
       selectAt(static_cast<std::size_t>(index));
@@ -254,6 +269,7 @@ LRESULT CandidateWindow::handle(UINT msg, WPARAM wParam, LPARAM lParam) {
     default:
       return DefWindowProcW(hwnd_, msg, wParam, lParam);
   }
+  return DefWindowProcW(hwnd_, msg, wParam, lParam);
 }
 
 LRESULT CALLBACK CandidateWindow::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {

@@ -397,6 +397,12 @@ KeyResult Session::onKey(Key key, char32_t ch) {
         }
         return result;
       }
+      if (pageKeys_ && (ch == U'-' || ch == U'=')) {  // previous / next page, as PageUp / PageDown
+        const std::size_t page = pageIndex();
+        if (ch == U'-' && page > 0) selected_ = (page - 1) * kPageSize;
+        if (ch == U'=' && page + 1 < pageCount()) selected_ = (page + 1) * kPageSize;
+        return result;
+      }
       if (isAsciiDigit(ch)) return result;
       if (isControl(ch)) return result;
 

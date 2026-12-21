@@ -182,6 +182,22 @@ struct PipeSource::Impl {
     }
     return false;
   }
+
+  bool sendSettings(bool& ok) {
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+    const Bytes encoded = encodeSettingsRequest();
+    if (!decodeSettingsRequest(encoded)) return false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      if (!connected()) {
+        if (!connect(deadline)) return false;
+      }
+      if (transactWords(encoded, ok, deadline)) return true;
+      closePipe();
+      if (attempt == 0 && remainingMs(deadline) > 0) continue;
+      return false;
+    }
+    return false;
+  }
 };
 
 PipeSource::PipeSource(std::wstring pipeName, std::uint32_t timeoutMs)
@@ -247,6 +263,19 @@ bool PipeSource::remove(const WordKey& key) {
     req.keys.push_back(key);
     bool ok = false;
     if (!impl_->sendWords(req, ok)) return false;
+    return ok;
+  } catch (...) {
+    if (impl_) impl_->closePipe();
+    return false;
+  }
+}
+
+bool PipeSource::openSettings() {
+  try {
+    if (!impl_) return false;
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    bool ok = false;
+    if (!impl_->sendSettings(ok)) return false;
     return ok;
   } catch (...) {
     if (impl_) impl_->closePipe();

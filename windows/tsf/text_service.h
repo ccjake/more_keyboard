@@ -164,6 +164,7 @@ class TextService final : public ITfTextInputProcessorEx,
   RECT compositionCaret(ITfContext* context);
   bool fallbackCaret(RECT* caret) const;
   void startServer();
+  void openSettings();
   bool processIsRestricted() const;
   HRESULT adviseSinks();
   void unadviseSinks();

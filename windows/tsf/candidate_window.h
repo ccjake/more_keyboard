@@ -27,6 +27,7 @@ class CandidateWindow {
   void setSelectCallback(IndexCallback callback);
   void setRemoveCallback(IndexCallback callback);
   void setCanRemoveCallback(CanRemoveCallback callback);
+  void setSettingsCallback(std::function<void()> callback);
   void show(const CandidateViewModel& model, const RECT& caret);
   void update(const CandidateViewModel& model);
   void moveTo(const RECT& caret);
@@ -61,6 +62,7 @@ class CandidateWindow {
   IndexCallback select_;
   IndexCallback remove_;
   CanRemoveCallback canRemove_;
+  std::function<void()> settings_;
 };
 
 }  // namespace mk::win

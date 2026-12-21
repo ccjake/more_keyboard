@@ -71,6 +71,9 @@ class Session {
 
   // Focus moved or the application ended the composition: forget everything.
   void reset();
+  // While composing, '-' and '=' turn to the previous and next page instead of
+  // ending the composition. Off at first (Windows turns it on).
+  void setPageKeys(bool on) { pageKeys_ = on; }
 
   bool composing() const { return !input_.empty(); }
   const std::string& input() const { return input_; }
@@ -93,6 +96,7 @@ class Session {
   std::size_t selected_ = 0;  // in candidates_
   Lang last_ = Lang::None;
   bool afterDigit_ = false;
+  bool pageKeys_ = false;
   std::vector<WordKey> parts_;
   std::vector<char> partExplicit_;
 };

@@ -169,6 +169,75 @@ void view(const std::string& folder) {
   ReleaseDC(nullptr, screen);
 }
 
+int differentPixels(HDC dc, const RECT& r, COLORREF bg) {
+  int n = 0;
+  for (LONG y = r.top; y < r.bottom; ++y) {
+    for (LONG x = r.left; x < r.right; ++x) {
+      if (GetPixel(dc, x, y) != bg) ++n;
+    }
+  }
+  return n;
+}
+
+void settingsButton(const std::string& folder) {
+  HDC screen = GetDC(nullptr);
+  HDC dc = CreateCompatibleDC(screen);
+  CandidateViewModel m{{L"我们", L"明天", L"Straße"}, 0, false, false};
+  const CandidateLayout plain = layoutCandidates(dc, m, 96, 4000);
+  check(IsRectEmpty(&plain.settings) && !hitSettings(plain, {plain.size.cx - 3, plain.size.cy / 2}),
+        "no settings button unless asked");
+  m.settings = true;
+  for (UINT dpi : {96u, 144u}) {
+    const CandidateLayout l = layoutCandidates(dc, m, dpi, 4000);
+    const RECT& g = l.settings;
+    check(!IsRectEmpty(&g) && g.left >= l.items.back().right && g.right <= l.size.cx && g.top >= 0 &&
+              g.bottom <= l.size.cy,
+          "settings button at the right end, inside the bar");
+    check(g.right - g.left >= MulDiv(16, static_cast<int>(dpi), 96) &&
+              g.bottom - g.top >= MulDiv(16, static_cast<int>(dpi), 96),
+          "settings button is big enough to click");
+    check(l.size.cx - g.right <= MulDiv(10, static_cast<int>(dpi), 96), "nothing after the settings button");
+    const POINT c{(g.left + g.right) / 2, (g.top + g.bottom) / 2};
+    check(hitSettings(l, c) && hitTest(l, c) == -1, "settings button is not a candidate");
+    const RECT& first = l.items[0];
+    check(!hitSettings(l, {(first.left + first.right) / 2, (first.top + first.bottom) / 2}),
+          "a candidate is not the settings button");
+    if (dpi == 96) {
+      check(l.size.cx > plain.size.cx && l.size.cy == plain.size.cy, "settings button adds width only");
+    }
+    for (bool dark : {false, true}) {
+      HBITMAP b = CreateCompatibleBitmap(screen, l.size.cx, l.size.cy);
+      HGDIOBJ old = SelectObject(dc, b);
+      drawCandidates(dc, m, l, dpi, dark);
+      RECT inner = g;
+      InflateRect(&inner, -2, -2);
+      check(differentPixels(dc, inner, GetPixel(dc, g.left + 1, g.top + 1)) > 4, "settings button is drawn");
+      GdiFlush();
+      SelectObject(dc, old);
+      if (!folder.empty()) {
+        saveBitmap(folder + "/bar_settings_" + std::to_string(dpi) + (dark ? "_dark" : "_light") + ".bmp", dc, b,
+                   l.size);
+      }
+      DeleteObject(b);
+    }
+  }
+  CandidateViewModel arrows = m;
+  arrows.hasNext = true;
+  const CandidateLayout la = layoutCandidates(dc, arrows, 96, 4000);
+  arrows.settings = false;
+  const CandidateLayout lb = layoutCandidates(dc, arrows, 96, 4000);
+  check(la.size.cx > lb.size.cx && la.settings.left >= lb.size.cx - 7,
+        "settings button after the page arrows");
+  CandidateViewModel wide{{std::wstring(400, L'长'), std::wstring(400, L'w'), L"a"}, 0, true, true, true};
+  const CandidateLayout lw = layoutCandidates(dc, wide, 96, 600);
+  check(lw.size.cx <= 600 && !IsRectEmpty(&lw.settings) && lw.settings.right <= lw.size.cx,
+        "settings button stays when the bar is full");
+  const CandidateLayout none = layoutCandidates(dc, CandidateViewModel{{}, 0, false, false, true}, 96, 600);
+  check(none.items.empty() && !hitSettings(none, {0, 0}), "no button without candidates");
+  DeleteDC(dc);
+  ReleaseDC(nullptr, screen);
+}
+
 void placement() {
   RECT work{0, 0, 1920, 1040};
   SIZE bar{400, 40};
@@ -198,6 +267,7 @@ int main(int argc, char** argv) {
   if (german) keys(german);
   else std::cout << "SKIPPED key tests: no German keyboard layout is loaded\n";
   view(argc > 1 ? argv[1] : "");
+  settingsButton(argc > 1 ? argv[1] : "");
   placement();
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures == 0 ? 0 : 1;

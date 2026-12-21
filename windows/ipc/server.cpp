@@ -6,6 +6,7 @@
 #include <sddl.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -158,6 +159,7 @@ struct PipeServer::Impl {
   Engine& engine;
   std::wstring name;
   WordsHandler words;
+  std::function<bool()> openSettings;
   PipeSecurity security;
   HANDLE iocp = nullptr;
   std::thread worker;
@@ -170,8 +172,8 @@ struct PipeServer::Impl {
   Conn* listener = nullptr;
   std::vector<std::unique_ptr<Conn>> conns;
 
-  Impl(Engine& e, std::wstring pipeName, WordsHandler handler)
-      : engine(e), name(std::move(pipeName)), words(std::move(handler)) {}
+  Impl(Engine& e, std::wstring pipeName, WordsHandler handler, std::function<bool()> settings)
+      : engine(e), name(std::move(pipeName)), words(std::move(handler)), openSettings(std::move(settings)) {}
 
   ~Impl() { stop(); }
 
@@ -306,6 +308,17 @@ struct PipeServer::Impl {
       engine.setLastLang(req.last);
       const std::vector<Candidate> cands = engine.query(req.input, req.limit);
       conn->out = encodeResponse(cands);
+      if (conn->out.empty() || conn->out.size() > kMaxMessage || !startWrite(conn)) drop(conn);
+      return;
+    }
+    if (decodeSettingsRequest(conn->in)) {
+      bool ok = false;
+      try {
+        if (openSettings) ok = openSettings();
+      } catch (...) {
+        ok = false;
+      }
+      conn->out = encodeWordsResult(ok);
       if (conn->out.empty() || conn->out.size() > kMaxMessage || !startWrite(conn)) drop(conn);
       return;
     }
@@ -477,8 +490,8 @@ struct PipeServer::Impl {
   }
 };
 
-PipeServer::PipeServer(Engine& engine, std::wstring pipeName, WordsHandler words)
-    : impl_(std::make_unique<Impl>(engine, std::move(pipeName), std::move(words))) {}
+PipeServer::PipeServer(Engine& engine, std::wstring pipeName, WordsHandler words, std::function<bool()> openSettings)
+    : impl_(std::make_unique<Impl>(engine, std::move(pipeName), std::move(words), std::move(openSettings))) {}
 
 PipeServer::~PipeServer() {
   if (impl_) impl_->stop();

@@ -39,6 +39,7 @@ namespace {
 
 constexpr wchar_t kWndClass[] = L"mk.win.syncapp";
 constexpr wchar_t kPairClass[] = L"mk.win.pairing";
+constexpr wchar_t kSettingsClass[] = L"mk.win.settings";
 constexpr UINT kTrayId = 1;
 constexpr UINT kTrayMsg = WM_APP + 1;
 constexpr UINT kMsgFound = WM_APP + 2;
@@ -49,14 +50,31 @@ constexpr UINT kMsgDevices = WM_APP + 6;
 constexpr UINT kMsgNet = WM_APP + 7;
 constexpr UINT kTimerRefresh = 1;
 constexpr UINT kTimerNet = 2;
+constexpr UINT kTimerSettings = 3;
 constexpr UINT kIdSync = 100;
 constexpr UINT kIdAllow = 101;
 constexpr UINT kIdLeave = 102;
 constexpr UINT kIdSyncWords = 103;
+constexpr UINT kIdSettings = 104;
 constexpr UINT kIdPairBase = 200;
 constexpr UINT kIdUnpairBase = 400;
 constexpr UINT kPairSame = 501;
 constexpr UINT kPairDiff = 502;
+constexpr UINT kSetSync = 700;     // checkbox 剪贴板同步
+constexpr UINT kSetWords = 701;    // checkbox 同步学到的词
+constexpr UINT kSetMembers = 702;  // listbox: device group
+constexpr UINT kSetRemove = 703;   // button 移出设备组
+constexpr UINT kSetLeave = 704;    // button 离开设备组
+constexpr UINT kSetFound = 705;    // listbox: devices nearby that are not in the group
+constexpr UINT kSetPair = 706;     // button 添加
+constexpr UINT kSetAllow = 707;    // button 允许加入（2 分钟）
+constexpr UINT kSetStatus = 708;   // static: last message (joined, failed, allowing …)
+constexpr UINT kSetHint = 709;     // static: help text
+constexpr UINT kSetSyncHint = 710;
+constexpr UINT kSetSelf = 711;
+constexpr UINT kSetGroupBox = 712;
+constexpr UINT kSetAddBox = 713;
+constexpr DWORD kSettingsRefreshMs = 3000;
 constexpr DWORD kRefreshMs = 60000;
 constexpr DWORD kNetGapMs = 5000;
 constexpr ULONGLONG kForgetMs = 5 * 60000;  // devices not heard of any more
@@ -147,6 +165,16 @@ bool postOwned(HWND hwnd, UINT msg, void* payload) {
   return false;
 }
 
+HICON appIcon() {
+  HICON icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+  if (icon == nullptr) icon = LoadIconW(nullptr, IDI_APPLICATION);
+  return icon;
+}
+
+int listSel(HWND hwnd, UINT id) {
+  return static_cast<int>(SendDlgItemMessageW(hwnd, static_cast<int>(id), LB_GETCURSEL, 0, 0));
+}
+
 }  // namespace
 
 struct SyncApp::Impl {
@@ -157,12 +185,14 @@ struct SyncApp::Impl {
   std::mutex wordsMu;
   HWND hwnd = nullptr;
   HWND pairHwnd = nullptr;
+  HWND settingsHwnd = nullptr;
   UINT taskbarCreated = 0;
   bool iconAdded = false;
   bool syncOn = false;
   bool syncWordsOn = true;
   bool classRegistered = false;
   bool pairClassRegistered = false;
+  bool settingsClassRegistered = false;
   HANDLE ipNotify = nullptr;
   ULONGLONG lastRefresh = 0;
 
@@ -175,13 +205,19 @@ struct SyncApp::Impl {
   std::map<std::string, FoundMsg> found;
   std::vector<FoundDevice> menuFound;
   std::vector<mk::sync::Device> menuPaired;
+  std::vector<FoundDevice> settingsFound;
+  std::vector<mk::sync::Device> settingsPaired;
+  std::string settingsFoundSel;
+  std::string settingsMemberSel;
 
   std::uint64_t pairingId = 0;
   std::wstring pairPeer;
   std::wstring pairCode;
   HFONT pairFont = nullptr;
   HFONT pairBigFont = nullptr;
+  HFONT settingsFont = nullptr;
   UINT pairDpi = 96;
+  UINT settingsDpi = 96;
   bool pairAnswered = false;
   bool busy = false;  // a menu or question is open
 
@@ -205,7 +241,19 @@ struct SyncApp::Impl {
     WritePrivateProfileStringW(L"more_keyboard", L"sync_words", on ? L"1" : L"0", settingsPath.c_str());
   }
 
+  HWND dialogOwner() const {
+    if (settingsHwnd != nullptr && (GetWindowLongW(settingsHwnd, GWL_STYLE) & WS_VISIBLE) != 0) {
+      return settingsHwnd;
+    }
+    return hwnd;
+  }
+
+  void setStatus(const wchar_t* text) {
+    if (settingsHwnd != nullptr) SetDlgItemTextW(settingsHwnd, static_cast<int>(kSetStatus), text);
+  }
+
   void balloon(const wchar_t* text, DWORD flags = NIIF_INFO) {
+    setStatus(text);
     if (!iconAdded || hwnd == nullptr) return;
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
@@ -259,6 +307,22 @@ struct SyncApp::Impl {
     }
   }
 
+  void destroySettingsFont() {
+    if (settingsFont != nullptr) {
+      DeleteObject(settingsFont);
+      settingsFont = nullptr;
+    }
+  }
+
+  void closeSettingsWindow() {
+    if (settingsHwnd != nullptr) {
+      HWND w = settingsHwnd;
+      settingsHwnd = nullptr;
+      DestroyWindow(w);
+    }
+    destroySettingsFont();
+  }
+
   void closePairWindow() {
     if (pairHwnd != nullptr) {
       HWND w = pairHwnd;
@@ -290,6 +354,7 @@ struct SyncApp::Impl {
     closePairWindow();
     pairingId = 0;
     syncOn = false;
+    refreshSettings();
   }
 
   void failStart(const wchar_t* reason) {
@@ -387,6 +452,7 @@ struct SyncApp::Impl {
     syncOn = true;
     writeSyncSetting(true);
     lastRefresh = GetTickCount64();
+    refreshSettings();
     return true;
   }
 
@@ -431,6 +497,9 @@ struct SyncApp::Impl {
     } done{busy};
     HMENU menu = CreatePopupMenu();
     if (menu == nullptr) return;
+    AppendMenuW(menu, MF_STRING, kIdSettings, L"设置…");
+    SetMenuDefaultItem(menu, kIdSettings, FALSE);
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (syncOn ? MF_CHECKED : MF_UNCHECKED), kIdSync, L"剪贴板同步");
     AppendMenuW(menu,
                 MF_STRING | (syncWordsOn ? MF_CHECKED : MF_UNCHECKED) | (syncOn ? 0 : MF_GRAYED), kIdSyncWords,
@@ -484,62 +553,361 @@ struct SyncApp::Impl {
     if (cmd != 0) handleCommand(cmd);
   }
 
-  void confirmUnpair(std::size_t index) {
-    if (!syncOn || !node || index >= menuPaired.size()) return;
-    const mk::sync::Device device = menuPaired[index];
+  void confirmUnpair(const mk::sync::Device& device) {
+    if (!syncOn || !node) return;
     std::wstring name = displayName(device.name, device.id);
     std::wstring text = L"要把“";
     text += name;
     text += L"”移出设备组吗？组里的所有设备都会停止与它同步。";
-    const int answer = MessageBoxW(hwnd, text.c_str(), L"more_keyboard",
+    const int answer = MessageBoxW(dialogOwner(), text.c_str(), L"more_keyboard",
                                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND);
     if (answer == IDYES && node) node->remove(device.id);
   }
 
   void confirmLeave() {
     if (!syncOn || !node) return;
-    const int answer = MessageBoxW(hwnd, L"要让这台设备离开设备组吗？其他设备之间继续同步。", L"more_keyboard",
-                                   MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND);
+    const int answer =
+        MessageBoxW(dialogOwner(), L"要让这台设备离开设备组吗？其他设备之间继续同步。", L"more_keyboard",
+                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND);
     if (answer == IDYES && node) node->leave();
   }
 
+  void setSync(bool on) {
+    if (on) {
+      startSync();
+    } else if (syncOn) {
+      stopSync();
+      writeSyncSetting(false);
+    }
+  }
+
+  void setSyncWords(bool on) {
+    if (!syncOn || !node) return;
+    syncWordsOn = on;
+    writeSyncWordsSetting(syncWordsOn);
+    node->syncWords(syncWordsOn);
+  }
+
+  void allowJoin() {
+    if (!syncOn || !node) return;
+    node->allowPairing(true);
+    balloon(L"2 分钟内，其他设备可以加入");
+  }
+
+  void pairFound(const FoundDevice& device) {
+    if (!syncOn || !node) return;
+    if (node->pair(device.address, device.port) == 0) balloon(L"已有添加正在进行", NIIF_WARNING);
+  }
+
+  void collectFound(std::vector<FoundDevice>& out) {
+    out.clear();
+    forgetOld();
+    if (!syncOn) return;
+    for (const auto& item : found) {
+      if (isPaired(item.first)) continue;
+      if (store && item.first == store->self().device.id) continue;
+      out.push_back(item.second.device);
+    }
+  }
+
   void handleCommand(UINT cmd) {
+    if (cmd == kIdSettings) {
+      showSettings();
+      return;
+    }
     if (cmd == kIdSync) {
-      if (syncOn) {
-        stopSync();
-        writeSyncSetting(false);
-      } else {
-        startSync();
-      }
+      setSync(!syncOn);
+      refreshSettings();
       return;
     }
     if (cmd == kIdSyncWords) {
-      if (!syncOn || !node) return;
-      syncWordsOn = !syncWordsOn;
-      writeSyncWordsSetting(syncWordsOn);
-      node->syncWords(syncWordsOn);
+      setSyncWords(!syncWordsOn);
+      refreshSettings();
       return;
     }
     if (cmd == kIdAllow) {
-      if (!syncOn || !node) return;
-      node->allowPairing(true);
-      balloon(L"2 分钟内，其他设备可以加入");
+      allowJoin();
+      refreshSettings();
       return;
     }
     if (cmd == kIdLeave) {
       confirmLeave();
+      refreshSettings();
       return;
     }
     if (cmd >= kIdPairBase && cmd < kIdPairBase + 100) {
       const std::size_t index = cmd - kIdPairBase;
-      if (!syncOn || !node || index >= menuFound.size()) return;
-      const FoundDevice device = menuFound[index];
-      if (node->pair(device.address, device.port) == 0) balloon(L"已有添加正在进行", NIIF_WARNING);
+      if (index < menuFound.size()) pairFound(menuFound[index]);
+      refreshSettings();
       return;
     }
     if (cmd >= kIdUnpairBase && cmd < kIdUnpairBase + 100) {
-      confirmUnpair(cmd - kIdUnpairBase);
+      const std::size_t index = cmd - kIdUnpairBase;
+      if (index < menuPaired.size()) confirmUnpair(menuPaired[index]);
+      refreshSettings();
     }
+  }
+
+  void applySettingsFont(HWND child) {
+    if (child != nullptr && settingsFont != nullptr) {
+      SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(settingsFont), TRUE);
+    }
+  }
+
+  HWND makeChild(const wchar_t* cls, const wchar_t* text, DWORD style, UINT id) {
+    HWND child = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, settingsHwnd,
+                                 reinterpret_cast<HMENU>(static_cast<UINT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
+    applySettingsFont(child);
+    return child;
+  }
+
+  void layoutSettings(const RECT* place) {
+    if (settingsHwnd == nullptr) return;
+    settingsDpi = dpiOf(settingsHwnd);
+    destroySettingsFont();
+    settingsFont = CreateFontW(-MulDiv(9, static_cast<int>(settingsDpi), 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                               DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    const int w = scale(420, settingsDpi);
+    const int h = scale(520, settingsDpi);
+    RECT rc{0, 0, w, h};
+    AdjustWindowRectExForDpi(&rc, static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_STYLE)), FALSE,
+                             static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_EXSTYLE)), settingsDpi);
+    const int ww = rc.right - rc.left;
+    const int hh = rc.bottom - rc.top;
+    int x = 0;
+    int y = 0;
+    if (place != nullptr) {
+      x = place->left;
+      y = place->top;
+    } else {
+      POINT cursor{};
+      GetCursorPos(&cursor);
+      HMONITOR monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO info{};
+      info.cbSize = sizeof(info);
+      RECT work{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+      if (GetMonitorInfoW(monitor, &info)) work = info.rcWork;
+      x = work.left + ((work.right - work.left) - ww) / 2;
+      y = work.top + ((work.bottom - work.top) - hh) / 2;
+    }
+    SetWindowPos(settingsHwnd, HWND_TOP, x, y, ww, hh, SWP_NOACTIVATE);
+
+    const int pad = scale(16, settingsDpi);
+    const int inner = w - pad * 2;
+    auto move = [&](UINT id, int cx, int cy, int cw, int ch) {
+      HWND child = GetDlgItem(settingsHwnd, static_cast<int>(id));
+      if (child != nullptr) {
+        MoveWindow(child, cx, cy, cw, ch, TRUE);
+        applySettingsFont(child);
+      }
+    };
+    move(kSetSync, pad, scale(12, settingsDpi), inner, scale(22, settingsDpi));
+    move(kSetSyncHint, pad, scale(36, settingsDpi), inner, scale(32, settingsDpi));
+    move(kSetWords, pad, scale(72, settingsDpi), scale(200, settingsDpi), scale(22, settingsDpi));
+    move(kSetSelf, pad + scale(200, settingsDpi), scale(72, settingsDpi), inner - scale(200, settingsDpi),
+         scale(22, settingsDpi));
+    move(kSetGroupBox, scale(12, settingsDpi), scale(102, settingsDpi), w - scale(24, settingsDpi),
+         scale(168, settingsDpi));
+    move(kSetMembers, pad + scale(8, settingsDpi), scale(124, settingsDpi), inner - scale(16, settingsDpi),
+         scale(96, settingsDpi));
+    move(kSetRemove, pad + scale(8, settingsDpi), scale(228, settingsDpi), scale(120, settingsDpi),
+         scale(28, settingsDpi));
+    move(kSetLeave, pad + scale(136, settingsDpi), scale(228, settingsDpi), scale(120, settingsDpi),
+         scale(28, settingsDpi));
+    move(kSetAddBox, scale(12, settingsDpi), scale(278, settingsDpi), w - scale(24, settingsDpi),
+         scale(176, settingsDpi));
+    move(kSetFound, pad + scale(8, settingsDpi), scale(300, settingsDpi), inner - scale(16, settingsDpi),
+         scale(72, settingsDpi));
+    move(kSetPair, pad + scale(8, settingsDpi), scale(380, settingsDpi), scale(80, settingsDpi),
+         scale(28, settingsDpi));
+    move(kSetAllow, pad + scale(96, settingsDpi), scale(380, settingsDpi), scale(160, settingsDpi),
+         scale(28, settingsDpi));
+    move(kSetHint, pad + scale(8, settingsDpi), scale(414, settingsDpi), inner - scale(16, settingsDpi),
+         scale(32, settingsDpi));
+    move(kSetStatus, pad, scale(464, settingsDpi), inner - scale(96, settingsDpi), scale(36, settingsDpi));
+    move(IDCANCEL, w - pad - scale(80, settingsDpi), scale(468, settingsDpi), scale(80, settingsDpi),
+         scale(28, settingsDpi));
+  }
+
+  void updateSettingsButtons() {
+    if (settingsHwnd == nullptr) return;
+    const int foundSel = listSel(settingsHwnd, kSetFound);
+    const int memberSel = listSel(settingsHwnd, kSetMembers);
+    EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetPair)),
+                 (syncOn && foundSel >= 0 && static_cast<std::size_t>(foundSel) < settingsFound.size()) ? TRUE
+                                                                                                       : FALSE);
+    EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetRemove)),
+                 (syncOn && memberSel >= 0 && static_cast<std::size_t>(memberSel) < settingsPaired.size()) ? TRUE
+                                                                                                          : FALSE);
+    EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetLeave)),
+                 (syncOn && !settingsPaired.empty()) ? TRUE : FALSE);
+  }
+
+  void refreshSettings() {
+    if (settingsHwnd == nullptr) return;
+    CheckDlgButton(settingsHwnd, static_cast<int>(kSetSync), syncOn ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(settingsHwnd, static_cast<int>(kSetWords), syncWordsOn ? BST_CHECKED : BST_UNCHECKED);
+    EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetWords)), syncOn ? TRUE : FALSE);
+    EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetAllow)), syncOn ? TRUE : FALSE);
+    EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetFound)), syncOn ? TRUE : FALSE);
+    EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetMembers)), syncOn ? TRUE : FALSE);
+
+    collectFound(settingsFound);
+    settingsPaired.clear();
+    if (syncOn && store) settingsPaired = store->members();
+
+    HWND foundList = GetDlgItem(settingsHwnd, static_cast<int>(kSetFound));
+    HWND memberList = GetDlgItem(settingsHwnd, static_cast<int>(kSetMembers));
+    if (foundList != nullptr) SendMessageW(foundList, LB_RESETCONTENT, 0, 0);
+    if (memberList != nullptr) SendMessageW(memberList, LB_RESETCONTENT, 0, 0);
+
+    int foundSel = -1;
+    int memberSel = -1;
+    if (syncOn) {
+      for (std::size_t i = 0; i < settingsFound.size(); ++i) {
+        const std::wstring label = displayName(settingsFound[i].name, settingsFound[i].id);
+        if (foundList != nullptr) {
+          SendMessageW(foundList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        }
+        if (!settingsFoundSel.empty() && settingsFound[i].id == settingsFoundSel) foundSel = static_cast<int>(i);
+      }
+      for (std::size_t i = 0; i < settingsPaired.size(); ++i) {
+        std::wstring label = displayName(settingsPaired[i].name, settingsPaired[i].id);
+        label += isConnected(settingsPaired[i].id) ? L"（已连接）" : L"（未连接）";
+        if (memberList != nullptr) {
+          SendMessageW(memberList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        }
+        if (!settingsMemberSel.empty() && settingsPaired[i].id == settingsMemberSel) memberSel = static_cast<int>(i);
+      }
+    } else {
+      settingsFoundSel.clear();
+      settingsMemberSel.clear();
+    }
+    if (foundList != nullptr) SendMessageW(foundList, LB_SETCURSEL, static_cast<WPARAM>(foundSel), 0);
+    if (memberList != nullptr) SendMessageW(memberList, LB_SETCURSEL, static_cast<WPARAM>(memberSel), 0);
+    if (foundSel < 0) settingsFoundSel.clear();
+    if (memberSel < 0) settingsMemberSel.clear();
+
+    SetDlgItemTextW(settingsHwnd, static_cast<int>(kSetHint),
+                    syncOn ? L"两台设备都打开同步。在另一台设备上选“允许加入”，再在这里选中它并点“添加”；或者反过来。"
+                           : L"打开剪贴板同步后，才能添加设备。");
+    if (syncOn && store) {
+      std::wstring self = L"本机：";
+      self += displayName(store->self().device.name, store->self().device.id);
+      SetDlgItemTextW(settingsHwnd, static_cast<int>(kSetSelf), self.c_str());
+    } else {
+      SetDlgItemTextW(settingsHwnd, static_cast<int>(kSetSelf), L"");
+    }
+    updateSettingsButtons();
+  }
+
+  void showSettings() {
+    if (!settingsClassRegistered) return;
+    if (settingsHwnd != nullptr) {
+      if (IsIconic(settingsHwnd)) ShowWindow(settingsHwnd, SW_RESTORE);
+      SetWindowPos(settingsHwnd, nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+      layoutSettings(nullptr);
+      SetForegroundWindow(settingsHwnd);
+      SetTimer(settingsHwnd, kTimerSettings, kSettingsRefreshMs, nullptr);
+      refreshSettings();
+      return;
+    }
+    settingsHwnd = CreateWindowExW(WS_EX_APPWINDOW, kSettingsClass, L"more_keyboard 设置",
+                                   WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT,
+                                   CW_USEDEFAULT, 420, 520, nullptr, nullptr, GetModuleHandleW(nullptr), this);
+    if (settingsHwnd == nullptr) return;
+    HICON icon = appIcon();
+    if (icon != nullptr) {
+      SendMessageW(settingsHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+      SendMessageW(settingsHwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+    }
+    makeChild(L"BUTTON", L"", BS_GROUPBOX, kSetGroupBox);
+    makeChild(L"BUTTON", L"", BS_GROUPBOX, kSetAddBox);
+    SetDlgItemTextW(settingsHwnd, static_cast<int>(kSetGroupBox), L"设备组");
+    SetDlgItemTextW(settingsHwnd, static_cast<int>(kSetAddBox), L"添加设备");
+    makeChild(L"BUTTON", L"剪贴板同步", WS_TABSTOP | BS_AUTOCHECKBOX, kSetSync);
+    makeChild(L"STATIC", L"同一 Wi-Fi 下，设备组里的设备互相同步复制的文字。", SS_LEFT | SS_NOPREFIX, kSetSyncHint);
+    makeChild(L"BUTTON", L"同步学到的词", WS_TABSTOP | BS_AUTOCHECKBOX, kSetWords);
+    makeChild(L"STATIC", L"", SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS, kSetSelf);
+    makeChild(L"LISTBOX", L"", WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, kSetMembers);
+    makeChild(L"BUTTON", L"移出设备组", WS_TABSTOP | BS_PUSHBUTTON, kSetRemove);
+    makeChild(L"BUTTON", L"离开设备组", WS_TABSTOP | BS_PUSHBUTTON, kSetLeave);
+    makeChild(L"LISTBOX", L"", WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, kSetFound);
+    makeChild(L"BUTTON", L"添加", WS_TABSTOP | BS_PUSHBUTTON, kSetPair);
+    makeChild(L"BUTTON", L"允许加入（2 分钟）", WS_TABSTOP | BS_PUSHBUTTON, kSetAllow);
+    makeChild(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, kSetHint);
+    makeChild(L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, kSetStatus);
+    makeChild(L"BUTTON", L"关闭", WS_TABSTOP | BS_PUSHBUTTON, IDCANCEL);
+    layoutSettings(nullptr);
+    SetWindowPos(settingsHwnd, nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+    SetForegroundWindow(settingsHwnd);
+    SetTimer(settingsHwnd, kTimerSettings, kSettingsRefreshMs, nullptr);
+    refreshSettings();
+  }
+
+  void hideSettings() {
+    if (settingsHwnd == nullptr) return;
+    KillTimer(settingsHwnd, kTimerSettings);
+    ShowWindow(settingsHwnd, SW_HIDE);
+  }
+
+  void onSettingsCommand(UINT id, UINT code) {
+    if (id == kSetSync && code == BN_CLICKED) {
+      const bool want = SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetSync), BM_GETCHECK, 0, 0) == BST_CHECKED;
+      setSync(want);
+      refreshSettings();
+      return;
+    }
+    if (id == kSetWords && code == BN_CLICKED) {
+      const bool want = SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetWords), BM_GETCHECK, 0, 0) == BST_CHECKED;
+      setSyncWords(want);
+      refreshSettings();
+      return;
+    }
+    if (id == kSetFound && code == LBN_SELCHANGE) {
+      const int sel = listSel(settingsHwnd, kSetFound);
+      settingsFoundSel = (sel >= 0 && static_cast<std::size_t>(sel) < settingsFound.size())
+                             ? settingsFound[static_cast<std::size_t>(sel)].id
+                             : std::string();
+      updateSettingsButtons();
+      return;
+    }
+    if (id == kSetMembers && code == LBN_SELCHANGE) {
+      const int sel = listSel(settingsHwnd, kSetMembers);
+      settingsMemberSel = (sel >= 0 && static_cast<std::size_t>(sel) < settingsPaired.size())
+                              ? settingsPaired[static_cast<std::size_t>(sel)].id
+                              : std::string();
+      updateSettingsButtons();
+      return;
+    }
+    if (id == kSetPair && code == BN_CLICKED) {
+      const int sel = listSel(settingsHwnd, kSetFound);
+      if (sel >= 0 && static_cast<std::size_t>(sel) < settingsFound.size()) {
+        pairFound(settingsFound[static_cast<std::size_t>(sel)]);
+      }
+      refreshSettings();
+      return;
+    }
+    if (id == kSetAllow && code == BN_CLICKED) {
+      allowJoin();
+      refreshSettings();
+      return;
+    }
+    if (id == kSetRemove && code == BN_CLICKED) {
+      const int sel = listSel(settingsHwnd, kSetMembers);
+      if (sel >= 0 && static_cast<std::size_t>(sel) < settingsPaired.size()) {
+        confirmUnpair(settingsPaired[static_cast<std::size_t>(sel)]);
+      }
+      refreshSettings();
+      return;
+    }
+    if (id == kSetLeave && code == BN_CLICKED) {
+      confirmLeave();
+      refreshSettings();
+      return;
+    }
+    if (id == IDCANCEL) hideSettings();
   }
 
   void layoutPair(const RECT* place) {  // null: middle of the main screen
@@ -667,6 +1035,7 @@ struct SyncApp::Impl {
     pairingId = 0;
     balloon(success ? L"设备已加入" : L"添加失败。另一台设备需要先选择“允许加入”，并确认数字相同",
             success ? NIIF_INFO : NIIF_WARNING);
+    refreshSettings();
   }
 
   void freePending() {
@@ -729,6 +1098,53 @@ struct SyncApp::Impl {
     return DefWindowProcW(hwnd, msg, wParam, lParam);
   }
 
+  static LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    Impl* impl = nullptr;
+    try {
+      if (msg == WM_NCCREATE) {
+        auto* create = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        impl = static_cast<Impl*>(create->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(impl));
+      } else {
+        impl = from(hwnd);
+      }
+      if (impl == nullptr) return DefWindowProcW(hwnd, msg, wParam, lParam);
+      switch (msg) {
+        case WM_COMMAND:
+          impl->onSettingsCommand(LOWORD(wParam), HIWORD(wParam));
+          return 0;
+        case WM_CTLCOLORSTATIC: {
+          const HWND child = reinterpret_cast<HWND>(lParam);
+          SetBkMode(reinterpret_cast<HDC>(wParam), TRANSPARENT);
+          if (child == GetDlgItem(hwnd, static_cast<int>(kSetSyncHint)) ||
+              child == GetDlgItem(hwnd, static_cast<int>(kSetHint)) ||
+              child == GetDlgItem(hwnd, static_cast<int>(kSetSelf))) {
+            SetTextColor(reinterpret_cast<HDC>(wParam), RGB(0x80, 0x80, 0x80));
+          }
+          return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+        }
+        case WM_TIMER:
+          if (wParam == kTimerSettings) impl->refreshSettings();
+          return 0;
+        case WM_CLOSE:
+          impl->hideSettings();
+          return 0;
+        case WM_DPICHANGED:
+          impl->layoutSettings(reinterpret_cast<const RECT*>(lParam));
+          return 0;
+        case WM_NCDESTROY:
+          if (impl->settingsHwnd == hwnd) impl->settingsHwnd = nullptr;
+          impl->destroySettingsFont();
+          SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+          break;
+        default:
+          break;
+      }
+    } catch (...) {
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+  }
+
   static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     Impl* impl = nullptr;
     try {
@@ -749,7 +1165,9 @@ struct SyncApp::Impl {
         case kTrayMsg: {
           const UINT event = LOWORD(lParam);
           // Version 4 sends these after the plain mouse messages.
-          if (event == WM_CONTEXTMENU || event == NIN_SELECT || event == NIN_KEYSELECT) {
+          if (event == WM_LBUTTONDBLCLK) {
+            impl->showSettings();
+          } else if (event == WM_CONTEXTMENU || event == NIN_SELECT || event == NIN_KEYSELECT) {
             impl->showMenu();
           }
           return 0;
@@ -763,6 +1181,7 @@ struct SyncApp::Impl {
             impl->found[owned->device.id] = *owned;
           }
           impl->node->deviceFound(owned->device.id, owned->device.address, owned->device.port);
+          impl->refreshSettings();
           return 0;
         }
         case kMsgText: {
@@ -781,6 +1200,7 @@ struct SyncApp::Impl {
           return 0;
         }
         case kMsgDevices:
+          impl->refreshSettings();
           return 0;
         case kMsgNet:
           impl->requestRefresh(false);
@@ -843,6 +1263,18 @@ SyncApp::SyncApp(std::wstring folder, WordStore* words) {
     if (RegisterClassExW(&pc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
       impl_->pairClassRegistered = true;
     }
+    WNDCLASSEXW sc{};
+    sc.cbSize = sizeof(sc);
+    sc.lpfnWndProc = Impl::settingsProc;
+    sc.hInstance = GetModuleHandleW(nullptr);
+    sc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    sc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    sc.lpszClassName = kSettingsClass;
+    sc.hIcon = appIcon();
+    sc.hIconSm = appIcon();
+    if (RegisterClassExW(&sc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+      impl_->settingsClassRegistered = true;
+    }
     if (!impl_->classRegistered) return;
 
     impl_->hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kWndClass, L"more_keyboard", WS_POPUP, 0, 0, 0, 0,
@@ -863,8 +1295,18 @@ SyncApp::SyncApp(std::wstring folder, WordStore* words) {
   }
 }
 
+void SyncApp::showSettings() {
+  try {
+    if (impl_) impl_->showSettings();
+  } catch (...) {
+  }
+}
+
 bool SyncApp::dialogMessage(MSG& msg) {
-  return impl_ && impl_->pairHwnd != nullptr && IsDialogMessageW(impl_->pairHwnd, &msg) != FALSE;
+  if (!impl_) return false;
+  if (impl_->pairHwnd != nullptr && IsDialogMessageW(impl_->pairHwnd, &msg) != FALSE) return true;
+  if (impl_->settingsHwnd != nullptr && IsDialogMessageW(impl_->settingsHwnd, &msg) != FALSE) return true;
+  return false;
 }
 
 SyncApp::~SyncApp() {
@@ -888,6 +1330,7 @@ SyncApp::~SyncApp() {
     impl_->removeIcon();
     impl_->freePending();
     impl_->closePairWindow();
+    impl_->closeSettingsWindow();
     if (impl_->ipNotify != nullptr) {
       CancelMibChangeNotify2(impl_->ipNotify);
       impl_->ipNotify = nullptr;

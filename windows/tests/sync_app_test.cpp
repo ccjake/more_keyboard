@@ -103,11 +103,64 @@ int main(int argc, char** argv) {
     i.writeSyncSetting(false);
     check(!i.readSyncSetting(), "choice is stored again");
 
+
+    // Settings window, while sync is off.
+    app.showSettings();
+    pump(app);
+    HWND s = i.settingsHwnd;
+    check(s && shown(s), "settings window is shown");
+    check(SendDlgItemMessageW(s, mk::win::kSetSync, BM_GETCHECK, 0, 0) == BST_UNCHECKED, "sync box is off");
+    check(!enabled(s, mk::win::kSetWords) && !enabled(s, mk::win::kSetPair) && !enabled(s, mk::win::kSetAllow) &&
+              !enabled(s, mk::win::kSetRemove) && !enabled(s, mk::win::kSetLeave),
+          "nothing to do while sync is off");
+    check(!textOf(s, mk::win::kSetHint).empty(), "a hint while sync is off");
+    if (argc > 3) picture(s, argv[3]);
+    app.showSettings();
+    check(i.settingsHwnd == s && IsWindow(s), "only one settings window");
+
     // A node that does not run takes the answers.
     i.crypto = mk::win::makeCrypto();
     i.store = std::make_unique<mk::win::DeviceStore>(folder + L"\\devices", *i.crypto);
     i.node = std::make_unique<mk::win::SyncNode>(*i.crypto, *i.store, mk::win::SyncCallbacks{});
     const mk::sync::Device peer{std::string(32, 'a'), "Jürgens & 小明的手机"};
+
+
+    // Settings window with sync on (a node that does not run).
+    i.syncOn = true;
+    i.found.clear();
+    for (int n = 0; n < 3; ++n) {
+      mk::win::FoundMsg f;
+      f.device.id = std::string(32, static_cast<char>('b' + n));
+      f.device.name = n == 0 ? "Jürgens & Laptop" : "设备";
+      i.found[f.device.id] = f;
+    }
+    mk::win::FoundMsg self;
+    self.device.id = i.store->self().device.id;
+    i.found[self.device.id] = self;
+    i.refreshSettings();
+    pump(app);
+    check(SendDlgItemMessageW(s, mk::win::kSetSync, BM_GETCHECK, 0, 0) == BST_CHECKED, "sync box is on");
+    check(enabled(s, mk::win::kSetWords) && enabled(s, mk::win::kSetAllow), "sync on: words and allow");
+    check(SendDlgItemMessageW(s, mk::win::kSetFound, LB_GETCOUNT, 0, 0) == 3, "found devices without this one");
+    check(static_cast<std::size_t>(SendDlgItemMessageW(s, mk::win::kSetMembers, LB_GETCOUNT, 0, 0)) ==
+              i.store->members().size(),
+          "group members are listed");
+    check(!enabled(s, mk::win::kSetPair) && !enabled(s, mk::win::kSetRemove), "nothing chosen yet");
+    SendDlgItemMessageW(s, mk::win::kSetFound, LB_SETCURSEL, 0, 0);
+    SendMessageW(s, WM_COMMAND, MAKEWPARAM(mk::win::kSetFound, LBN_SELCHANGE),
+                 reinterpret_cast<LPARAM>(GetDlgItem(s, mk::win::kSetFound)));
+    check(enabled(s, mk::win::kSetPair), "a chosen device can be added");
+    i.refreshSettings();
+    check(SendDlgItemMessageW(s, mk::win::kSetFound, LB_GETCURSEL, 0, 0) == 0 && enabled(s, mk::win::kSetPair),
+          "the choice survives a refresh");
+    if (argc > 4) picture(s, argv[4]);
+    i.syncOn = false;
+    i.found.clear();
+    SendMessageW(s, WM_CLOSE, 0, 0);
+    pump(app);
+    check(!i.settingsHwnd || !shown(i.settingsHwnd), "settings window closes");
+    app.showSettings();
+    check(i.settingsHwnd && shown(i.settingsHwnd), "settings window opens again");
 
     i.showPairing(7, "012345", peer);
     pump(app);
@@ -154,6 +207,8 @@ int main(int argc, char** argv) {
     MSG m;
     check(!PeekMessageW(&m, i.hwnd, mk::win::kMsgFound, mk::win::kMsgNet, PM_NOREMOVE) && !i.pairHwnd && !i.node,
           "everything stops");
+    check(i.settingsHwnd && SendDlgItemMessageW(i.settingsHwnd, mk::win::kSetSync, BM_GETCHECK, 0, 0) == BST_UNCHECKED,
+          "settings window follows when sync stops");
     SendMessageW(i.hwnd, i.taskbarCreated, 0, 0);
   }
   DeleteFileW((folder + L"\\settings.ini").c_str());

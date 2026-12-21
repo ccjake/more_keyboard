@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <string>
+#include <wchar.h>
 
 namespace mk::win {
 namespace {
@@ -84,6 +85,48 @@ int itemContentWidth(HDC dc, Fonts& fonts, std::size_t index, const std::wstring
   return scale(4, dpi) + numberWidth + scale(4, dpi) + textWidth + scale(4, dpi);
 }
 
+int settingsButtonSize(int contentHeight, int barHeight, UINT dpi) {
+  int size = (std::max)(contentHeight, scale(16, dpi));
+  if (size > barHeight - 2) size = (std::max)(1, barHeight - 2);
+  return size;
+}
+
+struct FaceSearch {
+  const wchar_t* want = nullptr;
+  bool found = false;
+};
+
+int CALLBACK matchFace(const LOGFONTW* lf, const TEXTMETRICW*, DWORD, LPARAM param) {
+  auto* search = reinterpret_cast<FaceSearch*>(param);
+  if (lf != nullptr && search != nullptr && search->want != nullptr && _wcsicmp(lf->lfFaceName, search->want) == 0) {
+    search->found = true;
+    return 0;
+  }
+  return 1;
+}
+
+bool fontInstalled(HDC dc, const wchar_t* face) {
+  FaceSearch search;
+  search.want = face;
+  LOGFONTW lf{};
+  lf.lfCharSet = DEFAULT_CHARSET;
+  wcsncpy_s(lf.lfFaceName, face, _TRUNCATE);
+  EnumFontFamiliesExW(dc, &lf, matchFace, reinterpret_cast<LPARAM>(&search), 0);
+  return search.found;
+}
+
+const wchar_t* settingsIconFace(HDC dc) {
+  static const wchar_t* face = nullptr;
+  static bool ready = false;
+  if (!ready) {
+    if (fontInstalled(dc, L"Segoe Fluent Icons")) face = L"Segoe Fluent Icons";
+    else if (fontInstalled(dc, L"Segoe MDL2 Assets")) face = L"Segoe MDL2 Assets";
+    else face = L"Segoe MDL2 Assets";
+    ready = true;
+  }
+  return face;
+}
+
 }  // namespace
 
 CandidateLayout layoutCandidates(HDC dc, const CandidateViewModel& model, UINT dpi, int maxWidth) {
@@ -114,10 +157,14 @@ CandidateLayout layoutCandidates(HDC dc, const CandidateViewModel& model, UINT d
 
   const int arrows = showArrows(model) ? arrowAreaWidth(dpi) : 0;
   const int gaps = count > 1 ? gap * (count - 1) : 0;
-  int total = padding + itemsWidth + gaps + (arrows ? gap + arrows : 0) + padding;
+  const bool showSettings = model.settings;
+  const int settingsSize = showSettings ? settingsButtonSize(contentHeight, layout.size.cy, dpi) : 0;
+  const int settingsPad = showSettings ? scale(6, dpi) : padding;
+  const int settingsExtra = showSettings ? gap + settingsSize : 0;
+  int total = padding + itemsWidth + gaps + (arrows ? gap + arrows : 0) + settingsExtra + settingsPad;
 
   if (total > maxWidth) {
-    const int reserved = padding * 2 + gaps + (arrows ? gap + arrows : 0);
+    const int reserved = padding + settingsPad + gaps + (arrows ? gap + arrows : 0) + settingsExtra;
     int budget = maxWidth - reserved;
     if (budget < count) budget = count;
     std::vector<std::wstring> shown = model.items;
@@ -151,22 +198,33 @@ CandidateLayout layoutCandidates(HDC dc, const CandidateViewModel& model, UINT d
         }
       }
     }
-    total = padding + itemsWidth + gaps + (arrows ? gap + arrows : 0) + padding;
+    total = padding + itemsWidth + gaps + (arrows ? gap + arrows : 0) + settingsExtra + settingsPad;
     if (total > maxWidth) total = maxWidth;
   }
 
   layout.size.cx = total;
   layout.items.resize(static_cast<std::size_t>(count));
   int x = padding;
+  const int itemLimit = showSettings ? layout.size.cx - settingsPad - settingsSize - gap : layout.size.cx - padding;
   for (int i = 0; i < count; ++i) {
     RECT& r = layout.items[static_cast<std::size_t>(i)];
     r.left = x;
     r.top = padding / 2;
     r.right = x + widths[static_cast<std::size_t>(i)];
     r.bottom = layout.size.cy - padding / 2;
-    if (r.right > layout.size.cx - padding) r.right = layout.size.cx - padding;
+    if (r.right > itemLimit) r.right = itemLimit;
     if (r.right < r.left) r.right = r.left;
     x = r.right + gap;
+  }
+  if (showSettings) {
+    RECT& g = layout.settings;
+    g.right = layout.size.cx - settingsPad;
+    g.left = g.right - settingsSize;
+    g.top = (layout.size.cy - settingsSize) / 2;
+    g.bottom = g.top + settingsSize;
+    if (g.left < 0) g.left = 0;
+    if (g.top < 0) g.top = 0;
+    if (g.bottom > layout.size.cy) g.bottom = layout.size.cy;
   }
   return layout;
 }
@@ -232,7 +290,8 @@ void drawCandidates(HDC dc, const CandidateViewModel& model, const CandidateLayo
   if (showArrows(model) && count > 0) {
     const int arrowW = scale(12, dpi);
     const int midY = layout.size.cy / 2;
-    const int right = layout.size.cx - scale(6, dpi);
+    const int right = !IsRectEmpty(&layout.settings) ? layout.settings.left - scale(4, dpi)
+                                                     : layout.size.cx - scale(6, dpi);
     const int nextLeft = right - arrowW;
     const int prevLeft = nextLeft - scale(4, dpi) - arrowW;
     const int ah = scale(4, dpi);
@@ -262,6 +321,30 @@ void drawCandidates(HDC dc, const CandidateViewModel& model, const CandidateLayo
     drawArrow(prevLeft, true, model.hasPrevious);
     drawArrow(nextLeft, false, model.hasNext);
   }
+
+  if (!IsRectEmpty(&layout.settings)) {
+    const RECT& g = layout.settings;
+    const int sepX = g.left - scale(3, dpi);
+    HPEN sep = CreatePen(PS_SOLID, 1, dark ? kDarkBorder : kLightBorder);
+    HGDIOBJ oldSep = SelectObject(dc, sep);
+    MoveToEx(dc, sepX, g.top + scale(2, dpi), nullptr);
+    LineTo(dc, sepX, g.bottom - scale(2, dpi));
+    SelectObject(dc, oldSep);
+    DeleteObject(sep);
+
+    const int px = (std::max)(scale(12, dpi), static_cast<int>(g.bottom - g.top) * 2 / 3);
+    HFONT icon = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, settingsIconFace(dc));
+    HGDIOBJ oldFont = nullptr;
+    if (icon != nullptr) oldFont = SelectObject(dc, icon);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, kGrey);
+    const wchar_t gear[] = {0xE713, 0};
+    RECT box = g;
+    DrawTextW(dc, gear, 1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (oldFont != nullptr) SelectObject(dc, oldFont);
+    if (icon != nullptr) DeleteObject(icon);
+  }
 }
 
 int hitTest(const CandidateLayout& layout, POINT point) {
@@ -272,6 +355,12 @@ int hitTest(const CandidateLayout& layout, POINT point) {
     }
   }
   return -1;
+}
+
+bool hitSettings(const CandidateLayout& layout, POINT point) {
+  const RECT& r = layout.settings;
+  if (IsRectEmpty(&r)) return false;
+  return point.x >= r.left && point.x < r.right && point.y >= r.top && point.y < r.bottom;
 }
 
 POINT placeBar(const RECT& caret, SIZE bar, const RECT& work, UINT dpi) {

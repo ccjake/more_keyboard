@@ -17,7 +17,8 @@ class SyncApp {
   // the process goes on. `words` may be null; it must outlive the app.
   explicit SyncApp(std::wstring folder, WordStore* words = nullptr);
   ~SyncApp();
-  bool dialogMessage(MSG& msg);  // keys in the pairing window; true: already handled
+  void showSettings();           // create or bring the settings window to the front
+  bool dialogMessage(MSG& msg);  // keys in the pairing and settings windows; true: already handled
   SyncApp(const SyncApp&) = delete;
   SyncApp& operator=(const SyncApp&) = delete;
 
