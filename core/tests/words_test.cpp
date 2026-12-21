@@ -336,6 +336,18 @@ void engineWords(const std::string& dir) {
   check(rank(r, "单") == 0, "used twice: first", r);
   check(std::count_if(r.begin(), r.end(), [](const Candidate& c) { return c.text == "单"; }) == 1, "no duplicate", r);
 
+  // A word learned for the start of the input does not move before whole-input words.
+  w.learn(zh("你", "ni"), 1010);
+  w.learn(zh("你", "ni"), 1011);
+  w.learn(zh("你", "ni"), 1012);
+  e.setUserWords(w);
+  r = e.query("ni");
+  check(rank(r, "你") == 0, "learned single character first for its own syllable", r);
+  r = e.query("nihao");
+  check(rank(r, "你好") == 0 && rank(r, "你") > rank(r, "你好"), "whole-input word stays before a learned start", r);
+  w.remove(zh("你", "ni"), 1013);
+  e.setUserWords(w);
+
   // A German word typed as it is.
   w.learn(de("Kaffeeklatsch", "kaffeeklatsch"), 1003);
   e.setUserWords(w);

@@ -450,6 +450,9 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit) 
       p.weight = it->second.weight;
       p.stamp = it->second.stamp;
       const bool whole = h.cand.consumed == input.size();
+      // A word that covers only the start of the input keeps its own place:
+      // what was learned must not push it before candidates for the whole input.
+      if (!whole) continue;
       const bool inDict = dictKeys.count(id) != 0;
       if (h.cand.lang == Lang::German) {
         p.want = h.germanExact ? 0 : 2;
