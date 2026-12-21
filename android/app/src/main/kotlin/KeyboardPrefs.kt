@@ -93,6 +93,10 @@ object KeyboardPrefs {
         prefs(context).edit().putString(KEY_RECENT, next.joinToString("\n")).commit()
     }
 
+    fun clearRecentEmoji(context: Context) {
+        prefs(context).edit().remove(KEY_RECENT).commit()
+    }
+
     private fun writeActions(context: Context, actions: Map<Char, ModifierAction>) {
         val editor = prefs(context).edit()
         editor.putBoolean(KEY_MODIFIER_SET, true)

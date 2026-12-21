@@ -51,12 +51,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private val numberPage = LinearLayout(context)
     private val emojiPage = LinearLayout(context)
     private val emojiTabs = LinearLayout(context)
-    private val emojiTabScroll = HorizontalScrollView(context)
     private val emojiGrid = LinearLayout(context)
     private val emojiGridScroll = ScrollView(context)
     private val emojiBottom = LinearLayout(context)
     private val letterKeys = ArrayList<KeyView>()
     private val emojiTabViews = ArrayList<TextView>()
+    private val emojiSections = ArrayList<EmojiSection>()
     private val insetPad = View(context)
     private var modifierKey: KeyView? = null
 
@@ -190,7 +190,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         refreshKeyLooks(symbolPage2)
         refreshKeyLooks(numberPage)
         refreshKeyLooks(emojiPage)
-        if (page == Page.Emoji) rebuildEmojiGrid()
+        styleEmojiHeaders()
         styleEmojiTabs()
         for (i in candidateViews.indices) {
             if (candidateViews[i].visibility == VISIBLE) styleCandidate(candidateViews[i], i == 0)
@@ -322,14 +322,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     private fun buildEmojiPage() {
         emojiPage.orientation = VERTICAL
-        emojiTabScroll.isHorizontalScrollBarEnabled = false
-        emojiTabScroll.isFillViewport = true
         emojiTabs.orientation = HORIZONTAL
         emojiTabs.gravity = Gravity.CENTER_VERTICAL
-        emojiTabScroll.addView(
-            emojiTabs,
-            ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT),
-        )
         addEmojiTab(EmojiData.RECENT_ICON, R.string.emoji_recent, 0)
         for (i in EmojiData.CATEGORIES.indices) {
             addEmojiTab(EmojiData.CATEGORIES[i].icon, CATEGORY_NAMES[i], i + 1)
@@ -340,6 +334,9 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             emojiGrid,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
         )
+        emojiGridScroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            markEmojiTabForScroll(scrollY)
+        }
         emojiBottom.orientation = HORIZONTAL
         emojiBottom.isMotionEventSplittingEnabled = true
         val lettersKey = addSpecial(emojiBottom, Special.Letters, 1.4f)
@@ -347,7 +344,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         refreshKey(lettersKey)
         addSpecial(emojiBottom, Special.Space, 3.6f)
         addSpecial(emojiBottom, Special.Backspace, 1.4f)
-        emojiPage.addView(emojiTabScroll, LayoutParams(LayoutParams.MATCH_PARENT, keyHeight))
+        emojiPage.addView(emojiTabs, LayoutParams(LayoutParams.MATCH_PARENT, keyHeight))
         emojiPage.addView(emojiGridScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         emojiPage.addView(emojiBottom, LayoutParams(LayoutParams.MATCH_PARENT, keyHeight))
     }
@@ -357,17 +354,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         tab.gravity = Gravity.CENTER
         tab.text = icon
         tab.contentDescription = context.getString(description)
-        tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-        tab.setPadding(dp(10), 0, dp(10), 0)
+        tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
         tab.isClickable = true
         tab.isFocusable = true
         tab.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-        tab.setOnClickListener {
-            emojiCategory = category
-            rebuildEmojiGrid()
-            styleEmojiTabs()
-        }
-        emojiTabs.addView(tab, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        tab.setOnClickListener { scrollEmojiTo(category) }
+        emojiTabs.addView(tab, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         emojiTabViews.add(tab)
     }
 
@@ -462,19 +454,47 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         val pageParams = emojiPage.layoutParams
         pageParams.height = keyHeight * 4
         emojiPage.layoutParams = pageParams
-        val tabParams = emojiTabScroll.layoutParams
-        tabParams.height = keyHeight
-        emojiTabScroll.layoutParams = tabParams
+        // Slim tab and bottom rows leave the emoji grid as much room as possible.
+        val tabParams = emojiTabs.layoutParams
+        tabParams.height = dp(EMOJI_TAB_DP)
+        emojiTabs.layoutParams = tabParams
+        val bottomHeight = minOf(keyHeight, dp(EMOJI_BOTTOM_DP))
         val bottomParams = emojiBottom.layoutParams
-        bottomParams.height = keyHeight
+        bottomParams.height = bottomHeight
         emojiBottom.layoutParams = bottomParams
-        updateKeyHeights(emojiBottom)
-        updateKeyHeights(emojiGrid)
+        for (i in 0 until emojiBottom.childCount) {
+            val child = emojiBottom.getChildAt(i)
+            val params = child.layoutParams
+            params.height = bottomHeight
+            child.layoutParams = params
+        }
     }
 
     private fun rebuildEmojiGrid() {
         emojiGrid.removeAllViews()
-        val items = emojiItems()
+        emojiSections.clear()
+        if (recentEmoji.isNotEmpty()) {
+            addEmojiSection(0, context.getString(R.string.emoji_recent), recentEmoji)
+        }
+        for (i in EmojiData.CATEGORIES.indices) {
+            addEmojiSection(i + 1, context.getString(CATEGORY_NAMES[i]), EmojiData.CATEGORIES[i].emoji.toList())
+        }
+        emojiGridScroll.scrollTo(0, 0)
+        markEmojiTabForScroll(0)
+    }
+
+    private fun addEmojiSection(category: Int, title: String, items: List<String>) {
+        val header = TextView(context)
+        header.text = title
+        header.gravity = Gravity.CENTER_VERTICAL
+        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        header.setPadding(dp(8), 0, 0, 0)
+        header.isClickable = false
+        header.isFocusable = false
+        styleEmojiHeader(header)
+        emojiGrid.addView(header, LayoutParams(LayoutParams.MATCH_PARENT, dp(EMOJI_HEADER_DP)))
+        emojiSections.add(EmojiSection(category, header))
+        val rowHeight = dp(EMOJI_ROW_DP)
         var index = 0
         while (index < items.size) {
             val row = LinearLayout(context)
@@ -485,24 +505,57 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                 val key = KeyView(context)
                 key.kind = Kind.Emoji
                 key.emoji = items[i]
-                key.layoutParams = LayoutParams(0, keyHeight, 1f)
+                key.layoutParams = LayoutParams(0, rowHeight, 1f)
                 bindKey(key)
                 row.addView(key)
             }
             for (i in end until index + EMOJI_COLUMNS) {
                 val spacer = View(context)
-                row.addView(spacer, LayoutParams(0, keyHeight, 1f))
+                row.addView(spacer, LayoutParams(0, rowHeight, 1f))
             }
-            emojiGrid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, keyHeight))
+            emojiGrid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, rowHeight))
             index += EMOJI_COLUMNS
         }
-        emojiGridScroll.scrollTo(0, 0)
     }
 
-    private fun emojiItems(): List<String> {
-        if (emojiCategory == 0) return recentEmoji
-        val category = EmojiData.CATEGORIES.getOrNull(emojiCategory - 1) ?: return emptyList()
-        return category.emoji.toList()
+    private fun scrollEmojiTo(category: Int) {
+        val header = emojiSections.firstOrNull { it.category == category }?.header
+        if (header != null) {
+            emojiCategory = category
+            emojiGridScroll.scrollTo(0, header.top)
+            if (header.height == 0) {
+                emojiGridScroll.post { emojiGridScroll.scrollTo(0, header.top) }
+            }
+        } else {
+            emojiGridScroll.scrollTo(0, 0)
+            emojiCategory = emojiSections.firstOrNull()?.category ?: 1
+        }
+        styleEmojiTabs()
+    }
+
+    private fun markEmojiTabForScroll(scrollY: Int) {
+        if (emojiSections.isEmpty()) return
+        var selected = emojiSections[0].category
+        for (section in emojiSections) {
+            // Headers not laid out yet all sit at 0; they must not win at the top.
+            if (section.header.height == 0) break
+            if (section.header.top <= scrollY + dp(2)) selected = section.category
+        }
+        if (emojiCategory != selected) {
+            emojiCategory = selected
+            styleEmojiTabs()
+        }
+    }
+
+    private fun styleEmojiHeaders() {
+        for (section in emojiSections) {
+            val header = section.header
+            if (header is TextView) styleEmojiHeader(header)
+        }
+    }
+
+    private fun styleEmojiHeader(header: TextView) {
+        header.setTextColor(if (night) 0xFFB0B0B0.toInt() else 0xFF888888.toInt())
     }
 
     private fun styleEmojiTabs() {
@@ -525,7 +578,6 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         KeyboardPrefs.rememberEmoji(context, text)
         recentEmoji = KeyboardPrefs.recentEmoji(context)
         listener?.onEmoji(text)
-        if (page == Page.Emoji && emojiCategory == 0) rebuildEmojiGrid()
     }
 
     private fun refreshLetterLabels() {
@@ -892,6 +944,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    private class EmojiSection(val category: Int, val header: View)
+
     internal enum class Page { Letters, Symbols1, Symbols2, Numbers, Emoji }
     internal enum class Shift { Off, Once, Locked }
     internal enum class Kind { Letter, Char, Special, Emoji }
@@ -1161,6 +1215,10 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         const val SWIPE_ARM_DP = 40
         const val SYMBOL_SWIPE_ARM_DP = 28
         const val EMOJI_COLUMNS = 8
+        const val EMOJI_ROW_DP = 44
+        const val EMOJI_TAB_DP = 36
+        const val EMOJI_BOTTOM_DP = 44
+        const val EMOJI_HEADER_DP = 20
         val CATEGORY_NAMES = intArrayOf(
             R.string.emoji_smileys,
             R.string.emoji_people,

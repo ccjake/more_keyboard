@@ -487,8 +487,17 @@ class KeyboardTest {
 
     @Test
     fun emojiPage() {
+        KeyboardPrefs.clearRecentEmoji(instrumentation.targetContext)
         tap("表情")
-        tap("笑脸")  // other tests may have filled the recent ones
+        // All emoji are on one scrolling page: the smileys show right away, below the recent ones.
+        find("😀")  // waits for the page
+        find("😂")
+        // A tab scrolls to its category.
+        tap("动物")
+        tap("🐶")
+        expect("🐶")
+        tap("删除")
+        tap("笑脸")
         tap("😀")
         expect("😀")
         tap("😀")
@@ -499,7 +508,7 @@ class KeyboardTest {
         // Used ones come first next time.
         tap("表情")
         assertNotNull(key("最近"))
-        assertNotNull(key("😀"))
+        find("😀")  // waits for the page
         tap("字母")
         type("a")
         expect("😀a")
