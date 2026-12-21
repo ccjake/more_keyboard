@@ -2,7 +2,7 @@ add_library(mk_ipc STATIC ipc/protocol.cpp ipc/client.cpp ipc/server.cpp)
 target_include_directories(mk_ipc PUBLIC ipc)
 target_link_libraries(mk_ipc PUBLIC mk_core PRIVATE advapi32)
 
-add_executable(mk_server WIN32 server/main.cpp server/sync_app.cpp tsf/more_keyboard.rc)
+add_executable(mk_server WIN32 server/main.cpp server/sync_app.cpp server/mk_server.rc)
 target_link_libraries(mk_server PRIVATE mk_ipc mk_sync_win)
 
 add_executable(mk_ipc_test tests/ipc_test.cpp)

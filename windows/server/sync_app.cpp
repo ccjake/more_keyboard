@@ -74,6 +74,7 @@ constexpr UINT kSetSyncHint = 710;
 constexpr UINT kSetSelf = 711;
 constexpr UINT kSetGroupBox = 712;
 constexpr UINT kSetAddBox = 713;
+constexpr UINT kSetTray = 714;    // checkbox: icon in the notification area
 constexpr DWORD kSettingsRefreshMs = 3000;
 constexpr DWORD kRefreshMs = 60000;
 constexpr DWORD kNetGapMs = 5000;
@@ -188,6 +189,7 @@ struct SyncApp::Impl {
   HWND settingsHwnd = nullptr;
   UINT taskbarCreated = 0;
   bool iconAdded = false;
+  bool trayOn = false;
   bool syncOn = false;
   bool syncWordsOn = true;
   bool classRegistered = false;
@@ -233,6 +235,20 @@ struct SyncApp::Impl {
     WritePrivateProfileStringW(L"more_keyboard", L"sync", on ? L"1" : L"0", settingsPath.c_str());
   }
 
+  bool readTraySetting() const {  // off at first: the candidate bar has a settings button
+    return GetPrivateProfileIntW(L"more_keyboard", L"tray", 0, settingsPath.c_str()) != 0;
+  }
+
+  void setTray(bool on) {
+    trayOn = on;
+    WritePrivateProfileStringW(L"more_keyboard", L"tray", on ? L"1" : L"0", settingsPath.c_str());
+    if (on) {
+      if (!iconAdded) addIcon();
+    } else {
+      removeIcon();
+    }
+  }
+
   bool readSyncWordsSetting() const {
     return GetPrivateProfileIntW(L"more_keyboard", L"sync_words", 1, settingsPath.c_str()) != 0;
   }
@@ -267,14 +283,17 @@ struct SyncApp::Impl {
   }
 
   bool addIcon() {
-    if (hwnd == nullptr) return false;
+    if (hwnd == nullptr || !trayOn) return false;
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
     nid.hWnd = hwnd;
     nid.uID = kTrayId;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = kTrayMsg;
-    nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    nid.hIcon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                              GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                              LR_DEFAULTCOLOR | LR_SHARED));
+    if (nid.hIcon == nullptr) nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     wcsncpy_s(nid.szTip, L"more_keyboard", _TRUNCATE);
     if (Shell_NotifyIconW(NIM_ADD, &nid) == FALSE) {
       iconAdded = false;
@@ -669,7 +688,7 @@ struct SyncApp::Impl {
                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
     const int w = scale(420, settingsDpi);
-    const int h = scale(520, settingsDpi);
+    const int h = scale(548, settingsDpi);
     RECT rc{0, 0, w, h};
     AdjustWindowRectExForDpi(&rc, static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_STYLE)), FALSE,
                              static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_EXSTYLE)), settingsDpi);
@@ -707,26 +726,27 @@ struct SyncApp::Impl {
     move(kSetWords, pad, scale(72, settingsDpi), scale(200, settingsDpi), scale(22, settingsDpi));
     move(kSetSelf, pad + scale(200, settingsDpi), scale(72, settingsDpi), inner - scale(200, settingsDpi),
          scale(22, settingsDpi));
-    move(kSetGroupBox, scale(12, settingsDpi), scale(102, settingsDpi), w - scale(24, settingsDpi),
+    move(kSetTray, pad, scale(100, settingsDpi), inner, scale(22, settingsDpi));
+    move(kSetGroupBox, scale(12, settingsDpi), scale(130, settingsDpi), w - scale(24, settingsDpi),
          scale(168, settingsDpi));
-    move(kSetMembers, pad + scale(8, settingsDpi), scale(124, settingsDpi), inner - scale(16, settingsDpi),
+    move(kSetMembers, pad + scale(8, settingsDpi), scale(152, settingsDpi), inner - scale(16, settingsDpi),
          scale(96, settingsDpi));
-    move(kSetRemove, pad + scale(8, settingsDpi), scale(228, settingsDpi), scale(120, settingsDpi),
+    move(kSetRemove, pad + scale(8, settingsDpi), scale(256, settingsDpi), scale(120, settingsDpi),
          scale(28, settingsDpi));
-    move(kSetLeave, pad + scale(136, settingsDpi), scale(228, settingsDpi), scale(120, settingsDpi),
+    move(kSetLeave, pad + scale(136, settingsDpi), scale(256, settingsDpi), scale(120, settingsDpi),
          scale(28, settingsDpi));
-    move(kSetAddBox, scale(12, settingsDpi), scale(278, settingsDpi), w - scale(24, settingsDpi),
+    move(kSetAddBox, scale(12, settingsDpi), scale(306, settingsDpi), w - scale(24, settingsDpi),
          scale(176, settingsDpi));
-    move(kSetFound, pad + scale(8, settingsDpi), scale(300, settingsDpi), inner - scale(16, settingsDpi),
+    move(kSetFound, pad + scale(8, settingsDpi), scale(328, settingsDpi), inner - scale(16, settingsDpi),
          scale(72, settingsDpi));
-    move(kSetPair, pad + scale(8, settingsDpi), scale(380, settingsDpi), scale(80, settingsDpi),
+    move(kSetPair, pad + scale(8, settingsDpi), scale(408, settingsDpi), scale(80, settingsDpi),
          scale(28, settingsDpi));
-    move(kSetAllow, pad + scale(96, settingsDpi), scale(380, settingsDpi), scale(160, settingsDpi),
+    move(kSetAllow, pad + scale(96, settingsDpi), scale(408, settingsDpi), scale(160, settingsDpi),
          scale(28, settingsDpi));
-    move(kSetHint, pad + scale(8, settingsDpi), scale(414, settingsDpi), inner - scale(16, settingsDpi),
+    move(kSetHint, pad + scale(8, settingsDpi), scale(442, settingsDpi), inner - scale(16, settingsDpi),
          scale(32, settingsDpi));
-    move(kSetStatus, pad, scale(464, settingsDpi), inner - scale(96, settingsDpi), scale(36, settingsDpi));
-    move(IDCANCEL, w - pad - scale(80, settingsDpi), scale(468, settingsDpi), scale(80, settingsDpi),
+    move(kSetStatus, pad, scale(492, settingsDpi), inner - scale(96, settingsDpi), scale(36, settingsDpi));
+    move(IDCANCEL, w - pad - scale(80, settingsDpi), scale(496, settingsDpi), scale(80, settingsDpi),
          scale(28, settingsDpi));
   }
 
@@ -748,6 +768,7 @@ struct SyncApp::Impl {
     if (settingsHwnd == nullptr) return;
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetSync), syncOn ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetWords), syncWordsOn ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(settingsHwnd, static_cast<int>(kSetTray), trayOn ? BST_CHECKED : BST_UNCHECKED);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetWords)), syncOn ? TRUE : FALSE);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetAllow)), syncOn ? TRUE : FALSE);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetFound)), syncOn ? TRUE : FALSE);
@@ -830,6 +851,7 @@ struct SyncApp::Impl {
     makeChild(L"STATIC", L"同一 Wi-Fi 下，设备组里的设备互相同步复制的文字。", SS_LEFT | SS_NOPREFIX, kSetSyncHint);
     makeChild(L"BUTTON", L"同步学到的词", WS_TABSTOP | BS_AUTOCHECKBOX, kSetWords);
     makeChild(L"STATIC", L"", SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS, kSetSelf);
+    makeChild(L"BUTTON", L"在任务栏右下角显示图标", WS_TABSTOP | BS_AUTOCHECKBOX, kSetTray);
     makeChild(L"LISTBOX", L"", WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, kSetMembers);
     makeChild(L"BUTTON", L"移出设备组", WS_TABSTOP | BS_PUSHBUTTON, kSetRemove);
     makeChild(L"BUTTON", L"离开设备组", WS_TABSTOP | BS_PUSHBUTTON, kSetLeave);
@@ -856,6 +878,11 @@ struct SyncApp::Impl {
     if (id == kSetSync && code == BN_CLICKED) {
       const bool want = SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetSync), BM_GETCHECK, 0, 0) == BST_CHECKED;
       setSync(want);
+      refreshSettings();
+      return;
+    }
+    if (id == kSetTray && code == BN_CLICKED) {
+      setTray(SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetTray), BM_GETCHECK, 0, 0) == BST_CHECKED);
       refreshSettings();
       return;
     }
@@ -1280,6 +1307,7 @@ SyncApp::SyncApp(std::wstring folder, WordStore* words) {
     impl_->hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kWndClass, L"more_keyboard", WS_POPUP, 0, 0, 0, 0,
                                   nullptr, nullptr, GetModuleHandleW(nullptr), impl_.get());
     if (impl_->hwnd == nullptr) return;
+    impl_->trayOn = impl_->readTraySetting();
     impl_->addIcon();
     SetTimer(impl_->hwnd, kTimerRefresh, kRefreshMs, nullptr);
     NotifyIpInterfaceChange(AF_INET, Impl::ipChanged, impl_.get(), FALSE, &impl_->ipNotify);

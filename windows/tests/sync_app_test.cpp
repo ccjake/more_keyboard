@@ -117,6 +117,14 @@ int main(int argc, char** argv) {
     if (argc > 3) picture(s, argv[3]);
     app.showSettings();
     check(i.settingsHwnd == s && IsWindow(s), "only one settings window");
+    check(!i.trayOn && !i.iconAdded && SendDlgItemMessageW(s, mk::win::kSetTray, BM_GETCHECK, 0, 0) == BST_UNCHECKED,
+          "no tray icon at first");
+    SendDlgItemMessageW(s, mk::win::kSetTray, BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(s, WM_COMMAND, MAKEWPARAM(mk::win::kSetTray, BN_CLICKED), reinterpret_cast<LPARAM>(GetDlgItem(s, mk::win::kSetTray)));
+    check(i.trayOn && i.readTraySetting(), "tray icon switched on and stored");
+    SendDlgItemMessageW(s, mk::win::kSetTray, BM_SETCHECK, BST_UNCHECKED, 0);
+    SendMessageW(s, WM_COMMAND, MAKEWPARAM(mk::win::kSetTray, BN_CLICKED), reinterpret_cast<LPARAM>(GetDlgItem(s, mk::win::kSetTray)));
+    check(!i.trayOn && !i.iconAdded && !i.readTraySetting(), "tray icon switched off again");
 
     // A node that does not run takes the answers.
     i.crypto = mk::win::makeCrypto();
