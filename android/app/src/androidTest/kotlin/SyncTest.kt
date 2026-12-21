@@ -379,6 +379,43 @@ class SyncTest {
     }
 
     @Test
+    fun catchUp() {
+        val a = Side("a").start()
+        val b = Side("b").start()
+        pair(a, b)
+        waitConnected(a, b)
+        a.node.localText("vorher", false)
+        waitFor("text") { b.texts.toList() == listOf("vorher") }
+
+        fun away(copy: () -> Unit) {
+            b.node.stop()
+            waitFor("loss") { a.node.connected().isEmpty() }
+            copy()
+            b.start()
+            a.node.deviceFound(b.found())
+            b.node.deviceFound(a.found())
+            waitConnected(a, b)
+            SystemClock.sleep(3500)  // the delayed attempt of the larger id
+            waitConnected(a, b)
+        }
+
+        away { a.node.localText("verpasst", false) }
+        waitFor("the missed copy arrives") { b.texts.lastOrNull() == "verpasst" }
+        SystemClock.sleep(200)
+        assertEquals("once", listOf("vorher", "verpasst"), b.texts.toList())
+        assertTrue("nothing comes back", a.texts.isEmpty())
+
+        away { }
+        SystemClock.sleep(300)
+        assertEquals("nothing again without a new copy", 2, b.texts.size)
+
+        away { a.node.localText("geheim", true) }
+        SystemClock.sleep(300)
+        assertEquals("nothing sensitive", 2, b.texts.size)
+        b.node.stop()
+    }
+
+    @Test
     fun strangersAndStop() {
         val a = Side("a").start()
         val b = Side("b").start()

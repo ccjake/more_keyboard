@@ -123,13 +123,19 @@ class Channel {
 // Decides what is passed on, so that two devices never send a text back and forth.
 class ClipboardGate {
  public:
-  // The user copied something here. True: send it.
-  bool onLocal(std::string_view text, bool sensitive);
+  // The user copied something here. True: send it to every ready connection.
+  // `missed`: the members without a ready connection now; catchUp gives them the text later.
+  bool onLocal(std::string_view text, bool sensitive, std::vector<std::string> missed = {});
   // A text arrived. True: put it on the clipboard.
   bool onRemote(std::string_view text);
+  // A connection to `peer` became ready. Not empty: the text the user copied here while
+  // `peer` was away, still the newest; send it. Only once, and only for the newest copy:
+  // a newer copy here, a sensitive one or a text from another device cancels it.
+  std::string catchUp(const std::string& peer);
 
  private:
   std::string current_;  // what both clipboards hold, as far as known
+  std::vector<std::string> missed_;  // members that have not got current_, a local copy
 };
 
 }  // namespace mk::sync

@@ -48,7 +48,10 @@ internal object NativeSync {
     external fun destroy(channel: Long)
 
     external fun createGate(): Long
-    external fun onLocal(gate: Long, text: ByteArray, sensitive: Boolean): Boolean
+    /** [missed]: the ids of the members without a ready connection, one after the other. */
+    external fun onLocal(gate: Long, text: ByteArray, sensitive: Boolean, missed: ByteArray): Boolean
     external fun onRemote(gate: Long, text: ByteArray): Boolean
+    /** Empty, or the text copied here that [peer] missed while it was away. */
+    external fun catchUp(gate: Long, peer: ByteArray): ByteArray
     external fun destroyGate(gate: Long)
 }

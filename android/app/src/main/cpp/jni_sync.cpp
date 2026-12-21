@@ -414,13 +414,18 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_NativeSync
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_onLocal(
-    JNIEnv* env, jclass, jlong gate, jbyteArray text, jboolean sensitive) {
+    JNIEnv* env, jclass, jlong gate, jbyteArray text, jboolean sensitive, jbyteArray missed) {
   try {
     std::string plain;
     if (!fromJavaBytes(env, text, plain)) return JNI_FALSE;
+    // missed: the device ids (32 characters each) one after the other.
+    std::string joined;
+    if (missed != nullptr && !fromJavaBytes(env, missed, joined)) joined.clear();
+    std::vector<std::string> ids;
+    for (std::size_t at = 0; at + 32 <= joined.size(); at += 32) ids.push_back(joined.substr(at, 32));
     std::lock_guard<std::mutex> lock(g_mutex);
     mk::sync::ClipboardGate* holder = findGate(gate);
-    const bool send = holder != nullptr && holder->onLocal(plain, sensitive == JNI_TRUE);
+    const bool send = holder != nullptr && holder->onLocal(plain, sensitive == JNI_TRUE, std::move(ids));
     if (!plain.empty()) wipeRaw(&plain[0], plain.size());
     return send ? JNI_TRUE : JNI_FALSE;
   } catch (...) {
@@ -441,6 +446,29 @@ extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeS
     return put ? JNI_TRUE : JNI_FALSE;
   } catch (...) {
     return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_catchUp(JNIEnv* env, jclass,
+                                                                                            jlong gate,
+                                                                                            jbyteArray peer) {
+  try {
+    std::string id;
+    if (!fromJavaBytes(env, peer, id)) return emptyOutput(env);
+    std::string text;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      mk::sync::ClipboardGate* holder = findGate(gate);
+      if (holder != nullptr) text = holder->catchUp(id);
+    }
+    if (text.empty()) return emptyOutput(env);
+    mk::sync::Bytes bytes(text.begin(), text.end());
+    wipeRaw(&text[0], text.size());
+    jbyteArray array = toJavaBytes(env, bytes);
+    wipeBytes(bytes);
+    return array != nullptr ? array : emptyOutput(env);
+  } catch (...) {
+    return emptyOutput(env);
   }
 }
 

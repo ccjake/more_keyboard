@@ -919,16 +919,19 @@ bool Channel::words() const {
 
 bool Channel::silent() const { return impl_ && !impl_->receivedAny; }
 
-bool ClipboardGate::onLocal(std::string_view text, bool sensitive) {
+bool ClipboardGate::onLocal(std::string_view text, bool sensitive, std::vector<std::string> missed) {
   try {
     if (sensitive) {
       current_.clear();
+      missed_.clear();
       return false;
     }
     if (!usableText(text) || text == current_) return false;
     current_.assign(text.begin(), text.end());
+    missed_ = std::move(missed);
     return true;
   } catch (...) {
+    missed_.clear();
     return false;
   }
 }
@@ -937,10 +940,23 @@ bool ClipboardGate::onRemote(std::string_view text) {
   try {
     if (!usableText(text) || text == current_) return false;
     current_.assign(text.begin(), text.end());
+    missed_.clear();
     return true;
   } catch (...) {
     return false;
   }
+}
+
+std::string ClipboardGate::catchUp(const std::string& peer) {
+  try {
+    for (auto it = missed_.begin(); it != missed_.end(); ++it) {
+      if (*it != peer) continue;
+      missed_.erase(it);
+      return current_;
+    }
+  } catch (...) {
+  }
+  return {};
 }
 
 }  // namespace mk::sync

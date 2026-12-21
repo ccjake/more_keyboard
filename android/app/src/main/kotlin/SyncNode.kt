@@ -525,6 +525,15 @@ class SyncNode(
             wipe(message)
         }
 
+        /** What the user copied here while this device was away. */
+        fun sendCatchUp(conn: Conn) {
+            if (gate == 0L || conn.closed || !conn.ready || conn.native == 0L || conn.peerId.isEmpty()) return
+            val text = NativeSync.catchUp(gate, utf8(conn.peerId))
+            if (text.isEmpty()) return
+            handleOutput(conn, NativeSync.sendText(conn.native, text))
+            wipe(text)
+        }
+
         fun sendPendingToReady(except: Conn?) {
             if (!syncWords || words == null) return
             for (conn in conns) {
@@ -647,6 +656,7 @@ class SyncNode(
                         if (conn.closed) return
                         if (conn.pairingId != 0L) finishPairing(conn.pairingId, conn.pairedSaved)
                         sendPending(conn)
+                        sendCatchUp(conn)
                         notifyDevices()
                     }
                     3 -> {
@@ -976,7 +986,8 @@ class SyncNode(
                 }
                 is Command.Local -> {
                     val bytes = utf8(command.text)
-                    if (gate != 0L && NativeSync.onLocal(gate, bytes, command.sensitive)) {
+                    val missed = store.members().filter { !hasReady(it.id) }.joinToString("") { it.id }
+                    if (gate != 0L && NativeSync.onLocal(gate, bytes, command.sensitive, utf8(missed))) {
                         for (conn in conns) {
                             if (conn.closed || !conn.ready || conn.native == 0L) continue
                             handleOutput(conn, NativeSync.sendText(conn.native, bytes))

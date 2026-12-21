@@ -441,6 +441,22 @@ void gate() {
     if (to->onRemote(text) && to->onLocal(text, false)) queue.push_back({to == &a ? &b : &a, text});
   }
   check(sent == 1, "no endless exchange");
+
+  // A member that was away gets the newest local copy once when it comes back.
+  ClipboardGate c;
+  check(c.catchUp("p").empty(), "nothing to catch up at first");
+  check(c.onLocal("neu", false, {"p", "q"}), "a copy while p and q are away");
+  check(c.catchUp("x").empty(), "only the members that missed it");
+  check(c.catchUp("p") == "neu" && c.catchUp("p").empty(), "p gets it once");
+  check(!c.onLocal("neu", false, {}) && c.catchUp("q") == "neu", "the same copy again keeps it for q");
+  check(c.onLocal("neuer", false, {"p"}) && c.catchUp("q").empty() && c.catchUp("p") == "neuer",
+        "a newer copy replaces the older one");
+  check(c.onLocal("eins", false, {"p"}) && c.onRemote("fremd") && c.catchUp("p").empty(),
+        "a text from another device is newer");
+  check(c.onLocal("zwei", false, {"p"}) && !c.onLocal("geheim", true, {"p"}) && c.catchUp("p").empty(),
+        "a sensitive copy is never caught up, nor the one before it");
+  check(c.onLocal("drei", false, {"p"}) && !c.onRemote("drei") && c.catchUp("p") == "drei",
+        "the same text back from another device keeps it");
 }
 
 std::string id(int n) {
