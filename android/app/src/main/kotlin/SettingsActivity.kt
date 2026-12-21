@@ -3,29 +3,26 @@ package io.github.ccjake.morekeyboard
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RectF
+import android.content.SharedPreferences
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
-import kotlin.math.roundToInt
 
 class SettingsActivity : Activity() {
     private lateinit var heightLabel: TextView
     private lateinit var preview: KeyboardPreview
     private var heightPercent = 100
-    private var dragStartPercent = 100
-    private var dragStartY = 0f
 
     private var page = PAGE_MAIN
     private var heightEntry: LinearLayout? = null
@@ -38,8 +35,16 @@ class SettingsActivity : Activity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setPadding(pad, pad, pad, pad)
+        if (page == PAGE_HEIGHT) {
+            buildHeightPage(root)
+            val frame = android.widget.FrameLayout(this)
+            frame.fitsSystemWindows = true
+            frame.addView(root)
+            refreshFromPrefs()
+            setContentView(frame)
+            return
+        }
         when (page) {
-            PAGE_HEIGHT -> buildHeightPage(root)
             PAGE_MODIFIER -> buildModifierPage(root)
             else -> buildMainPage(root)
         }
@@ -119,6 +124,15 @@ class SettingsActivity : Activity() {
         return row
     }
 
+    private var heightField: EditText? = null
+    private val heightListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == KeyboardPrefs.KEY_HEIGHT) refreshFromPrefs()
+    }
+
+    /**
+     * The real keyboard, at the bottom where it always is: the field below asks it for the
+     * bar above its keys, and dragging that bar changes the height.
+     */
     private fun buildHeightPage(root: LinearLayout) {
         title = getString(R.string.settings_height_title)
         root.addView(note(R.string.settings_height_note))
@@ -126,25 +140,39 @@ class SettingsActivity : Activity() {
         heightRow.orientation = LinearLayout.HORIZONTAL
         heightRow.gravity = Gravity.CENTER_VERTICAL
         heightLabel = TextView(this)
+        heightLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
         heightLabel.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         val resetHeight = Button(this)
         resetHeight.text = getString(R.string.settings_reset)
         resetHeight.setOnClickListener {
             KeyboardPrefs.setKeyHeightPercent(this, 100)
-            applyHeight(100)
+            heightField?.let { field -> getSystemService(InputMethodManager::class.java).restartInput(field) }
         }
         heightRow.addView(heightLabel)
         heightRow.addView(resetHeight)
         root.addView(heightRow)
 
-        val handle = HeightHandle(this)
-        handle.contentDescription = getString(R.string.settings_height_handle)
-        handle.layoutParams = LinearLayout.LayoutParams(
+        root.addView(View(this), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val field = EditText(this)
+        field.hint = getString(R.string.settings_height_field)
+        field.privateImeOptions = KeyboardPrefs.RESIZE_FIELD
+        field.layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            (28 * resources.displayMetrics.density).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
         )
-        root.addView(handle)
-        addPreview(root, clickable = false)
+        root.addView(field)
+        heightField = field
+        window.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
+        field.requestFocus()
+        KeyboardPrefs.prefs(this).registerOnSharedPreferenceChangeListener(heightListener)
+    }
+
+    override fun onDestroy() {
+        KeyboardPrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(heightListener)
+        super.onDestroy()
     }
 
     private fun buildModifierPage(root: LinearLayout) {
@@ -187,21 +215,18 @@ class SettingsActivity : Activity() {
     private fun refreshFromPrefs() {
         heightPercent = KeyboardPrefs.keyHeightPercent(this)
         (heightEntry?.getChildAt(0) as? TextView)?.text = getString(R.string.settings_height_entry, heightPercent)
+        if (::heightLabel.isInitialized) {
+            val text = getString(R.string.settings_key_height_value, heightPercent)
+            heightLabel.text = text
+            heightLabel.contentDescription = text
+        }
         if (!previewReady) return
-        if (::heightLabel.isInitialized) applyHeight(heightPercent) else preview.setKeyHeightPercent(heightPercent)
+        preview.setKeyHeightPercent(heightPercent)
         preview.setQwertz(
             KeyboardPrefs.prefs(this).getString(KeyboardPrefs.KEY_LAYOUT, KeyboardPrefs.LAYOUT_QWERTY) ==
                 KeyboardPrefs.LAYOUT_QWERTZ,
         )
         preview.setActions(KeyboardPrefs.modifierActions(this))
-    }
-
-    private fun applyHeight(percent: Int) {
-        heightPercent = percent.coerceIn(KeyboardPrefs.MIN_KEY_HEIGHT, KeyboardPrefs.MAX_KEY_HEIGHT)
-        val text = getString(R.string.settings_key_height_value, heightPercent)
-        heightLabel.text = text
-        heightLabel.contentDescription = text
-        preview.setKeyHeightPercent(heightPercent)
     }
 
     private fun pickAction(letter: Char) {
@@ -288,65 +313,6 @@ class SettingsActivity : Activity() {
 
     private fun pad(): Int = (16 * resources.displayMetrics.density).toInt()
 
-    private fun steppedPercent(raw: Float): Int {
-        val stepped = (raw / HEIGHT_STEP).roundToInt() * HEIGHT_STEP
-        return stepped.coerceIn(KeyboardPrefs.MIN_KEY_HEIGHT, KeyboardPrefs.MAX_KEY_HEIGHT)
-    }
-
-    private inner class HeightHandle(context: android.content.Context) : View(context) {
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val grip = RectF()
-
-        init {
-            isClickable = true
-            isFocusable = true
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-            setWillNotDraw(false)
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val night = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                android.content.res.Configuration.UI_MODE_NIGHT_YES
-            fill.color = if (night) 0xFF2A2A2A.toInt() else 0xFFD5D5D5.toInt()
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
-            val gripWidth = 36 * resources.displayMetrics.density
-            val gripHeight = 4 * resources.displayMetrics.density
-            val left = (width - gripWidth) / 2f
-            val top = (height - gripHeight) / 2f
-            grip.set(left, top, left + gripWidth, top + gripHeight)
-            fill.color = if (night) 0xFFB0B0B0.toInt() else 0xFF666666.toInt()
-            canvas.drawRoundRect(grip, gripHeight / 2f, gripHeight / 2f, fill)
-        }
-
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    parent.requestDisallowInterceptTouchEvent(true)
-                    dragStartY = event.rawY
-                    dragStartPercent = heightPercent
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    parent.requestDisallowInterceptTouchEvent(true)
-                    val dy = event.rawY - dragStartY
-                    val span = 4f * 52f * resources.displayMetrics.density
-                    val raw = dragStartPercent - dy / span * 100f
-                    applyHeight(steppedPercent(raw))
-                    return true
-                }
-                MotionEvent.ACTION_UP -> {
-                    KeyboardPrefs.setKeyHeightPercent(this@SettingsActivity, heightPercent)
-                    return true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    applyHeight(KeyboardPrefs.keyHeightPercent(this@SettingsActivity))
-                    return true
-                }
-            }
-            return super.onTouchEvent(event)
-        }
-    }
-
     companion object {
         const val EXTRA_PAGE = "page"
         const val PAGE_MAIN = "main"
@@ -354,6 +320,5 @@ class SettingsActivity : Activity() {
         const val PAGE_MODIFIER = "modifier"
         private const val ID_QWERTY = 1
         private const val ID_QWERTZ = 2
-        private const val HEIGHT_STEP = 5
     }
 }

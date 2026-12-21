@@ -2,7 +2,11 @@ package io.github.ccjake.morekeyboard
 
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.Rect
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
@@ -29,6 +33,60 @@ class SettingsTest {
         }
         KeyboardPrefs.resetModifierActions(context)
         KeyboardPrefs.setKeyHeightPercent(context, 100)
+        val id = "${context.packageName}/.MoreKeyboardService"
+        shell("ime enable $id")
+        shell("ime set $id")
+        // A test that failed mid-drag may have left a finger down.
+        val now = SystemClock.uptimeMillis()
+        inject(now, MotionEvent.ACTION_CANCEL, 0f, 0f, check = false)
+    }
+
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use {
+            String(it.readBytes())
+        }
+
+    /** A real finger tap in the middle of [v], as the user does it (not performClick). */
+    private fun tapView(v: View) {
+        val at = IntArray(2)
+        instrumentation.runOnMainSync { v.getLocationOnScreen(at) }
+        val x = at[0] + v.width / 2f
+        val y = at[1] + v.height / 2f
+        val down = SystemClock.uptimeMillis()
+        inject(down, MotionEvent.ACTION_DOWN, x, y)
+        inject(down, MotionEvent.ACTION_UP, x, y)
+        instrumentation.waitForIdleSync()
+    }
+
+    /** Bounds of a view in the keyboard window, by its description. */
+    private fun keyboardNode(description: String): Rect? {
+        var found: Rect? = null
+        fun visit(node: AccessibilityNodeInfo?) {
+            if (node == null || found != null) return
+            if (node.isVisibleToUser && node.contentDescription?.toString() == description) {
+                node.refresh()
+                found = Rect().also(node::getBoundsInScreen)
+                return
+            }
+            for (i in 0 until node.childCount) visit(node.getChild(i))
+        }
+        instrumentation.uiAutomation.windows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            .forEach { visit(it.root) }
+        return found
+    }
+
+    private fun inject(down: Long, action: Int, x: Float, y: Float, check: Boolean = true) {
+        val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = 1f; size = 1f })
+        val e = MotionEvent.obtain(
+            down, SystemClock.uptimeMillis(), action, 1, props, coords, 0, 0, 1f, 1f, 0, 0,
+            InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
+        val ok = instrumentation.uiAutomation.injectInputEvent(e, false)
+        if (check) assertTrue(ok)
+        SystemClock.sleep(10)
+        e.recycle()
     }
 
     private fun openPage(page: String) {
@@ -128,45 +186,53 @@ class SettingsTest {
         val q = view("Q：未设置")
         assertNotNull(q)
         scrollTo(q!!)
-        instrumentation.runOnMainSync { q.performClick() }
+        tapView(q)
         clickText("剪切")
         waitFor("q is cut") { KeyboardPrefs.modifierActions(context)['q'] == ModifierAction.Command(Shortcut.Cut) }
         waitFor("key label") { view("Q：剪切") != null }
         // Taking it away again.
-        val cut = view("Q：剪切")!!
-        instrumentation.runOnMainSync { cut.performClick() }
+        tapView(view("Q：剪切")!!)
         clickText("未设置")
         waitFor("q is free") { KeyboardPrefs.modifierActions(context)['q'] == null }
     }
 
     @Test
-    fun dragToChangeTheHeight() {
+    fun dragTheRealKeyboard() {
         openPage(SettingsActivity.PAGE_HEIGHT)
-        val handle = view("拖动调节键盘高度")
-        assertNotNull(handle)
-        scrollTo(handle!!)
-        val sample = view("P：未设置")!!  // plain keys on the height page
-        val before = sample.height
-        val at = IntArray(2)
-        instrumentation.runOnMainSync { handle.getLocationOnScreen(at) }
-        val x = at[0] + handle.width / 2f
-        val y = at[1] + handle.height / 2f
-        val down = SystemClock.uptimeMillis()
-        fun send(action: Int, dy: Float) {
-            val e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y + dy, 0)
-            instrumentation.sendPointerSync(e)
-            e.recycle()
+        // The page opens the keyboard at the bottom, with the bar above its keys.
+        // Wait until the keyboard has slid in: the bar stays put, right above the keys.
+        var last: Rect? = null
+        waitFor("resize bar") {
+            val now = keyboardNode("拖动调节键盘高度")
+            val q = keyboardNode("q")
+            val settled = now != null && q != null && now == last && now.bottom <= q.top
+            last = now
+            if (!settled) SystemClock.sleep(200)
+            settled
         }
-        send(MotionEvent.ACTION_DOWN, 0f)
-        // Drag the top edge of the keyboard up: the keys grow while the finger moves.
-        for (step in 1..10) send(MotionEvent.ACTION_MOVE, -15f * step)
-        instrumentation.waitForIdleSync()
-        assertTrue("keys grow while dragging", view("P：未设置")!!.height > before)
-        assertEquals(100, KeyboardPrefs.keyHeightPercent(context))  // saved only when the finger lifts
-        send(MotionEvent.ACTION_UP, -150f)
+        val bar = last!!
+        val before = keyboardNode("q")!!.height()
+        val x = bar.exactCenterX()
+        val y = bar.exactCenterY()
+        val down = SystemClock.uptimeMillis()
+        inject(down, MotionEvent.ACTION_DOWN, x, y)
+        try {
+            // Drag up: the keys grow while the finger moves.
+            for (step in 1..10) {
+                inject(down, MotionEvent.ACTION_MOVE, x, y - 15f * step)
+                SystemClock.sleep(20)
+            }
+            waitFor("keys grow") { (keyboardNode("q")?.height() ?: 0) > before }
+        } finally {
+            inject(down, MotionEvent.ACTION_UP, x, y - 150f, check = false)
+        }
         waitFor("saved") { KeyboardPrefs.keyHeightPercent(context) > 100 }
         val percent = KeyboardPrefs.keyHeightPercent(context)
         assertTrue("$percent", percent <= KeyboardPrefs.MAX_KEY_HEIGHT && percent % 5 == 0)
-        assertNotNull(view("键盘高度 $percent%"))
+        waitFor("label") { view("键盘高度 $percent%") != null }
+        // Back to the default: the keyboard follows.
+        clickText("恢复默认")
+        waitFor("reset") { KeyboardPrefs.keyHeightPercent(context) == 100 }
+        waitFor("keys back") { keyboardNode("q")?.height() == before }
     }
 }

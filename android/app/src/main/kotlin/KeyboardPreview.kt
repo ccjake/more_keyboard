@@ -102,7 +102,6 @@ internal class KeyboardPreview(context: Context) : LinearLayout(context) {
         key.owner = this
         key.layoutParams = LayoutParams(0, height, weight)
         key.setOnClickListener { onLetterClick?.invoke(letter) }
-        key.isClickable = onLetterClick != null
         row.addView(key)
         keys.add(key)
     }

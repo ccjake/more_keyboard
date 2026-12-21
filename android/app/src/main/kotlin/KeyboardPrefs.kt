@@ -16,6 +16,8 @@ object KeyboardPrefs {
     const val LAYOUT_QWERTY = "qwerty"
     const val LAYOUT_QWERTZ = "qwertz"
     const val KEY_HEIGHT = "key_height"
+    /** privateImeOptions of the field on the height settings page: the keyboard shows its resize bar. */
+    const val RESIZE_FIELD = "io.github.ccjake.morekeyboard.resize"
     const val MIN_KEY_HEIGHT = 70
     const val MAX_KEY_HEIGHT = 140
     const val MAX_RECENT_EMOJI = 32

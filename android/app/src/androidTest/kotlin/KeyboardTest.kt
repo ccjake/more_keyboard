@@ -391,6 +391,8 @@ class KeyboardTest {
     @Test
     fun browserFieldsShowCandidates() {
         // Browsers mark the address bar as URI and search boxes as "no suggestions".
+        // The height bar belongs to the settings page only.
+        assertEquals(null, key("拖动调节键盘高度"))
         useField(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         type("nihao")
         find("你好")

@@ -60,8 +60,8 @@ Windows 和安卓输入法：界面简洁，中文和德语不切换就能混输
 | `KeyboardView.kt` | 键盘和候选栏，不知道输入内容 |
 | `KeyboardPrefs.kt` | 键盘设置：布局、高度、每个字母的修饰键操作、最近表情 |
 | `EmojiData.kt` | 表情页的表情列表 |
-| `SettingsActivity.kt` | 设置界面：主页（布局、设备组入口）和两个二级页「键盘高度」「修饰键功能」，由 `page` 参数决定 |
-| `KeyboardPreview.kt` | 两个二级页里的键盘预览：高度页拖动上边缘调高度，修饰键页点键设功能 |
+| `SettingsActivity.kt` | 设置界面：主页（布局、设备组入口）和两个二级页「键盘高度」「修饰键功能」，由 `page` 参数决定。高度页底部是一个输入框，弹出真正的键盘；输入框的 `privateImeOptions` 为 `KeyboardPrefs.RESIZE_FIELD` 时，键盘在按键上方显示拖动条（`KeyboardView.setResizeMode`），拖动时实时改高度并保存 |
+| `KeyboardPreview.kt` | 修饰键页的键盘预览：点键设功能 |
 | `MoreKeyboardService.kt` | 输入法服务：按键规则、写入编辑框 |
 | `SetupActivity.kt` | 启用、选择输入法和键盘布局 |
 | `cpp/jni_sync.cpp`、`NativeSync.kt` | `mk::sync` 的桥，和 Windows 使用同一份协议代码 |

@@ -54,6 +54,9 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         super.onStartInputView(info, restarting)
         readField(info)
         applyKeyboardPrefs()
+        keyboard?.setResizeMode(
+            info?.packageName == packageName && info.privateImeOptions == KeyboardPrefs.RESIZE_FIELD,
+        )
         if (opensOnNumbers(info)) keyboard?.showNumbers() else keyboard?.showLetters()
         refreshCandidates()
     }
@@ -202,6 +205,12 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             }
         }
         commitText(text)
+    }
+
+    override fun onResize(percent: Int, done: Boolean) {
+        if (done || percent != KeyboardPrefs.keyHeightPercent(this)) {
+            KeyboardPrefs.setKeyHeightPercent(this, percent)
+        }
     }
 
     override fun onDeleteBefore() {

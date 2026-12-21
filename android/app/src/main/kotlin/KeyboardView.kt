@@ -36,6 +36,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         fun onEmoji(text: String)
         fun onDeleteBefore()
         fun onOpenSettings()
+        /** The bar above the keys was dragged; [done] once the finger lifts. */
+        fun onResize(percent: Int, done: Boolean) {}
     }
 
     var listener: Listener? = null
@@ -58,6 +60,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private val emojiTabViews = ArrayList<TextView>()
     private val emojiSections = ArrayList<EmojiSection>()
     private val insetPad = View(context)
+    private val resizeBar = ResizeBar(context)
     private var modifierKey: KeyView? = null
 
     private var qwertz = false
@@ -86,6 +89,9 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         buildSymbolPage(symbolPage2, SYMBOLS_2)
         buildNumberPage()
         buildEmojiPage()
+        resizeBar.contentDescription = context.getString(R.string.settings_height_handle)
+        resizeBar.visibility = GONE
+        addView(resizeBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(RESIZE_BAR_DP)))
         addView(candidateScroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
         addView(letterPage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(symbolPage1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -119,6 +125,60 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     fun setKeyHeightPercent(percent: Int) {
         keyHeightPercent = percent.coerceIn(KeyboardPrefs.MIN_KEY_HEIGHT, KeyboardPrefs.MAX_KEY_HEIGHT)
+    }
+
+    /** Only in the height settings: a bar above the keys that changes their height. */
+    fun setResizeMode(enabled: Boolean) {
+        resizeBar.visibility = if (enabled) VISIBLE else GONE
+    }
+
+    private fun resizeTo(percent: Int, done: Boolean) {
+        val clamped = percent.coerceIn(KeyboardPrefs.MIN_KEY_HEIGHT, KeyboardPrefs.MAX_KEY_HEIGHT)
+        if (clamped != keyHeightPercent) {
+            keyHeightPercent = clamped
+            applyAppearance()
+        }
+        listener?.onResize(keyHeightPercent, done)
+    }
+
+    private inner class ResizeBar(context: Context) : View(context) {
+        private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val grip = android.graphics.RectF()
+        private var startY = 0f
+        private var startPercent = 100
+
+        init {
+            isClickable = true
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            fill.color = if (night) 0xFF2A2A2A.toInt() else 0xFFD5D5D5.toInt()
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
+            val w = dp(40).toFloat()
+            val h = dp(4).toFloat()
+            grip.set((width - w) / 2f, (height - h) / 2f, (width + w) / 2f, (height + h) / 2f)
+            fill.color = if (night) 0xFFB0B0B0.toInt() else 0xFF666666.toInt()
+            canvas.drawRoundRect(grip, h / 2f, h / 2f, fill)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startY = event.rawY
+                    startPercent = keyHeightPercent
+                }
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                    // Four key rows follow the finger: moving it by their height doubles them.
+                    val span = 4f * dp(52)
+                    val raw = startPercent - (event.rawY - startY) / span * 100f
+                    val stepped = Math.round(raw / RESIZE_STEP) * RESIZE_STEP
+                    resizeTo(stepped, event.actionMasked == MotionEvent.ACTION_UP)
+                }
+                MotionEvent.ACTION_CANCEL -> resizeTo(startPercent, true)
+            }
+            return true
+        }
     }
 
     fun showLetters() {
@@ -179,6 +239,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         setBackgroundColor(if (night) 0xFF1C1C1C.toInt() else 0xFFE6E6E6.toInt())
         candidateScroll.setBackgroundColor(if (night) 0xFF141414.toInt() else 0xFFF4F4F4.toInt())
         insetPad.setBackgroundColor(if (night) 0xFF1C1C1C.toInt() else 0xFFE6E6E6.toInt())
+        resizeBar.invalidate()
         updateKeyHeights(letterPage)
         updateKeyHeights(symbolPage1)
         updateKeyHeights(symbolPage2)
@@ -1209,6 +1270,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     }
 
     private companion object {
+        const val RESIZE_BAR_DP = 28
+        const val RESIZE_STEP = 5
         const val CANDIDATE_POOL = 48
         const val BACKSPACE_DELAY_MS = 400L
         const val BACKSPACE_REPEAT_MS = 50L
