@@ -159,6 +159,26 @@ std::uint64_t extendHash(std::uint64_t hash, std::string_view text) {
 
 }  // namespace
 
+std::string PinyinDict::codeOf(int entry) const {
+  if (entry < 0 || static_cast<std::size_t>(entry) >= entries_.size()) return {};
+  const Entry& e = entries_[static_cast<std::size_t>(entry)];
+  std::string out;
+  for (std::uint16_t s = 0; s < e.sylCount; ++s) {
+    if (s != 0) out.push_back(' ');
+    const std::uint16_t id = entrySyls_[e.sylOff + s];
+    if (id < syllables_.size()) out += syllables_[id];
+  }
+  return out;
+}
+
+void PinyinDict::collectKeys(std::vector<std::string>& keys) const {
+  keys.clear();
+  keys.reserve(entries_.size());
+  for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
+    keys.push_back(codeOf(i) + '\t' + entries_[static_cast<std::size_t>(i)].text);
+  }
+}
+
 bool PinyinDict::parseSyllables(std::string_view field, std::vector<std::string>& out) {
   out.clear();
   std::size_t i = 0;
@@ -561,6 +581,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
     const Entry& e = entries_[static_cast<std::size_t>(m.entry)];
     ChineseHit hit;
     hit.text = e.text;
+    hit.code = codeOf(m.entry);
     hit.count = e.count;
     hit.consumed = inputSize;
     const bool fuzzy = m.initials > 0 || m.swaps > 0;
@@ -685,7 +706,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
     return a.order < b.order;
   };
 
-  auto buildText = [&](const Hyp& h) {
+  auto walkIds = [&](const Hyp& h) {
     std::vector<int> ids;
     Hyp cur = h;
     while (cur.entry >= 0) {
@@ -695,11 +716,28 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
       if (static_cast<std::size_t>(cur.prevIndex) >= prevList.size()) break;
       cur = prevList[static_cast<std::size_t>(cur.prevIndex)];
     }
+    return ids;
+  };
+
+  auto buildText = [&](const Hyp& h) {
+    const std::vector<int> ids = walkIds(h);
     std::string text;
     for (int i = static_cast<int>(ids.size()) - 1; i >= 0; --i) {
       text += entries_[static_cast<std::size_t>(ids[static_cast<std::size_t>(i)])].text;
     }
     return text;
+  };
+
+  auto buildCode = [&](const Hyp& h) {
+    const std::vector<int> ids = walkIds(h);
+    std::string code;
+    for (int i = static_cast<int>(ids.size()) - 1; i >= 0; --i) {
+      const std::string part = codeOf(ids[static_cast<std::size_t>(i)]);
+      if (part.empty()) continue;
+      if (!code.empty()) code.push_back(' ');
+      code += part;
+    }
+    return code;
   };
 
   auto insertSorted = [&](std::vector<Hyp>& list, Hyp h) {
@@ -773,6 +811,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
     ChineseHit hit;
     hit.text = buildText(h);
     if (hit.text.empty()) continue;
+    hit.code = buildCode(h);
     hit.count = 0;
     hit.consumed = inputSize;
     hit.kind = ZhKind::Sentence;

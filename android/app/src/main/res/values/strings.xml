@@ -57,7 +57,12 @@
     <string name="settings_reset">恢复默认</string>
     <string name="settings_group">设备组</string>
     <string name="settings_group_open">管理设备组和剪贴板同步</string>
+    <string name="candidate_remove">删除选词</string>
+    <string name="candidate_remove_cancel">取消</string>
+    <string name="candidate_remove_ask">删除选词：%1$s</string>
     <string name="sync_enable">剪贴板同步</string>
+    <string name="sync_words">同步学到的词</string>
+    <string name="sync_words_note">在设备组的设备之间同步学到的词和删除的选词。</string>
     <string name="sync_device_name">本机名称：%s</string>
     <string name="sync_on">同步已打开</string>
     <string name="sync_off">同步已关闭</string>

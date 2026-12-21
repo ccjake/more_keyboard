@@ -1,6 +1,7 @@
 package io.github.ccjake.morekeyboard
 
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
 import java.net.InetAddress
@@ -17,7 +18,11 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /** Connections to other devices in the local network. One thread of its own. */
-class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallbacks) {
+class SyncNode(
+    private val store: DeviceStore,
+    private val callbacks: SyncCallbacks,
+    private val words: UserWordStore? = null,
+) {
     private val life = Any()
     private val commands = ConcurrentLinkedQueue<Command>()
     private val pairingBusy = AtomicBoolean(false)
@@ -159,6 +164,14 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
         post(Command.Local(text, sensitive))
     }
 
+    fun wordsChanged() {
+        post(Command.WordsChanged)
+    }
+
+    fun syncWords(enabled: Boolean) {
+        post(Command.SyncWords(enabled))
+    }
+
     fun connected(): Set<String> = synchronized(connectedLock) { connectedIds }
 
     private fun post(command: Command): Boolean {
@@ -171,7 +184,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
     }
 
     private fun loop(sel: Selector, server: ServerSocketChannel) {
-        val state = State(store, callbacks, pairingBusy, nextPairingId)
+        val state = State(store, callbacks, pairingBusy, nextPairingId, words)
         state.selector = sel
         try {
             while (!stopRequested.get()) {
@@ -258,6 +271,8 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
         class Remove(val id: String) : Command()
         object Leave : Command()
         class Local(val text: String, val sensitive: Boolean) : Command()
+        object WordsChanged : Command()
+        class SyncWords(val enabled: Boolean) : Command()
     }
 
     private class Peer(
@@ -281,6 +296,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
         var peerId: String,
         var address: String,
         var port: Int,
+        var protocol: Int,
     ) {
         var started = false
         var ready = false
@@ -295,6 +311,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
         val callbacks: SyncCallbacks,
         val pairingBusy: AtomicBoolean,
         val nextPairingId: AtomicLong,
+        val words: UserWordStore?,
     ) {
         val self = store.self
         val selfId = utf8(self.id)
@@ -312,6 +329,10 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
         var allowPairingUntil = 0L
         var livePairing = 0L
         var livePairingEnded = false
+        var syncWords = true
+        var pairingRetriedOld = false
+        var pairingAddress = ""
+        var pairingPort = 0
 
         fun connectedIds(): Set<String> {
             val ids = LinkedHashSet<String>()
@@ -398,9 +419,27 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
             val peerId = conn.peerId
             val pairingId = conn.pairingId
             val saved = conn.pairedSaved
+            val silent = conn.native != 0L && NativeSync.silent(conn.native)
+            val outgoing = !conn.incoming
+            val pairing = conn.pairing
+            val protocol = conn.protocol
             conn.closed = true
             conn.ready = false
             closeSocket(conn)
+            if (lost && outgoing && silent && protocol == PROTOCOL_WORDS) {
+                if (pairing && pairingId != 0L && !pairingRetriedOld && pairingPort != 0) {
+                    pairingRetriedOld = true
+                    val sel = selector
+                    if (sel != null &&
+                        beginConnect(sel, pairingAddress, pairingPort, true, "", pairingId, PROTOCOL_OLD)
+                    ) {
+                        return
+                    }
+                    finishPairing(pairingId, false)
+                    return
+                }
+                if (!pairing && peerId.isNotEmpty()) oldProtocol[peerId] = SystemClock.elapsedRealtime()
+            }
             if (pairingId != 0L) finishPairing(pairingId, saved)
             if (wasReady) notifyDevices()
             if (lost && peerId.isNotEmpty() && isMember(peerId) && !hasReady(peerId)) scheduleRetry(peerId)
@@ -473,6 +512,27 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
             wipe(list)
         }
 
+        fun sendPending(conn: Conn) {
+            // It speaks protocol 3 after all (a drop was a network hiccup, or it was updated).
+            if (conn.ready && conn.native != 0L && conn.peerId.isNotEmpty() && NativeSync.words(conn.native)) {
+                oldProtocol.remove(conn.peerId)
+            }
+            val storeWords = words ?: return
+            if (!syncWords || conn.closed || !conn.ready || conn.native == 0L || conn.peerId.isEmpty()) return
+            if (!NativeSync.words(conn.native)) return
+            val message = storeWords.pending(conn.peerId) ?: return
+            handleOutput(conn, NativeSync.sendWords(conn.native, message))
+            wipe(message)
+        }
+
+        fun sendPendingToReady(except: Conn?) {
+            if (!syncWords || words == null) return
+            for (conn in conns) {
+                if (conn === except || conn.closed || !conn.ready) continue
+                sendPending(conn)
+            }
+        }
+
         fun dropGoneMembers() {
             for (conn in conns) {
                 if (conn.closed || conn.peerId.isEmpty()) continue
@@ -480,6 +540,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
             }
             for (peer in peers) {
                 if (!isMember(peer.id)) {
+                    words?.forget(peer.id)
                     peer.retryAt = 0
                     peer.delayConnect = false
                     peer.backoff = 0
@@ -585,6 +646,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                         }
                         if (conn.closed) return
                         if (conn.pairingId != 0L) finishPairing(conn.pairingId, conn.pairedSaved)
+                        sendPending(conn)
                         notifyDevices()
                     }
                     3 -> {
@@ -606,6 +668,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                             return
                         }
                         if (flags and 2 != 0) {
+                            words?.forget(conn.peerId)
                             val copy = conns.toList()
                             for (other in copy) {
                                 if (!other.closed) closeGracefully(other)
@@ -618,6 +681,28 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                             notifyDevices()
                             dropGoneMembers()
                             connectNewMembers()
+                        }
+                    }
+                    5 -> {
+                        val storeWords = words
+                        if (!syncWords || storeWords == null) {
+                            wipe(event.data)
+                        } else {
+                            val received = storeWords.receive(conn.peerId, event.data)
+                            wipe(event.data)
+                            if (!received.valid) {
+                                dropConn(conn, true)
+                                return
+                            }
+                            val reply = received.reply
+                            if (reply != null && reply.isNotEmpty()) {
+                                handleOutput(conn, NativeSync.sendWords(conn.native, reply))
+                                wipe(reply)
+                                if (conn.closed) return
+                            }
+                            val acknowledgement = reply == null || reply.isEmpty()
+                            if (acknowledgement || received.changed) sendPending(conn)
+                            if (received.changed) sendPendingToReady(conn)
                         }
                     }
                     else -> {
@@ -659,6 +744,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
             pairing: Boolean,
             peerId: String,
             pairingId: Long,
+            protocol: Int = PROTOCOL_WORDS,
         ): Boolean {
             if (port !in 1..65535) return false
             val inet = try {
@@ -675,9 +761,17 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                 configure(channel)
                 val connected = channel.connect(InetSocketAddress(inet, port))
                 val native = if (pairing) {
-                    NativeSync.pair(selfId, selfName, selfIdentity)
+                    NativeSync.pair(selfId, selfName, selfIdentity, protocol)
                 } else {
-                    NativeSync.connect(selfId, selfName, selfIdentity, utf8(peerId), store.keyKind(peerId), lookup)
+                    NativeSync.connect(
+                        selfId,
+                        selfName,
+                        selfIdentity,
+                        utf8(peerId),
+                        store.keyKind(peerId),
+                        lookup,
+                        protocol,
+                    )
                 }
                 if (native == 0L) {
                     closeQuietly(channel)
@@ -685,7 +779,9 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                 }
                 val ops = if (connected) SelectionKey.OP_READ else SelectionKey.OP_CONNECT
                 val key = channel.register(sel, ops)
-                val conn = Conn(channel, key, native, false, !connected, pairing, pairingId, peerId, address, port)
+                val conn = Conn(
+                    channel, key, native, false, !connected, pairing, pairingId, peerId, address, port, protocol,
+                )
                 conn.deadline = now() + if (pairing) PAIR_HANDSHAKE_MS else CONNECT_HANDSHAKE_MS
                 key.attach(conn)
                 conns.add(conn)
@@ -719,7 +815,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                     val remote = channel.remoteAddress as? InetSocketAddress
                     val address = remote?.address?.hostAddress ?: ""
                     val key = channel.register(sel, SelectionKey.OP_READ)
-                    val conn = Conn(channel, key, native, true, false, false, 0, "", address, 0)
+                    val conn = Conn(channel, key, native, true, false, false, 0, "", address, 0, PROTOCOL_WORDS)
                     key.attach(conn)
                     conns.add(conn)
                     startChannel(conn)
@@ -799,7 +895,11 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
             }
             peer.delayConnect = false
             peer.retryAt = 0
-            if (!beginConnect(sel, peer.address, peer.port, false, peer.id, 0)) scheduleRetry(peer.id)
+            val markedAt = oldProtocol[peer.id]
+            val stillOld = markedAt != null && SystemClock.elapsedRealtime() - markedAt < OLD_PROTOCOL_MS
+            if (markedAt != null && !stillOld) oldProtocol.remove(peer.id)  // try protocol 3 again
+            val protocol = if (stillOld) PROTOCOL_OLD else PROTOCOL_WORDS
+            if (!beginConnect(sel, peer.address, peer.port, false, peer.id, 0, protocol)) scheduleRetry(peer.id)
         }
 
         fun process(command: Command, sel: Selector) {
@@ -811,7 +911,10 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                 is Command.Pair -> {
                     beginPairing(command.id)
                     pairingBusy.set(true)
-                    if (!beginConnect(sel, command.address, command.port, true, "", command.id)) {
+                    pairingRetriedOld = false
+                    pairingAddress = command.address
+                    pairingPort = command.port
+                    if (!beginConnect(sel, command.address, command.port, true, "", command.id, PROTOCOL_WORDS)) {
                         finishPairing(command.id, false)
                     }
                 }
@@ -837,6 +940,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                 }
                 is Command.Remove -> {
                     if (!store.remove(command.id)) return
+                    words?.forget(command.id)
                     sendListToReady(null)
                     for (conn in conns) {
                         if (!conn.closed && conn.peerId == command.id) closeGracefully(conn)
@@ -850,6 +954,7 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                     notifyDevices()
                 }
                 is Command.Leave -> {
+                    for (member in store.members()) words?.forget(member.id)
                     val list = store.leave() ?: return
                     if (list.isNotEmpty()) {
                         for (conn in conns) {
@@ -878,6 +983,11 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
                         }
                     }
                     wipe(bytes)
+                }
+                Command.WordsChanged -> sendPendingToReady(null)
+                is Command.SyncWords -> {
+                    syncWords = command.enabled
+                    if (syncWords) sendPendingToReady(null)
                 }
             }
         }
@@ -954,6 +1064,11 @@ class SyncNode(private val store: DeviceStore, private val callbacks: SyncCallba
     private class Output(val send: ByteArray, val events: List<Event>)
 
     companion object {
+        private const val PROTOCOL_WORDS = 3
+        private const val PROTOCOL_OLD = 2
+        /** Members that dropped a protocol-3 connection silently, with the time; tried again later. */
+        private val oldProtocol = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private const val OLD_PROTOCOL_MS = 10 * 60 * 1000L
         private const val MAX_INCOMING = 16
         private const val MAX_INCOMING_NOT_READY = 4
         private const val MAX_PENDING = 2 * 1024 * 1024

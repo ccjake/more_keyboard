@@ -163,7 +163,7 @@ bool jniInitSync(JNIEnv* env) {
 
 extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_connect(
     JNIEnv* env, jclass, jbyteArray selfId, jbyteArray selfName, jbyteArray identity, jbyteArray peerId, jint kind,
-    jobject keys) {
+    jobject keys, jint protocol) {
   try {
     mk::sync::Self self;
     std::string peer;
@@ -180,8 +180,9 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_NativeSync
     }
     ChannelHolder holder;
     holder.keys = global;
+    const int proto = protocol == mk::sync::kProtocolOld ? mk::sync::kProtocolOld : mk::sync::kProtocolWords;
     holder.channel = std::make_unique<mk::sync::Channel>(
-        mk::sync::Channel::connect(jniCrypto(), self, peer, keyKind, makeLookup(global)));
+        mk::sync::Channel::connect(jniCrypto(), self, peer, keyKind, makeLookup(global), proto));
     wipeSelf(self);
     std::lock_guard<std::mutex> lock(g_mutex);
     const jlong handle = nextHandle();
@@ -193,7 +194,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_NativeSync
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_pair(
-    JNIEnv* env, jclass, jbyteArray selfId, jbyteArray selfName, jbyteArray identity) {
+    JNIEnv* env, jclass, jbyteArray selfId, jbyteArray selfName, jbyteArray identity, jint protocol) {
   try {
     mk::sync::Self self;
     if (!readSelf(env, selfId, selfName, identity, self)) {
@@ -201,7 +202,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_NativeSync
       return 0;
     }
     ChannelHolder holder;
-    holder.channel = std::make_unique<mk::sync::Channel>(mk::sync::Channel::pair(jniCrypto(), self));
+    const int proto = protocol == mk::sync::kProtocolOld ? mk::sync::kProtocolOld : mk::sync::kProtocolWords;
+    holder.channel = std::make_unique<mk::sync::Channel>(mk::sync::Channel::pair(jniCrypto(), self, proto));
     wipeSelf(self);
     std::lock_guard<std::mutex> lock(g_mutex);
     const jlong handle = nextHandle();
@@ -336,6 +338,49 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Nativ
     return outputBytes(env, output);
   } catch (...) {
     return emptyOutput(env);
+  }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_sendWords(
+    JNIEnv* env, jclass, jlong channel, jbyteArray message) {
+  try {
+    mk::sync::Bytes bytes;
+    if (!fromJavaBytes(env, message, bytes)) return emptyOutput(env);
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ChannelHolder* holder = findChannel(channel);
+    if (holder == nullptr || !holder->channel) {
+      wipeBytes(bytes);
+      return emptyOutput(env);
+    }
+    mk::sync::Output output = holder->channel->sendWords(bytes);
+    wipeBytes(bytes);
+    return outputBytes(env, output);
+  } catch (...) {
+    return emptyOutput(env);
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_words(JNIEnv*, jclass,
+                                                                                        jlong channel) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ChannelHolder* holder = findChannel(channel);
+    if (holder == nullptr || !holder->channel) return JNI_FALSE;
+    return holder->channel->words() ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_silent(JNIEnv*, jclass,
+                                                                                         jlong channel) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ChannelHolder* holder = findChannel(channel);
+    if (holder == nullptr || !holder->channel) return JNI_FALSE;
+    return holder->channel->silent() ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
   }
 }
 

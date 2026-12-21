@@ -31,6 +31,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         fun onSpace()
         fun onEnter()
         fun onCandidate(index: Int)
+        fun onRemoveCandidate(index: Int) {}
         fun onShowInputMethodPicker()
         fun onShortcut(shortcut: Shortcut)
         fun onEmoji(text: String)
@@ -47,6 +48,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private val candidateViews = ArrayList<TextView>(CANDIDATE_POOL)
     private val settingsButton = TextView(context)
     private val emojiButton = TextView(context)
+    private val removeAsk = TextView(context)
+    private val removeConfirm = TextView(context)
+    private val removeCancel = TextView(context)
+    private val candidateHandler = Handler(Looper.getMainLooper())
+    private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val letterPage = LinearLayout(context)
     private val symbolPage1 = LinearLayout(context)
     private val symbolPage2 = LinearLayout(context)
@@ -79,6 +86,20 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private var modifierHighlighted = false
     private var emojiCategory = 0  // 0 = recent, 1.. = EmojiData.CATEGORIES
     private var recentEmoji: List<String> = emptyList()
+    private var shownCandidates: List<String> = emptyList()
+    private var removableCandidates: BooleanArray = BooleanArray(0)
+    private var confirmIndex = -1
+    private var candidateDownIndex = -1
+    private var candidateLongFired = false
+    private var candidateDownX = 0f
+    private var candidateDownY = 0f
+    private val candidateLongPress = Runnable {
+        val index = candidateDownIndex
+        if (index < 0 || confirmIndex >= 0) return@Runnable
+        if (index >= removableCandidates.size || !removableCandidates[index]) return@Runnable
+        candidateLongFired = true
+        showRemoveConfirm(index)
+    }
 
     init {
         orientation = VERTICAL
@@ -210,7 +231,17 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         emojiGridScroll.scrollTo(0, 0)
     }
 
-    fun setCandidates(candidates: List<String>) {
+    fun setCandidates(candidates: List<String>, removable: BooleanArray = BooleanArray(candidates.size) { true }) {
+        shownCandidates = candidates
+        removableCandidates = BooleanArray(candidates.size) { i ->
+            i < removable.size && removable[i]
+        }
+        endRemoveConfirm()
+        showCandidateRow()
+    }
+
+    private fun showCandidateRow() {
+        val candidates = shownCandidates
         val count = candidates.size.coerceAtMost(candidateViews.size)
         for (i in candidateViews.indices) {
             val view = candidateViews[i]
@@ -227,7 +258,47 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         val extras = if (count == 0) VISIBLE else GONE
         settingsButton.visibility = extras
         emojiButton.visibility = extras
+        removeAsk.visibility = GONE
+        removeConfirm.visibility = GONE
+        removeCancel.visibility = GONE
         candidateScroll.scrollTo(0, 0)
+    }
+
+    private fun showRemoveConfirm(index: Int) {
+        if (index < 0 || index >= shownCandidates.size) return
+        confirmIndex = index
+        val text = shownCandidates[index]
+        for (view in candidateViews) view.visibility = GONE
+        settingsButton.visibility = GONE
+        emojiButton.visibility = GONE
+        val ask = context.getString(R.string.candidate_remove_ask, text)
+        removeAsk.text = ask
+        removeAsk.contentDescription = ask
+        removeAsk.visibility = VISIBLE
+        removeConfirm.visibility = VISIBLE
+        removeCancel.visibility = VISIBLE
+        styleRemoveConfirm()
+        candidateScroll.scrollTo(0, 0)
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+    }
+
+    private fun endRemoveConfirm() {
+        confirmIndex = -1
+        candidateHandler.removeCallbacks(candidateLongPress)
+        candidateDownIndex = -1
+        candidateLongFired = false
+    }
+
+    private fun cancelRemoveConfirm() {
+        if (confirmIndex < 0) return
+        endRemoveConfirm()
+        showCandidateRow()
+    }
+
+    private fun confirmRemoveCandidate() {
+        val index = confirmIndex
+        endRemoveConfirm()
+        if (index >= 0) listener?.onRemoveCandidate(index)
     }
 
     fun applyAppearance() {
@@ -258,6 +329,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         }
         styleSettingsButton()
         styleEmojiButton()
+        styleRemoveConfirm()
         matchSystemButtons()
         requestLayout()
     }
@@ -325,10 +397,80 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             view.isFocusable = true
             view.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
             val index = i
-            view.setOnClickListener { listener?.onCandidate(index) }
+            view.setOnClickListener {
+                if (candidateLongFired) {
+                    candidateLongFired = false
+                    return@setOnClickListener
+                }
+                listener?.onCandidate(index)
+            }
+            view.setOnTouchListener { _, event -> onCandidateTouch(index, event) }
             candidateRow.addView(view, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
             candidateViews.add(view)
         }
+        addRemoveConfirmViews()
+    }
+
+    private fun addRemoveConfirmViews() {
+        fun styleButton(view: TextView, text: String) {
+            view.gravity = Gravity.CENTER
+            view.text = text
+            view.contentDescription = text
+            view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            view.setPadding(dp(12), 0, dp(12), 0)
+            view.isClickable = true
+            view.isFocusable = true
+            view.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+            view.visibility = GONE
+        }
+        removeAsk.gravity = Gravity.CENTER_VERTICAL
+        removeAsk.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        removeAsk.setPadding(dp(12), 0, dp(12), 0)
+        removeAsk.visibility = GONE
+        removeAsk.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        styleButton(removeConfirm, context.getString(R.string.candidate_remove))
+        styleButton(removeCancel, context.getString(R.string.candidate_remove_cancel))
+        removeConfirm.setOnClickListener { confirmRemoveCandidate() }
+        removeCancel.setOnClickListener { cancelRemoveConfirm() }
+        candidateRow.addView(
+            removeAsk,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
+        )
+        candidateRow.addView(
+            removeConfirm,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
+        )
+        candidateRow.addView(
+            removeCancel,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
+        )
+    }
+
+    private fun onCandidateTouch(index: Int, event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                candidateHandler.removeCallbacks(candidateLongPress)
+                candidateDownIndex = index
+                candidateLongFired = false
+                candidateDownX = event.x
+                candidateDownY = event.y
+                if (index < removableCandidates.size && removableCandidates[index]) {
+                    candidateHandler.postDelayed(candidateLongPress, longPressTimeout)
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - candidateDownX
+                val dy = event.y - candidateDownY
+                if (dx * dx + dy * dy > touchSlop * touchSlop) {
+                    candidateHandler.removeCallbacks(candidateLongPress)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                candidateHandler.removeCallbacks(candidateLongPress)
+                candidateDownIndex = -1
+            }
+        }
+        return false
     }
 
     private fun buildLetterPage() {
@@ -807,6 +949,16 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private fun styleEmojiButton() {
         emojiButton.setTextColor(if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt())
         emojiButton.setBackgroundColor(0x00000000)
+    }
+
+    private fun styleRemoveConfirm() {
+        val color = if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt()
+        removeAsk.setTextColor(color)
+        removeConfirm.setTextColor(color)
+        removeCancel.setTextColor(color)
+        removeAsk.setBackgroundColor(0x00000000)
+        removeConfirm.setBackgroundColor(if (night) 0xFF2C3E50.toInt() else 0xFFD6E4F0.toInt())
+        removeCancel.setBackgroundColor(0x00000000)
     }
 
     private fun actionLabel(action: ModifierAction): String = when (action) {

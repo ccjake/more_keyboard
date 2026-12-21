@@ -9,6 +9,7 @@
 #include "crypto_cng.h"
 #include "device_store.h"
 #include "sync_node.h"
+#include "word_store.h"
 
 #include <algorithm>
 #include <chrono>
@@ -117,6 +118,7 @@ void store(mk::sync::Crypto& c) {
 
 struct Side {
   std::unique_ptr<DeviceStore> devices;
+  std::unique_ptr<WordStore> words;
   std::unique_ptr<SyncNode> node;
   mutable std::mutex m;
   std::vector<std::string> texts;
@@ -143,7 +145,8 @@ struct Side {
       ended[id].push_back(ok);
     };
     cb.devicesChanged = [] {};
-    node = std::make_unique<SyncNode>(c, *devices, cb);
+    words = std::make_unique<WordStore>(file(name + L".words"), devices->self().device.id, c);
+    node = std::make_unique<SyncNode>(c, *devices, cb, words.get());
   }
   bool start(std::uint16_t port = 0) { return node->start("127.0.0.1", port); }
   std::string id() const { return devices->self().device.id; }
@@ -386,6 +389,45 @@ void nodes(mk::sync::Crypto& c) {
   check(!a.devices->key(b.id(), kind).empty() && a.devices->key(b.id(), kind) == b.devices->key(a.id(), kind), "same key");
 }
 
+bool hasWord(const WordStore& w, const std::string& text) {
+  auto t = w.liveTexts();
+  return std::find(t.begin(), t.end(), text) != t.end();
+}
+
+void words(mk::sync::Crypto& c) {
+  Side a(c, L"wa"), b(c, L"wb");
+  check(a.start() && b.start(), "word nodes start");
+  if (!pair(a, b, true, true)) return;
+  check(waitFor([&] { return a.connectedTo(b) && b.connectedTo(a); }), "word nodes connect");
+  const mk::WordKey tangping{mk::Lang::Chinese, "tang ping", "躺平"};
+  check(a.words->learn({tangping}), "learn");
+  a.node->wordsChanged();
+  check(waitFor([&] { return hasWord(*b.words, "躺平"); }), "word reaches b");
+  check(b.words->remove(tangping), "remove");
+  b.node->wordsChanged();
+  check(waitFor([&] { return !hasWord(*a.words, "躺平") && a.words->removed(tangping); }), "removal reaches a");
+  {
+    WordStore again(file(L"wa.words"), a.id(), c);
+    check(again.removed(tangping), "kept in the file");
+    const std::string raw = content(file(L"wa.words"));
+    check(raw.find("tang ping") == std::string::npos, "nothing readable in the file");
+  }
+  a.node->syncWords(false);
+  a.words->learn({{mk::Lang::German, "privatwort", "Privatwort"}});
+  a.node->wordsChanged();
+  Sleep(800);
+  check(!hasWord(*b.words, "Privatwort"), "switched off: nothing goes out");
+  a.node->syncWords(true);
+  check(waitFor([&] { return hasWord(*b.words, "Privatwort"); }), "switched on again");
+  // A damaged file starts empty and is kept aside.
+  a.node->stop();
+  b.node->stop();
+  std::ofstream(file(L"wc.words").c_str(), std::ios::binary) << "kaputt";
+  WordStore d(file(L"wc.words"), std::string(32, 'c'), c);
+  check(d.liveTexts().empty() && GetFileAttributesW(file(L"wc.words.damaged").c_str()) != INVALID_FILE_ATTRIBUTES,
+        "damaged words file");
+}
+
 void sensitive() {
   auto test = [](std::map<std::wstring, DWORD> formats) {
     return Clipboard::isSensitive([&](const wchar_t* f) { return formats.count(f) != 0; },
@@ -479,11 +521,15 @@ int main() {
   store(*crypto);
   nodes(*crypto);
   update(*crypto);
+  words(*crypto);
   sensitive();
   if (separate) clipboard();
   else std::cout << "SKIPPED clipboard tests: no window station of its own\n";
   WSACleanup();
-  for (const wchar_t* name : {L"a", L"b", L"d", L"e", L"f", L"g", L"h", L"sub\\devices"}) DeleteFileW(file(name).c_str());
+  for (const wchar_t* name : {L"a", L"b", L"d", L"e", L"f", L"g", L"h", L"sub\\devices", L"wa", L"wb", L"wa.words",
+                              L"wb.words", L"wc.words", L"wc.words.damaged", L"wa.words.tmp", L"wb.words.tmp"}) {
+    DeleteFileW(file(name).c_str());
+  }
   RemoveDirectoryW((folder + L"\\sub").c_str());
   check(RemoveDirectoryW(folder.c_str()) != FALSE, "no files are left behind");
   std::cout << checks - failures << "/" << checks << " checks passed\n";

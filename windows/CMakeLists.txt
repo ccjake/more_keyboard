@@ -49,7 +49,7 @@ endforeach()
 
 add_library(mk_sync_win STATIC
   sync/crypto_cng.cpp sync/device_store.cpp sync/clipboard.cpp sync/sync_node.cpp
-  sync/discovery.cpp)
+  sync/discovery.cpp sync/word_store.cpp)
 target_include_directories(mk_sync_win PUBLIC sync)
 target_link_libraries(mk_sync_win PUBLIC mk_core PRIVATE bcrypt crypt32 ws2_32 user32)
 

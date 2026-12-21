@@ -1,8 +1,12 @@
 // A device for tests with Android: mk_sync_peer <folder> [port]. Listens on
-// 127.0.0.1, accepts every pairing and answers every text. Not a test itself.
+// 127.0.0.1, accepts every pairing and answers every text. Learned words: it
+// starts with "Windowswort", and answers the word 躺平 with "Zurück". Not a test itself.
 #include "crypto_cng.h"
 #include "device_store.h"
 #include "sync_node.h"
+#include "word_store.h"
+
+#include <algorithm>
 
 #include <windows.h>
 
@@ -31,11 +35,23 @@ int wmain(int argc, wchar_t** argv) {
     node->allowPairing(true);
   };
   cb.devicesChanged = [&] { std::cout << "connected " << node->connected().size() << std::endl; };
-  node = std::make_unique<mk::win::SyncNode>(*crypto, store, cb);
+  mk::win::WordStore words(std::wstring(argv[1]) + L"\\peer.words", store.self().device.id, *crypto);
+  words.learn({{mk::Lang::German, "windowswort", "Windowswort"}});
+  node = std::make_unique<mk::win::SyncNode>(*crypto, store, cb, &words);
+  words.setListener([&] { node->wordsChanged(); });
   if (!node->start("127.0.0.1", static_cast<std::uint16_t>(argc > 2 ? _wtoi(argv[2]) : 0))) return 1;
   std::cout << "port " << node->port() << std::endl;
-  for (;;) {
-    node->allowPairing(true);  // ends by itself after two minutes
-    Sleep(60000);
+  bool answered = false;
+  for (int i = 0;; ++i) {
+    if (i % 300 == 0) node->allowPairing(true);  // ends by itself after two minutes
+    if (!answered) {
+      const auto t = words.liveTexts();
+      if (std::find(t.begin(), t.end(), "躺平") != t.end()) {
+        answered = true;
+        std::cout << "word 躺平" << std::endl;
+        words.learn({{mk::Lang::German, "zurück", "Zurück"}});
+      }
+    }
+    Sleep(200);
   }
 }

@@ -140,6 +140,9 @@ class TextService final : public ITfTextInputProcessorEx,
   bool targetIsCurrent(const std::shared_ptr<CompositionTarget>& target) const;
   bool compartmentNonZero(IUnknown* object, REFGUID guid);
   ScopeCheck passwordScope(ITfContext* context);
+  bool contextMayLearn(ITfContext* context);
+  void maybeLearn(ITfContext* context, const KeyResult& result);
+  bool composingMayLearn_ = false;
   KeyDecision decideKey(ITfContext* context, WPARAM wParam, LPARAM lParam);
   bool isModifierKey(WPARAM vk) const;
   void finishOtherContext(ITfContext* context);
@@ -168,6 +171,9 @@ class TextService final : public ITfTextInputProcessorEx,
   void unadviseLayout();
   HRESULT ensureAttributeAtom();
   void chooseCandidate(std::size_t index);
+  void selectCandidate(std::size_t index);
+  bool candidateCanRemove(std::size_t index) const;
+  void removeCandidate(std::size_t index);
   void resetUiAndSession();
 
   LONG ref_ = 1;

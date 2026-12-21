@@ -164,6 +164,55 @@ bool parseGermanWord(std::string_view word, std::vector<std::uint32_t>& letters)
   return !letters.empty();
 }
 
+std::string germanLower(std::string_view word) {
+  std::string out;
+  out.reserve(word.size());
+  std::size_t i = 0;
+  while (i < word.size()) {
+    unsigned char c = static_cast<unsigned char>(word[i]);
+    if (c < 0x80) {
+      out.push_back(asciiLower(c));
+      ++i;
+      continue;
+    }
+    if (c == 0xC3 && i + 1 < word.size()) {
+      unsigned char c1 = static_cast<unsigned char>(word[i + 1]);
+      if (c1 == 0x84) {
+        out.append("\xC3\xA4");
+        i += 2;
+        continue;
+      }
+      if (c1 == 0x96) {
+        out.append("\xC3\xB6");
+        i += 2;
+        continue;
+      }
+      if (c1 == 0x9C) {
+        out.append("\xC3\xBC");
+        i += 2;
+        continue;
+      }
+    }
+    int len = utf8SeqLen(c);
+    if (len >= 2 && validUtf8Tail(word, i, len)) {
+      out.append(word.substr(i, static_cast<std::size_t>(len)));
+      i += static_cast<std::size_t>(len);
+      continue;
+    }
+    out.push_back(static_cast<char>(c));
+    ++i;
+  }
+  return out;
+}
+
+void GermanDict::collectKeys(std::vector<std::string>& keys) const {
+  keys.clear();
+  keys.reserve(entries_.size());
+  for (const Entry& e : entries_) {
+    keys.push_back(germanLower(e.word) + '\t' + e.word);
+  }
+}
+
 void GermanDict::ingest(std::vector<Entry> extra) {
   std::unordered_map<std::string, int> index;
   index.reserve(entries_.size() + extra.size());
@@ -397,7 +446,7 @@ void GermanDict::query(const std::vector<Unit>& units, std::size_t limit,
     const Entry& e = entries_[static_cast<std::size_t>(id)];
     auto it = best.find(e.word);
     if (it == best.end()) {
-      best.emplace(e.word, GermanHit{e.word, e.count, exact});
+      best.emplace(e.word, GermanHit{e.word, germanLower(e.word), e.count, exact});
     } else {
       if (exact && !it->second.exact) it->second.exact = true;
       if (e.count > it->second.count) it->second.count = e.count;

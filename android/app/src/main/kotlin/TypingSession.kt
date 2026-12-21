@@ -21,6 +21,23 @@ class TypingSession : AutoCloseable {
 
     fun reset() = Native.reset(handle)
 
+    fun requery() = Native.requery(handle)
+
+    /** Words learned by the last key, choose or finish. */
+    fun learned(): List<WordKey> = decodeKeys(Native.learned(handle)).map { it.second }
+
+    fun keyOf(index: Int): WordKey {
+        val keys = decodeKeys(Native.candidateKeys(handle))
+        if (index < 0 || index >= keys.size) return WordKey(0, "", "")
+        return keys[index].second
+    }
+
+    fun isRawCandidate(index: Int): Boolean {
+        val keys = decodeKeys(Native.candidateKeys(handle))
+        if (index < 0 || index >= keys.size) return false
+        return keys[index].first == RAW
+    }
+
     override fun close() {
         if (handle != 0L) Native.destroySession(handle)
         handle = 0
@@ -33,5 +50,37 @@ class TypingSession : AutoCloseable {
         const val SPACE = 1
         const val ENTER = 2
         const val BACKSPACE = 3
+        const val RAW = 3  // mk::Lang::Raw
+
+        fun decodeKeys(encoded: ByteArray): List<Pair<Int, WordKey>> {
+            val out = ArrayList<Pair<Int, WordKey>>()
+            var at = 0
+            fun u32(): Int? {
+                if (at + 4 > encoded.size) return null
+                val v = ((encoded[at].toInt() and 0xFF) shl 24) or
+                    ((encoded[at + 1].toInt() and 0xFF) shl 16) or
+                    ((encoded[at + 2].toInt() and 0xFF) shl 8) or
+                    (encoded[at + 3].toInt() and 0xFF)
+                at += 4
+                return v
+            }
+            fun blob(): String? {
+                val n = u32() ?: return null
+                if (n < 0 || at + n > encoded.size) return null
+                val text = String(encoded, at, n, Charsets.UTF_8)
+                at += n
+                return text
+            }
+            val count = u32() ?: return emptyList()
+            if (count < 0) return emptyList()
+            repeat(count) {
+                val lang = u32() ?: return out
+                val code = blob() ?: return out
+                val text = blob() ?: return out
+                val keyLang = if (lang == RAW) WordKey.GERMAN else lang
+                out.add(lang to WordKey(keyLang, code, text))
+            }
+            return out
+        }
     }
 }

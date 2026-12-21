@@ -1,5 +1,7 @@
 #include "ipc.h"
 
+#include "mk/user_words.h"
+
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -8,15 +10,20 @@ namespace mk::win {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x50494B4Du;  // 'MKIP' little endian
-constexpr std::uint16_t kVersion = 1;
+constexpr std::uint16_t kVersion = 2;
 constexpr std::uint8_t kKindRequest = 1;
 constexpr std::uint8_t kKindResponse = 2;
+constexpr std::uint8_t kKindWords = 3;
+constexpr std::uint8_t kKindWordsResult = 4;
 constexpr std::uint32_t kMaxInput = 1024;
 constexpr std::uint32_t kMaxLimit = 100;
 constexpr std::uint32_t kMaxCandidates = 100;
+constexpr std::uint32_t kMaxLearnKeys = 64;
 constexpr std::size_t kRequestHeader = 16;
 constexpr std::size_t kResponseHeader = 11;
-constexpr std::size_t kCandidateMin = 17;
+constexpr std::size_t kWordsHeader = 12;
+constexpr std::size_t kCandidateMin = 21;
+constexpr std::size_t kWordKeyMin = 9;
 
 void putU8(Bytes& out, std::uint8_t v) { out.push_back(v); }
 
@@ -96,6 +103,62 @@ bool parseLang(std::uint8_t v, Lang& out) {
   return true;
 }
 
+bool validUtf8(const std::string& s) {
+  std::size_t i = 0;
+  while (i < s.size()) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    int len = 1;
+    if (c >= 0x80) {
+      if ((c & 0xE0) == 0xC0) len = 2;
+      else if ((c & 0xF0) == 0xE0) len = 3;
+      else if ((c & 0xF8) == 0xF0) len = 4;
+      else return false;
+    }
+    if (i + static_cast<std::size_t>(len) > s.size()) return false;
+    for (int k = 1; k < len; ++k) {
+      const unsigned char t = static_cast<unsigned char>(s[i + static_cast<std::size_t>(k)]);
+      if ((t & 0xC0) != 0x80) return false;
+    }
+    if (len == 2 && c < 0xC2) return false;
+    if (len == 3) {
+      const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+      if (c == 0xE0 && c1 < 0xA0) return false;
+      if (c == 0xED && c1 >= 0xA0) return false;
+    }
+    if (len == 4) {
+      const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+      if (c == 0xF0 && c1 < 0x90) return false;
+      if (c == 0xF4 && c1 >= 0x90) return false;
+      if (c > 0xF4) return false;
+    }
+    i += static_cast<std::size_t>(len);
+  }
+  return true;
+}
+
+bool usableWordField(const std::string& s) {
+  return !s.empty() && s.size() <= kMaxWordBytes && validUtf8(s);
+}
+
+bool usableWordKey(const WordKey& key) {
+  if (key.lang != Lang::Chinese && key.lang != Lang::German) return false;
+  return usableWordField(key.text) && usableWordField(key.code);
+}
+
+bool usableWordsRequest(const WordsRequest& request) {
+  if (request.kind == WordsRequest::Kind::Learn) {
+    if (request.keys.empty() || request.keys.size() > kMaxLearnKeys) return false;
+  } else if (request.kind == WordsRequest::Kind::Remove) {
+    if (request.keys.size() != 1) return false;
+  } else {
+    return false;
+  }
+  for (const WordKey& key : request.keys) {
+    if (!usableWordKey(key)) return false;
+  }
+  return true;
+}
+
 bool readHeader(Reader& r, std::uint8_t wantKind) {
   std::uint32_t magic = 0;
   std::uint16_t version = 0;
@@ -105,10 +168,19 @@ bool readHeader(Reader& r, std::uint8_t wantKind) {
 }
 
 std::size_t candidateSize(const Candidate& c) {
-  if (c.text.size() > (std::numeric_limits<std::uint32_t>::max)()) {
+  if (c.text.size() > (std::numeric_limits<std::uint32_t>::max)() ||
+      c.code.size() > (std::numeric_limits<std::uint32_t>::max)()) {
     return (std::numeric_limits<std::size_t>::max)();
   }
-  return kCandidateMin + c.text.size();
+  return kCandidateMin + c.text.size() + c.code.size();
+}
+
+void putWordKey(Bytes& out, const WordKey& key) {
+  putU8(out, static_cast<std::uint8_t>(key.lang));
+  putU32(out, static_cast<std::uint32_t>(key.code.size()));
+  putBytes(out, key.code);
+  putU32(out, static_cast<std::uint32_t>(key.text.size()));
+  putBytes(out, key.text);
 }
 
 }  // namespace
@@ -178,6 +250,8 @@ Bytes encodeResponse(const std::vector<Candidate>& candidates) {
     const double score = c.score;
     std::memcpy(&bits, &score, sizeof(bits));
     putU64(out, bits);
+    putU32(out, static_cast<std::uint32_t>(c.code.size()));
+    putBytes(out, c.code);
     ++count;
   }
 
@@ -213,10 +287,94 @@ bool decodeResponse(const Bytes& data, std::vector<Candidate>& out) {
     c.consumed = consumed;
     std::memcpy(&c.score, &bits, sizeof(c.score));
     if (!std::isfinite(c.score)) return false;
+    std::uint32_t codeLen = 0;
+    if (!r.getU32(codeLen)) return false;
+    if (codeLen > kMaxMessage) return false;
+    if (!r.getString(codeLen, c.code)) return false;
     parsed.push_back(std::move(c));
   }
   if (!r.done()) return false;
   out = std::move(parsed);
+  return true;
+}
+
+Bytes encodeWords(const WordsRequest& request) {
+  Bytes out;
+  out.reserve(kWordsHeader);
+  putU32(out, kMagic);
+  putU16(out, kVersion);
+  putU8(out, kKindWords);
+  putU8(out, static_cast<std::uint8_t>(request.kind));
+  const std::uint32_t count = request.keys.size() > (std::numeric_limits<std::uint32_t>::max)()
+                                  ? (std::numeric_limits<std::uint32_t>::max)()
+                                  : static_cast<std::uint32_t>(request.keys.size());
+  putU32(out, count);
+  const std::size_t n = count == request.keys.size() ? request.keys.size() : static_cast<std::size_t>(count);
+  for (std::size_t i = 0; i < n; ++i) {
+    putWordKey(out, request.keys[i]);
+  }
+  return out;
+}
+
+bool decodeWords(const Bytes& data, WordsRequest& out) {
+  if (data.size() > kMaxMessage) return false;
+  Reader r{data.data(), data.size(), 0};
+  if (!readHeader(r, kKindWords)) return false;
+  std::uint8_t kind = 0;
+  std::uint32_t count = 0;
+  if (!r.getU8(kind) || !r.getU32(count)) return false;
+  WordsRequest parsed;
+  if (kind == static_cast<std::uint8_t>(WordsRequest::Kind::Learn)) {
+    parsed.kind = WordsRequest::Kind::Learn;
+    if (count < 1 || count > kMaxLearnKeys) return false;
+  } else if (kind == static_cast<std::uint8_t>(WordsRequest::Kind::Remove)) {
+    parsed.kind = WordsRequest::Kind::Remove;
+    if (count != 1) return false;
+  } else {
+    return false;
+  }
+  if (count > 0 && !r.need(static_cast<std::size_t>(count) * kWordKeyMin)) return false;
+  parsed.keys.reserve(count);
+  for (std::uint32_t n = 0; n < count; ++n) {
+    WordKey key;
+    std::uint8_t lang = 0;
+    std::uint32_t codeLen = 0;
+    std::uint32_t textLen = 0;
+    if (!r.getU8(lang) || !r.getU32(codeLen)) return false;
+    if (codeLen < 1 || codeLen > kMaxWordBytes) return false;
+    if (!r.getString(codeLen, key.code) || !r.getU32(textLen)) return false;
+    if (textLen < 1 || textLen > kMaxWordBytes) return false;
+    if (!r.getString(textLen, key.text)) return false;
+    if (lang == static_cast<std::uint8_t>(Lang::Chinese)) key.lang = Lang::Chinese;
+    else if (lang == static_cast<std::uint8_t>(Lang::German)) key.lang = Lang::German;
+    else return false;
+    if (!usableWordKey(key)) return false;
+    parsed.keys.push_back(std::move(key));
+  }
+  if (!r.done()) return false;
+  if (!usableWordsRequest(parsed)) return false;
+  out = std::move(parsed);
+  return true;
+}
+
+Bytes encodeWordsResult(bool ok) {
+  Bytes out;
+  out.reserve(8);
+  putU32(out, kMagic);
+  putU16(out, kVersion);
+  putU8(out, kKindWordsResult);
+  putU8(out, ok ? 1 : 0);
+  return out;
+}
+
+bool decodeWordsResult(const Bytes& data, bool& out) {
+  if (data.size() > kMaxMessage) return false;
+  Reader r{data.data(), data.size(), 0};
+  if (!readHeader(r, kKindWordsResult)) return false;
+  std::uint8_t ok = 0;
+  if (!r.getU8(ok) || !r.done()) return false;
+  if (ok > 1) return false;
+  out = ok != 0;
   return true;
 }
 

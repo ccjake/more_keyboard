@@ -22,6 +22,7 @@ struct EditData {
   bool caretOk = false;
   ITfContextView* view = nullptr;
   bool password = false;
+  bool noLearn = false;
   bool ran = false;  // false after a request: the session was refused
   std::shared_ptr<CompositionTarget> target;
 
@@ -272,6 +273,7 @@ HRESULT executePayload(TextService* service, ITfContext* context, TfEditCookie c
       return service->readCaretRect(payload->target, cookie, payload->view, &payload->caret, &payload->caretOk);
     case EditData::Kind::Password: {
       payload->password = false;
+      payload->noLearn = false;
       ITfReadOnlyProperty* prop = nullptr;
       if (FAILED(context->GetAppProperty(GUID_PROP_INPUTSCOPE, &prop)) || prop == nullptr) return S_OK;
       TF_SELECTION sel{};
@@ -291,7 +293,11 @@ HRESULT executePayload(TextService* service, ITfContext* context, TfEditCookie c
                 if (scopes[i] == IS_PASSWORD || scopes[i] == IS_NUMERIC_PASSWORD || scopes[i] == IS_NUMERIC_PIN ||
                     scopes[i] == IS_ALPHANUMERIC_PIN) {
                   payload->password = true;
-                  break;
+                  payload->noLearn = true;
+                }
+                if (scopes[i] == IS_URL || scopes[i] == IS_EMAIL_USERNAME || scopes[i] == IS_EMAIL_SMTPEMAILADDRESS ||
+                    scopes[i] == IS_PASSWORD || scopes[i] == IS_NUMERIC_PASSWORD || scopes[i] == IS_PRIVATE) {
+                  payload->noLearn = true;
                 }
               }
               CoTaskMemFree(scopes);
@@ -316,6 +322,25 @@ TextService::TextService() : session_(source_) {
   window_.setChooseCallback([this](std::size_t index) {
     try {
       chooseCandidate(index);
+    } catch (...) {
+    }
+  });
+  window_.setSelectCallback([this](std::size_t index) {
+    try {
+      selectCandidate(index);
+    } catch (...) {
+    }
+  });
+  window_.setCanRemoveCallback([this](std::size_t index) {
+    try {
+      return candidateCanRemove(index);
+    } catch (...) {
+      return false;
+    }
+  });
+  window_.setRemoveCallback([this](std::size_t index) {
+    try {
+      removeCandidate(index);
     } catch (...) {
     }
   });
@@ -737,6 +762,24 @@ TextService::ScopeCheck TextService::passwordScope(ITfContext* context) {
   return result->password ? ScopeCheck::Password : ScopeCheck::Clear;
 }
 
+bool TextService::contextMayLearn(ITfContext* context) {
+  if (context == nullptr || passive_) return false;
+  std::shared_ptr<EditData> data = makeEditData();
+  if (data == nullptr) return false;
+  data->kind = EditData::Kind::Password;
+  std::shared_ptr<EditData> result = data;
+  HRESULT sessionHr = S_OK;
+  const HRESULT hr = requestEditSession(context, TF_ES_SYNC | TF_ES_READ, data, &sessionHr);
+  if (FAILED(hr) || FAILED(sessionHr) || !result->ran) return false;
+  return !result->password && !result->noLearn;
+}
+
+void TextService::maybeLearn(ITfContext*, const KeyResult& result) {
+  if (result.learned.empty()) return;
+  if (!composingMayLearn_) return;
+  source_.learn(result.learned);
+}
+
 bool TextService::contextAllowsInput(ITfContext* context) {
   if (context == nullptr || threadMgr_ == nullptr || passive_) return false;
 
@@ -810,6 +853,9 @@ void TextService::finishCurrentTarget() {
 }
 
 void TextService::handleMappedKey(ITfContext* context, const MappedKey& key) {
+  // Decided once per composition, on the key path where a synchronous read is
+  // allowed; a candidate clicked with the mouse later uses the same answer.
+  if (!session_.composing()) composingMayLearn_ = contextMayLearn(context);
   const KeyResult result = session_.onKey(key.key, key.ch);
   if (!result.handled) return;
   applySessionResult(context, result);
@@ -819,6 +865,7 @@ void TextService::applySessionResult(ITfContext* context, const KeyResult& resul
   requestApply(context, utf8ToWide(result.commit), utf8ToWide(session_.input()), false);
   maybeRestartServer();
   updateCandidateUi(context);
+  maybeLearn(context, result);
 }
 
 std::shared_ptr<CompositionTarget> TextService::makeTarget(ITfContext* context) {
@@ -1203,6 +1250,48 @@ void TextService::chooseCandidate(std::size_t index) {
   if (session_.composing() && context != nullptr) {
     const KeyResult result = session_.choose(index);
     if (result.handled) applySessionResult(context, result);
+  }
+  if (context != nullptr) context->Release();
+  Release();
+}
+
+void TextService::selectCandidate(std::size_t index) {
+  if (!session_.composing()) return;
+  const std::vector<Candidate> page = session_.page();
+  if (index >= page.size()) return;
+  std::size_t current = session_.pageIndex() * Session::kPageSize + session_.selected();
+  const std::size_t want = session_.pageIndex() * Session::kPageSize + index;
+  while (current < want) {
+    session_.onKey(Key::Right);
+    ++current;
+  }
+  while (current > want) {
+    session_.onKey(Key::Left);
+    --current;
+  }
+  refreshModel();
+  if (!appDrawsUi_ && shown_) window_.update(model_);
+}
+
+bool TextService::candidateCanRemove(std::size_t index) const {
+  if (!session_.composing()) return false;
+  const std::vector<Candidate> page = session_.page();
+  if (index >= page.size()) return false;
+  return page[index].lang != Lang::Raw;
+}
+
+void TextService::removeCandidate(std::size_t index) {
+  AddRef();
+  ITfContext* context = uiContext_;
+  if (context != nullptr) context->AddRef();
+  if (session_.composing() && context != nullptr) {
+    const std::vector<Candidate> page = session_.page();
+    if (index < page.size() && page[index].lang != Lang::Raw) {
+      if (source_.remove(page[index].key())) {
+        session_.requery();
+        updateCandidateUi(context);
+      }
+    }
   }
   if (context != nullptr) context->Release();
   Release();

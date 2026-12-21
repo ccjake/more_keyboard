@@ -14,6 +14,8 @@ void unregisterCandidateWindowClass();
 class CandidateWindow {
  public:
   using ChooseCallback = std::function<void(std::size_t index)>;
+  using IndexCallback = std::function<void(std::size_t index)>;
+  using CanRemoveCallback = std::function<bool(std::size_t index)>;
 
   CandidateWindow();
   ~CandidateWindow();
@@ -22,6 +24,9 @@ class CandidateWindow {
   CandidateWindow& operator=(const CandidateWindow&) = delete;
 
   void setChooseCallback(ChooseCallback callback);
+  void setSelectCallback(IndexCallback callback);
+  void setRemoveCallback(IndexCallback callback);
+  void setCanRemoveCallback(CanRemoveCallback callback);
   void show(const CandidateViewModel& model, const RECT& caret);
   void update(const CandidateViewModel& model);
   void moveTo(const RECT& caret);
@@ -42,6 +47,8 @@ class CandidateWindow {
   bool readDarkTheme() const;
   void relayout();
   void reposition();
+  void selectAt(std::size_t index);
+  void showRemoveMenu(POINT screen);
 
   HWND hwnd_ = nullptr;
   CandidateViewModel model_{};
@@ -51,6 +58,9 @@ class CandidateWindow {
   bool dark_ = false;
   bool visible_ = false;
   ChooseCallback choose_;
+  IndexCallback select_;
+  IndexCallback remove_;
+  CanRemoveCallback canRemove_;
 };
 
 }  // namespace mk::win

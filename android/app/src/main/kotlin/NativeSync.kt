@@ -27,8 +27,9 @@ internal object NativeSync {
         peerId: ByteArray,
         kind: Int,
         keys: KeyLookup,
+        protocol: Int,
     ): Long
-    external fun pair(selfId: ByteArray, selfName: ByteArray, identity: ByteArray): Long
+    external fun pair(selfId: ByteArray, selfName: ByteArray, identity: ByteArray, protocol: Int): Long
     external fun accept(
         selfId: ByteArray,
         selfName: ByteArray,
@@ -41,6 +42,9 @@ internal object NativeSync {
     external fun confirm(channel: Long, sameCode: Boolean): ByteArray
     external fun sendText(channel: Long, text: ByteArray): ByteArray
     external fun sendGroup(channel: Long, list: ByteArray): ByteArray
+    external fun sendWords(channel: Long, message: ByteArray): ByteArray
+    external fun words(channel: Long): Boolean
+    external fun silent(channel: Long): Boolean
     external fun destroy(channel: Long)
 
     external fun createGate(): Long

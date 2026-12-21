@@ -54,6 +54,7 @@ class KeyboardTest {
         shell("ime set $id")
         val intent = Intent(instrumentation.targetContext, SetupActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        Words.resetForTests(instrumentation.targetContext)
         activity = instrumentation.startActivitySync(intent) as SetupActivity
         fields()
         // The first input waits for the dictionaries.
@@ -71,6 +72,7 @@ class KeyboardTest {
         KeyboardPrefs.resetModifierActions(instrumentation.targetContext)
         KeyboardPrefs.setKeyHeightPercent(instrumentation.targetContext, 100)
         instrumentation.runOnMainSync { activity.finish() }
+        Words.resetForTests(instrumentation.targetContext)
     }
 
     private fun fields() {
@@ -386,6 +388,82 @@ class KeyboardTest {
         expect("nihao ")
         tap("删除")
         expect("nihao")
+    }
+
+    @Test
+    fun learnsNewWords() {
+        // A word typed as it is, committed with Enter, is offered next time.
+        type("zzqwort")
+        tap("回车")  // commits the composition as typed, no new line
+        expect("zzqwort")
+        type("zzqw")
+        find("zzqwort")
+        tap(candidate("zzqwort")!!)
+        expect("zzqwortzzqwort")
+        // Long press on a candidate: the candidate row asks, 删除选词 removes the learned word.
+        type(" ")
+        set("")
+        type("zzqw")
+        tap(candidate("zzqwort")!!, hold = 800)
+        tap("取消")
+        assertNotNull("cancel keeps it", candidate("zzqwort"))
+        tap(candidate("zzqwort")!!, hold = 800)
+        tap("删除选词")
+        waitFor("removed") { candidate("zzqwort") == null }
+        assertEquals("zzqw", text(first))  // the input stays
+        tap("删除"); tap("删除"); tap("删除"); tap("删除")
+        type("zzqwort")
+        SystemClock.sleep(300)
+        assertTrue("not learned any more", Words.get(instrumentation.targetContext).liveTexts().none { it == "zzqwort" })
+    }
+
+    @Test
+    fun usedWordsMoveUp() {
+        type("dan")
+        find("但")
+        val base = candidateTexts().indexOf("单")
+        assertTrue("单 is not first: $base", base > 0)
+        repeat(2) {
+            tap(candidate("单")!!)
+            expect(if (it == 0) "单" else "单单")
+            type("dan")
+            find("但")
+        }
+        assertEquals("used twice: first", "单", candidateTexts().first())
+        // A dictionary word: removing clears what was learned, the word stays.
+        tap(candidate("单")!!, hold = 800)
+        tap("删除选词")
+        waitFor("back in place") { candidateTexts().firstOrNull() == "但" }
+        assertNotNull("dictionary word stays", candidate("单"))
+    }
+
+    @Test
+    fun privateFieldsDoNotLearn() {
+        instrumentation.runOnMainSync {
+            second.imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        useField(InputType.TYPE_CLASS_TEXT)
+        type("zzqwort")
+        tap("回车")
+        SystemClock.sleep(300)
+        assertTrue(Words.get(instrumentation.targetContext).liveTexts().none { it == "zzqwort" })
+    }
+
+    /** Candidate texts left to right (the row may need scrolling; only those on screen). */
+    private fun candidateTexts(): List<String> {
+        val found = mutableListOf<Pair<Rect, String>>()
+        fun visit(node: AccessibilityNodeInfo?) {
+            if (node == null) return
+            val d = node.contentDescription?.toString()
+            if (node.isVisibleToUser && node.text != null && d == node.text.toString()) {
+                val r = Rect().also(node::getBoundsInScreen)
+                found += r to d
+            }
+            for (i in 0 until node.childCount) visit(node.getChild(i))
+        }
+        automation.windows.filter { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }.forEach { visit(it.root) }
+        val top = found.minOfOrNull { it.first.top } ?: return emptyList()
+        return found.filter { it.first.top == top }.sortedBy { it.first.left }.map { it.second }
     }
 
     @Test

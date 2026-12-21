@@ -74,6 +74,35 @@ CandidateWindow::~CandidateWindow() {
 
 void CandidateWindow::setChooseCallback(ChooseCallback callback) { choose_ = std::move(callback); }
 
+void CandidateWindow::setSelectCallback(IndexCallback callback) { select_ = std::move(callback); }
+
+void CandidateWindow::setRemoveCallback(IndexCallback callback) { remove_ = std::move(callback); }
+
+void CandidateWindow::setCanRemoveCallback(CanRemoveCallback callback) { canRemove_ = std::move(callback); }
+
+void CandidateWindow::selectAt(std::size_t index) {
+  if (index >= model_.items.size()) return;
+  model_.selected = index;
+  if (hwnd_ != nullptr) InvalidateRect(hwnd_, nullptr, FALSE);
+  if (select_) select_(index);
+}
+
+void CandidateWindow::showRemoveMenu(POINT screen) {
+  if (hwnd_ == nullptr) return;
+  HMENU menu = CreatePopupMenu();
+  if (menu == nullptr) return;
+  AppendMenuW(menu, MF_STRING, 1, L"删除选词");
+  const HWND previous = GetForegroundWindow();
+  const UINT cmd =
+      TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, 0, hwnd_, nullptr);
+  PostMessageW(hwnd_, WM_NULL, 0, 0);
+  DestroyMenu(menu);
+  if (previous != nullptr && previous != hwnd_ && IsWindow(previous)) {
+    SetForegroundWindow(previous);
+  }
+  if (cmd == 1 && remove_) remove_(model_.selected);
+}
+
 bool CandidateWindow::ensureWindow() {
   if (hwnd_ != nullptr) return true;
   HINSTANCE module = g_module != nullptr ? g_module : GetModuleHandleW(nullptr);
@@ -206,6 +235,20 @@ LRESULT CandidateWindow::handle(UINT msg, WPARAM wParam, LPARAM lParam) {
       if (index >= 0 && choose_) choose_(static_cast<std::size_t>(index));
       return 0;
     }
+    case WM_RBUTTONUP: {
+      POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+      const int index = hitTest(layout_, pt);
+      if (index < 0) return 0;
+      selectAt(static_cast<std::size_t>(index));
+      if (canRemove_ && canRemove_(static_cast<std::size_t>(index))) {
+        POINT screen = pt;
+        ClientToScreen(hwnd_, &screen);
+        showRemoveMenu(screen);
+      }
+      return 0;
+    }
+    case WM_CONTEXTMENU:
+      return 0;
     case WM_NCHITTEST:
       return HTCLIENT;
     default:

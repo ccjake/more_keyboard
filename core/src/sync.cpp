@@ -27,10 +27,10 @@ constexpr std::uint8_t kTypeFinished = 4;
 constexpr std::uint8_t kTypeConfirm = 5;
 constexpr std::uint8_t kTypeText = 6;
 constexpr std::uint8_t kTypeGroup = 7;
+constexpr std::uint8_t kTypeWords = 8;
 constexpr std::uint8_t kModeConnectOld = 0;
 constexpr std::uint8_t kModePair = 1;
 constexpr std::uint8_t kModeConnectIdentity = 2;
-constexpr std::uint8_t kProtocolVersion = 2;
 constexpr char kFinished[] = "mk finished";
 constexpr char kConfirm[] = "mk confirm";
 
@@ -154,11 +154,13 @@ struct Channel::Impl {
   std::string peerId;
   KeyLookup keys;
   bool allowPairing = false;
+  int protocol = 0;
 
   Phase phase = Phase::Idle;
   bool started = false;
   bool failed = false;
   bool ready = false;
+  bool receivedAny = false;
   bool keysReady = false;
   bool userAnswered = false;
   bool sentConfirm = false;
@@ -185,7 +187,8 @@ struct Channel::Impl {
   Bytes recvKey;
   Bytes codeBlock;
 
-  Impl(Crypto& c, Role r, Mode m, KeyKind kind, Self s, std::string pid, KeyLookup k, bool allow)
+  Impl(Crypto& c, Role r, Mode m, KeyKind kind, Self s, std::string pid, KeyLookup k, bool allow,
+       int proto)
       : crypto(c),
         role(r),
         mode(m),
@@ -193,7 +196,8 @@ struct Channel::Impl {
         self(std::move(s)),
         peerId(std::move(pid)),
         keys(std::move(k)),
-        allowPairing(allow) {}
+        allowPairing(allow),
+        protocol(proto) {}
 
   ~Impl() { wipeAll(); }
 
@@ -446,7 +450,12 @@ struct Channel::Impl {
     const std::uint8_t* p = nullptr;
     if (!take(body, i, 4, p)) return false;
     if (p[0] != 'M' || p[1] != 'K' || p[2] != 'S' || p[3] != 'Y') return false;
-    if (!take(body, i, 1, p) || p[0] != kProtocolVersion) return false;
+    if (!take(body, i, 1, p)) return false;
+    if (p[0] != static_cast<std::uint8_t>(kProtocolOld) &&
+        p[0] != static_cast<std::uint8_t>(kProtocolWords)) {
+      return false;
+    }
+    protocol = p[0];
     if (!take(body, i, 1, p)) return false;
     if (p[0] == kModeConnectOld || p[0] == kModeConnectIdentity) {
       mode = Mode::Connect;
@@ -620,6 +629,21 @@ struct Channel::Impl {
     return true;
   }
 
+  bool handleWords(const Bytes& header, const Bytes& body, Output& out) {
+    if (!ready || phase != Phase::Ready || protocol != kProtocolWords) return false;
+    Bytes plain;
+    if (!openSealed(header, body, plain)) return false;
+    if (plain.empty() || plain.size() > kMaxText) {
+      wipeBytes(plain);
+      return false;
+    }
+    Event e;
+    e.kind = Event::Kind::Words;
+    e.data = std::move(plain);
+    out.events.push_back(std::move(e));
+    return true;
+  }
+
   bool handleFrame(std::uint8_t type, const Bytes& header, const Bytes& body, Output& out) {
     switch (type) {
       case kTypeHello:
@@ -642,6 +666,8 @@ struct Channel::Impl {
         return handleText(header, body, out);
       case kTypeGroup:
         return handleGroup(header, body, out);
+      case kTypeWords:
+        return handleWords(header, body, out);
       default:
         return false;
     }
@@ -656,6 +682,7 @@ struct Channel::Impl {
       return fail(std::move(out));
     }
     if (role == Role::Initiator) {
+      if (protocol != kProtocolOld && protocol != kProtocolWords) return fail(std::move(out));
       if (mode == Mode::Connect) {
         if (keyKind != KeyKind::Old && keyKind != KeyKind::Identity) return fail(std::move(out));
         if (!validId(peerId) || peerId == self.device.id) return fail(std::move(out));
@@ -678,7 +705,7 @@ struct Channel::Impl {
 
       Bytes helloBody;
       appendRaw(helloBody, "MKSY");
-      helloBody.push_back(kProtocolVersion);
+      helloBody.push_back(static_cast<std::uint8_t>(protocol));
       helloBody.push_back(mode == Mode::Pair ? kModePair : modeByte(keyKind));
       appendRaw(helloBody, self.device.id);
       helloBody.push_back(static_cast<std::uint8_t>(self.device.name.size()));
@@ -698,7 +725,10 @@ struct Channel::Impl {
     if (failed) return out;
     if (!started) return out;
     if (size > 0 && data == nullptr) return fail(std::move(out));
-    if (size > 0) inbuf.insert(inbuf.end(), data, data + size);
+    if (size > 0) {
+      receivedAny = true;
+      inbuf.insert(inbuf.end(), data, data + size);
+    }
 
     while (!failed) {
       if (inbuf.size() < 4) break;
@@ -765,21 +795,32 @@ struct Channel::Impl {
     if (!sealFrame(kTypeGroup, list, out.send)) return fail(std::move(out));
     return out;
   }
+
+  Output sendWords(const Bytes& message) {
+    Output out;
+    if (failed || !ready || protocol != kProtocolWords) return out;
+    if (message.empty() || message.size() > kMaxText) return out;
+    if (!sealFrame(kTypeWords, message, out.send)) return fail(std::move(out));
+    return out;
+  }
 };
 
-Channel Channel::connect(Crypto& crypto, Self self, std::string peerId, KeyKind kind, KeyLookup keys) {
+Channel Channel::connect(Crypto& crypto, Self self, std::string peerId, KeyKind kind, KeyLookup keys,
+                         int protocol) {
   return Channel(std::make_unique<Impl>(crypto, Impl::Role::Initiator, Impl::Mode::Connect, kind,
-                                        std::move(self), std::move(peerId), std::move(keys), false));
+                                        std::move(self), std::move(peerId), std::move(keys), false,
+                                        protocol));
 }
 
-Channel Channel::pair(Crypto& crypto, Self self) {
+Channel Channel::pair(Crypto& crypto, Self self, int protocol) {
   return Channel(std::make_unique<Impl>(crypto, Impl::Role::Initiator, Impl::Mode::Pair, KeyKind::Old,
-                                        std::move(self), std::string(), KeyLookup(), false));
+                                        std::move(self), std::string(), KeyLookup(), false, protocol));
 }
 
 Channel Channel::accept(Crypto& crypto, Self self, KeyLookup keys, bool allowPairing) {
   return Channel(std::make_unique<Impl>(crypto, Impl::Role::Responder, Impl::Mode::Connect, KeyKind::Old,
-                                        std::move(self), std::string(), std::move(keys), allowPairing));
+                                        std::move(self), std::string(), std::move(keys), allowPairing,
+                                        0));
 }
 
 Channel::Channel(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -855,9 +896,28 @@ Output Channel::sendGroup(const Bytes& list) {
   }
 }
 
+Output Channel::sendWords(const Bytes& message) {
+  if (!impl_) return {};
+  try {
+    return impl_->sendWords(message);
+  } catch (...) {
+    try {
+      return impl_->fail({});
+    } catch (...) {
+      return {};
+    }
+  }
+}
+
 bool Channel::ready() const { return impl_ && impl_->ready && !impl_->failed; }
 
 bool Channel::failed() const { return impl_ && impl_->failed; }
+
+bool Channel::words() const {
+  return impl_ && impl_->ready && !impl_->failed && impl_->protocol == kProtocolWords;
+}
+
+bool Channel::silent() const { return impl_ && !impl_->receivedAny; }
 
 bool ClipboardGate::onLocal(std::string_view text, bool sensitive) {
   try {

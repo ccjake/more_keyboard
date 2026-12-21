@@ -18,10 +18,12 @@ struct SyncCallbacks {  // all run on the node's thread and must return quickly
   std::function<void()> devicesChanged;  // members or connected devices changed
 };
 
+class WordStore;
+
 class SyncNode {
  public:
   // While the node runs, only the node may change `store`.
-  SyncNode(mk::sync::Crypto& crypto, DeviceStore& store, SyncCallbacks callbacks);
+  SyncNode(mk::sync::Crypto& crypto, DeviceStore& store, SyncCallbacks callbacks, WordStore* words = nullptr);
   ~SyncNode();
 
   // Listens on `address` (IPv4). Port 0 chooses a free one.
@@ -37,6 +39,8 @@ class SyncNode {
   void remove(const std::string& deviceId);  // from the group, on all devices
   void leave();                              // the group, with this device
   void localText(const std::string& text, bool sensitive);
+  void wordsChanged();
+  void syncWords(bool enabled);
   std::vector<std::string> connected() const;  // ids
 
  private:

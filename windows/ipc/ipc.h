@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -31,6 +32,21 @@ bool decodeRequest(const Bytes& data, Request& out);
 Bytes encodeResponse(const std::vector<Candidate>& candidates);
 bool decodeResponse(const Bytes& data, std::vector<Candidate>& out);
 
+struct WordsRequest {
+  enum class Kind : std::uint8_t { Learn = 1, Remove = 2 };
+  Kind kind = Kind::Learn;
+  std::vector<WordKey> keys;  // Learn: 1..64 keys; Remove: exactly 1
+};
+Bytes encodeWords(const WordsRequest& request);
+bool decodeWords(const Bytes& data, WordsRequest& out);  // strict like the others; lang Chinese/German only; text/code 1..kMaxWordBytes, valid UTF-8
+Bytes encodeWordsResult(bool ok);
+bool decodeWordsResult(const Bytes& data, bool& out);
+
+struct WordsHandler {  // called on server threads; must be thread-safe
+  std::function<bool(const std::vector<WordKey>&)> learn;
+  std::function<bool(const WordKey&)> remove;
+};
+
 // Pipe of the current user's logon session.
 std::wstring defaultPipeName();
 
@@ -42,6 +58,8 @@ class PipeSource : public CandidateSource {
   explicit PipeSource(std::wstring pipeName = defaultPipeName(), std::uint32_t timeoutMs = 100);
   ~PipeSource() override;
   std::vector<Candidate> query(std::string_view input, std::size_t limit, Lang last) override;
+  void learn(const std::vector<WordKey>& keys);
+  bool remove(const WordKey& key);
 
  private:
   struct Impl;
@@ -53,7 +71,7 @@ class PipeSource : public CandidateSource {
 class PipeServer {
  public:
   // The engine must outlive the server and must not be used elsewhere.
-  explicit PipeServer(Engine& engine, std::wstring pipeName = defaultPipeName());
+  explicit PipeServer(Engine& engine, std::wstring pipeName = defaultPipeName(), WordsHandler words = {});
   ~PipeServer();
 
   // False if another server already owns the name or the pipe cannot be made.

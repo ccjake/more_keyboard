@@ -8,12 +8,14 @@
 
 namespace mk::win {
 
+class WordStore;
+
 class SyncApp {
  public:
   // `folder` holds the settings and the device store. Must be used on one
   // thread that pumps messages. Without a working tray or network the rest of
-  // the process goes on.
-  explicit SyncApp(std::wstring folder);
+  // the process goes on. `words` may be null; it must outlive the app.
+  explicit SyncApp(std::wstring folder, WordStore* words = nullptr);
   ~SyncApp();
   bool dialogMessage(MSG& msg);  // keys in the pairing window; true: already handled
   SyncApp(const SyncApp&) = delete;

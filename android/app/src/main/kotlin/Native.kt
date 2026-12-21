@@ -33,4 +33,15 @@ internal object Native {
 
     /** All candidates, best first, separated by line feeds. Empty if there are none. */
     external fun candidates(session: Long): ByteArray
+
+    /**
+     * Count, then for every candidate: lang, code and text. Numbers are 4 bytes,
+     * big endian. Lang is the position in `mk::Lang`.
+     */
+    external fun candidateKeys(session: Long): ByteArray
+
+    /** The words learned by the last key, choose or finish. Same encoding as [candidateKeys]. */
+    external fun learned(session: Long): ByteArray
+
+    external fun requery(session: Long)
 }

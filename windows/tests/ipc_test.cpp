@@ -7,6 +7,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <random>
 #include <sstream>
 #include <string>
@@ -48,7 +49,7 @@ bool equal(const std::vector<Candidate>& a, const std::vector<Candidate>& b) {
   if (a.size() != b.size()) return false;
   for (std::size_t i = 0; i < a.size(); ++i) {
     if (a[i].text != b[i].text || a[i].lang != b[i].lang || a[i].consumed != b[i].consumed ||
-        a[i].score != b[i].score) {
+        a[i].score != b[i].score || a[i].code != b[i].code) {
       return false;
     }
   }
@@ -61,8 +62,8 @@ void protocol() {
   Bytes data = encodeRequest(q);
   check(decodeRequest(data, back) && back.last == q.last && back.limit == 45 && back.input == q.input,
         "request round trip");
-  std::vector<Candidate> list{{"你好", Lang::Chinese, 5, -1.5}, {"", Lang::Raw, 0, 0.0},
-                              {"Straße", Lang::German, 6, 4000.25}};
+  std::vector<Candidate> list{{"你好", Lang::Chinese, 5, -1.5, "ni hao"}, {"", Lang::Raw, 0, 0.0, ""},
+                              {"Straße", Lang::German, 6, 4000.25, "straße"}};
   std::vector<Candidate> listBack;
   Bytes answer = encodeResponse(list);
   check(decodeResponse(answer, listBack) && equal(list, listBack), "response round trip");
@@ -109,6 +110,69 @@ void protocol() {
       for (const auto& c : listBack) check(std::isfinite(c.score), "accepted score is finite");
     }
   }
+}
+
+void wordsProtocol() {
+  WordsRequest learn{WordsRequest::Kind::Learn, {{Lang::Chinese, "tang ping", "躺平"}, {Lang::German, "grüß", "Grüß"}}};
+  WordsRequest back;
+  Bytes data = encodeWords(learn);
+  check(decodeWords(data, back) && back.kind == learn.kind && back.keys == learn.keys, "learn round trip");
+  WordsRequest remove{WordsRequest::Kind::Remove, {{Lang::Chinese, "dan", "单"}}};
+  Bytes rdata = encodeWords(remove);
+  check(decodeWords(rdata, back) && back.kind == remove.kind && back.keys == remove.keys, "remove round trip");
+  for (std::size_t n = 0; n < data.size(); ++n) {
+    check(!decodeWords(Bytes(data.begin(), data.begin() + n), back), "truncated words request");
+  }
+  Request q;
+  check(!decodeRequest(data, q) && !decodeWords(encodeRequest(Request{Lang::None, 9, "a"}), back),
+        "query and words are not mixed up");
+  check(!decodeWords(encodeWords({WordsRequest::Kind::Remove, {}}), back) &&
+            !decodeWords(encodeWords({WordsRequest::Kind::Remove, {{Lang::Chinese, "a", "a"}, {Lang::Chinese, "b", "b"}}}),
+                         back) &&
+            !decodeWords(encodeWords({WordsRequest::Kind::Learn, {}}), back) &&
+            !decodeWords(encodeWords({WordsRequest::Kind::Learn, {{Lang::Raw, "a", "a"}}}), back),
+        "remove takes one key, learn at least one, no raw");
+}
+
+void wordsThroughThePipe() {
+  const std::wstring name = testName(L"w");
+  Engine e;
+  load(e);
+  std::vector<WordKey> learned;
+  std::vector<WordKey> removed;
+  std::mutex m;
+  WordsHandler handler;
+  handler.learn = [&](const std::vector<WordKey>& keys) {
+    std::lock_guard<std::mutex> l(m);
+    learned.insert(learned.end(), keys.begin(), keys.end());
+    return true;
+  };
+  handler.remove = [&](const WordKey& key) {
+    std::lock_guard<std::mutex> l(m);
+    removed.push_back(key);
+    return key.text != "nein";
+  };
+  PipeServer server(e, name, handler);
+  check(server.start(), "server with words starts");
+  PipeSource client(name, 2000);
+  auto r = client.query("nihao", 9, Lang::None);
+  check(!r.empty() && r[0].code == "ni hao", "candidates carry their code");
+  client.learn({{Lang::Chinese, "tang ping", "躺平"}});
+  check(client.remove({Lang::Chinese, "dan", "单"}), "remove answers true");
+  check(!client.remove({Lang::Chinese, "nein", "nein"}), "remove answers false");
+  for (int i = 0; i < 100; ++i) {
+    {
+      std::lock_guard<std::mutex> l(m);
+      if (!learned.empty()) break;
+    }
+    Sleep(20);
+  }
+  std::lock_guard<std::mutex> l(m);
+  check(learned.size() == 1 && learned[0].text == "躺平" && learned[0].code == "tang ping", "learn reaches the server");
+  check(removed.size() == 2 && removed[0].text == "单", "remove reaches the server");
+  PipeSource none(testName(L"nothing"), 100);
+  none.learn({{Lang::Chinese, "a", "a"}});
+  check(!none.remove({Lang::Chinese, "a", "a"}), "no server: nothing removed, no hang");
 }
 
 void roundTrip() {
@@ -236,6 +300,8 @@ int main() {
   roundTrip();
   missingServer();
   silentServer();
+  wordsProtocol();
+  wordsThroughThePipe();
   check(defaultPipeName().rfind(L"\\\\.\\pipe\\more_keyboard.", 0) == 0, "default name");
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures == 0 ? 0 : 1;

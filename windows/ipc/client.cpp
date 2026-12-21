@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -91,6 +92,7 @@ struct PipeSource::Impl {
   HANDLE pipe = INVALID_HANDLE_VALUE;
   HANDLE event = nullptr;
   Clock::time_point retryAfter{};
+  std::mutex mu;
 
   Impl(std::wstring pipeName, std::uint32_t timeout)
       : name(std::move(pipeName)), timeoutMs(timeout) {
@@ -147,11 +149,38 @@ struct PipeSource::Impl {
     }
   }
 
-  bool transact(const Bytes& request, std::vector<Candidate>& out, Clock::time_point deadline) {
+  bool transact(const Bytes& request, Bytes& response, Clock::time_point deadline) {
     if (!writeAll(pipe, event, request, deadline)) return false;
+    return readMessage(pipe, event, response, deadline);
+  }
+
+  bool transactQuery(const Bytes& request, std::vector<Candidate>& out, Clock::time_point deadline) {
     Bytes response;
-    if (!readMessage(pipe, event, response, deadline)) return false;
+    if (!transact(request, response, deadline)) return false;
     return decodeResponse(response, out);
+  }
+
+  bool transactWords(const Bytes& request, bool& ok, Clock::time_point deadline) {
+    Bytes response;
+    if (!transact(request, response, deadline)) return false;
+    return decodeWordsResult(response, ok);
+  }
+
+  bool sendWords(const WordsRequest& req, bool& ok) {
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+    const Bytes encoded = encodeWords(req);
+    WordsRequest decoded;
+    if (!decodeWords(encoded, decoded)) return false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      if (!connected()) {
+        if (!connect(deadline)) return false;
+      }
+      if (transactWords(encoded, ok, deadline)) return true;
+      closePipe();
+      if (attempt == 0 && remainingMs(deadline) > 0) continue;
+      return false;
+    }
+    return false;
   }
 };
 
@@ -163,6 +192,7 @@ PipeSource::~PipeSource() = default;
 std::vector<Candidate> PipeSource::query(std::string_view input, std::size_t limit, Lang last) {
   try {
     if (!impl_) return {};
+    std::lock_guard<std::mutex> lock(impl_->mu);
     const auto deadline = Clock::now() + std::chrono::milliseconds(impl_->timeoutMs);
     Request req;
     req.last = last;
@@ -176,7 +206,7 @@ std::vector<Candidate> PipeSource::query(std::string_view input, std::size_t lim
         if (!impl_->connect(deadline)) return {};
       }
       std::vector<Candidate> result;
-      if (impl_->transact(encoded, result, deadline)) return result;
+      if (impl_->transactQuery(encoded, result, deadline)) return result;
       impl_->closePipe();
       if (attempt == 0 && remainingMs(deadline) > 0) continue;
       return {};
@@ -185,6 +215,42 @@ std::vector<Candidate> PipeSource::query(std::string_view input, std::size_t lim
   } catch (...) {
     if (impl_) impl_->closePipe();
     return {};
+  }
+}
+
+void PipeSource::learn(const std::vector<WordKey>& keys) {
+  try {
+    if (!impl_ || keys.empty()) return;
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    std::size_t at = 0;
+    while (at < keys.size()) {
+      WordsRequest req;
+      req.kind = WordsRequest::Kind::Learn;
+      const std::size_t n = keys.size() - at > 64 ? 64 : keys.size() - at;
+      req.keys.assign(keys.begin() + static_cast<std::ptrdiff_t>(at),
+                      keys.begin() + static_cast<std::ptrdiff_t>(at + n));
+      bool ok = false;
+      if (!impl_->sendWords(req, ok)) return;
+      at += n;
+    }
+  } catch (...) {
+    if (impl_) impl_->closePipe();
+  }
+}
+
+bool PipeSource::remove(const WordKey& key) {
+  try {
+    if (!impl_) return false;
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    WordsRequest req;
+    req.kind = WordsRequest::Kind::Remove;
+    req.keys.push_back(key);
+    bool ok = false;
+    if (!impl_->sendWords(req, ok)) return false;
+    return ok;
+  } catch (...) {
+    if (impl_) impl_->closePipe();
+    return false;
   }
 }
 

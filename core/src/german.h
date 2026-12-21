@@ -12,6 +12,7 @@ namespace detail {
 
 struct GermanHit {
   std::string text;
+  std::string code;
   std::uint64_t count = 0;
   bool exact = false;
 };
@@ -32,6 +33,7 @@ class GermanDict {
              std::vector<GermanHit>& out) const;
 
   const std::vector<Entry>& entries() const { return entries_; }
+  void collectKeys(std::vector<std::string>& keys) const;
 
  private:
   struct Node {
@@ -57,6 +59,7 @@ class GermanDict {
 };
 
 bool parseGermanWord(std::string_view word, std::vector<std::uint32_t>& letters);
+std::string germanLower(std::string_view word);
 
 }  // namespace detail
 }  // namespace mk

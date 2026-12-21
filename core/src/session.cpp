@@ -106,6 +106,57 @@ void capitalizeGerman(std::string& text) {
   }
 }
 
+std::size_t utf8Chars(std::string_view s) {
+  std::size_t n = 0;
+  std::size_t i = 0;
+  while (i < s.size()) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    int len = 1;
+    if (c >= 0x80) {
+      if ((c & 0xE0) == 0xC0) len = 2;
+      else if ((c & 0xF0) == 0xE0) len = 3;
+      else if ((c & 0xF8) == 0xF0) len = 4;
+    }
+    if (i + static_cast<std::size_t>(len) > s.size()) break;
+    i += static_cast<std::size_t>(len);
+    ++n;
+  }
+  return n;
+}
+
+bool learnableRaw(std::string_view text) {
+  if (utf8Chars(text) < 3) return false;
+  std::size_t i = 0;
+  while (i < text.size()) {
+    unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c < 0x80) {
+      if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))) return false;
+      ++i;
+      continue;
+    }
+    if (c == 0xC3 && i + 1 < text.size()) {
+      unsigned char c1 = static_cast<unsigned char>(text[i + 1]);
+      if (c1 == 0xA4 || c1 == 0xB6 || c1 == 0xBC || c1 == 0x9F || c1 == 0x84 || c1 == 0x96 ||
+          c1 == 0x9C) {
+        i += 2;
+        continue;
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
+std::string asciiLowerCopy(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (unsigned char c : s) {
+    if (c >= 'A' && c <= 'Z') out.push_back(static_cast<char>(c - 'A' + 'a'));
+    else out.push_back(static_cast<char>(c));
+  }
+  return out;
+}
+
 std::string mapPunct(char32_t ch, Lang last) {
   if (last == Lang::Chinese) {
     switch (ch) {
@@ -182,8 +233,47 @@ void Session::refresh() {
     raw.text = input_;
     raw.lang = Lang::Raw;
     raw.consumed = input_.size();
+    raw.code = asciiLowerCopy(input_);
     candidates_.push_back(std::move(raw));
   }
+}
+
+void Session::clearParts() {
+  parts_.clear();
+  partExplicit_.clear();
+}
+
+void Session::remember(KeyResult& result, const Candidate& cand, bool explicitChoice) {
+  if (cand.lang == Lang::Raw) {
+    if (!learnableRaw(cand.text)) return;
+  } else if (cand.lang != Lang::Chinese && cand.lang != Lang::German) {
+    return;
+  }
+  WordKey key = cand.key();
+  if (cand.lang == Lang::Raw && key.code.empty()) key.code = asciiLowerCopy(cand.text);
+  result.learned.push_back(key);
+  parts_.push_back(key);
+  partExplicit_.push_back(explicitChoice ? 1 : 0);
+}
+
+void Session::finishParts(KeyResult& result) {
+  if (parts_.size() >= 2) {
+    bool allExplicit = true;
+    bool allChinese = true;
+    std::string text;
+    std::string code;
+    for (std::size_t i = 0; i < parts_.size(); ++i) {
+      if (!partExplicit_[i]) allExplicit = false;
+      if (parts_[i].lang != Lang::Chinese) allChinese = false;
+      text += parts_[i].text;
+      if (i != 0) code.push_back(' ');
+      code += parts_[i].code;
+    }
+    if (allExplicit && allChinese && utf8Chars(text) <= 8) {
+      result.learned.push_back(WordKey{Lang::Chinese, std::move(code), std::move(text)});
+    }
+  }
+  clearParts();
 }
 
 std::string Session::take(std::size_t index) {
@@ -225,6 +315,12 @@ void Session::reset() {
   selected_ = 0;
   last_ = Lang::None;
   afterDigit_ = false;
+  clearParts();
+}
+
+void Session::requery() {
+  if (!composing()) return;
+  refresh();
 }
 
 bool Session::wouldHandle(Key key, char32_t ch) const {
@@ -242,7 +338,10 @@ KeyResult Session::choose(std::size_t index) {
   const std::vector<Candidate> current = page();
   if (index >= current.size()) return result;
   result.handled = true;
+  const Candidate chosen = candidates_[pageIndex() * kPageSize + index];
   result.commit = take(pageIndex() * kPageSize + index);
+  remember(result, chosen, true);
+  if (!composing()) finishParts(result);
   return result;
 }
 
@@ -250,7 +349,10 @@ KeyResult Session::chooseAny(std::size_t index) {
   KeyResult result;
   if (!composing() || index >= candidates_.size()) return result;
   result.handled = true;
+  const Candidate chosen = candidates_[index];
   result.commit = take(index);
+  remember(result, chosen, true);
+  if (!composing()) finishParts(result);
   return result;
 }
 
@@ -259,9 +361,12 @@ KeyResult Session::finish() {
   if (!composing()) return result;
   result.handled = true;
   if (!candidates_.empty()) {
+    const Candidate first = candidates_[selected_];
     result.commit = take(selected_);
+    remember(result, first, false);
     while (!input_.empty() && !candidates_.empty()) result.commit += take(0);
   }
+  clearParts();
   return result;
 }
 
@@ -284,14 +389,22 @@ KeyResult Session::onKey(Key key, char32_t ch) {
         const std::size_t index = static_cast<std::size_t>(ch - U'1');
         const std::vector<Candidate> current = page();
         if (index < current.size()) {
-          result.commit = take(pageIndex() * kPageSize + index);
+          const std::size_t at = pageIndex() * kPageSize + index;
+          const Candidate chosen = candidates_[at];
+          result.commit = take(at);
+          remember(result, chosen, true);
+          if (!composing()) finishParts(result);
         }
         return result;
       }
       if (isAsciiDigit(ch)) return result;
       if (isControl(ch)) return result;
 
-      result.commit = finish().commit;
+      {
+        KeyResult done = finish();
+        result.commit = done.commit;
+        result.learned = std::move(done.learned);
+      }
       result.commit += mapPunct(ch, last_);
       return result;
     }
@@ -299,22 +412,30 @@ KeyResult Session::onKey(Key key, char32_t ch) {
     switch (key) {
       case Key::Space: {
         if (candidates_.empty()) return result;
-        const Lang lang = candidates_[selected_].lang;
+        const Candidate chosen = candidates_[selected_];
+        const Lang lang = chosen.lang;
         result.commit = take(selected_);
+        remember(result, chosen, true);
         if ((lang == Lang::German || lang == Lang::Raw) && input_.empty()) {
           result.commit.push_back(' ');
         }
+        if (!composing()) finishParts(result);
         return result;
       }
       case Key::Enter:
         result.commit = input_;
+        if (learnableRaw(input_)) {
+          result.learned.push_back(WordKey{Lang::German, asciiLowerCopy(input_), input_});
+        }
         input_.clear();
         candidates_.clear();
         selected_ = 0;
         last_ = Lang::German;
+        clearParts();
         return result;
       case Key::Backspace:
         removeLastChar(input_);
+        clearParts();
         if (input_.empty()) {
           candidates_.clear();
           selected_ = 0;
@@ -326,6 +447,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
         input_.clear();
         candidates_.clear();
         selected_ = 0;
+        clearParts();
         return result;
       case Key::Left:
         if (selected_ > 0) --selected_;
@@ -359,6 +481,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
   if (key == Key::Char && isInputLetter(ch)) {
     result.handled = true;
     afterDigit_ = false;
+    clearParts();
     appendUtf8(input_, ch);
     refresh();
     return result;

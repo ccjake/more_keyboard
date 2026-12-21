@@ -1,5 +1,8 @@
+#include "crypto_cng.h"
+#include "device_store.h"
 #include "ipc.h"
 #include "sync_app.h"
+#include "word_store.h"
 
 #include <windows.h>
 #include <commctrl.h>
@@ -15,6 +18,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -103,6 +107,65 @@ std::wstring localAppFolder() {
   return folder;
 }
 
+bool validWordsId(const std::string& id) {
+  if (id.size() != 32) return false;
+  for (char c : id) {
+    const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    if (!hex) return false;
+  }
+  return true;
+}
+
+std::string toHex(const mk::sync::Bytes& bytes) {
+  static constexpr char kDigits[] = "0123456789abcdef";
+  std::string out(bytes.size() * 2, '0');
+  for (std::size_t i = 0; i < bytes.size(); ++i) {
+    out[i * 2] = kDigits[(bytes[i] >> 4) & 0x0F];
+    out[i * 2 + 1] = kDigits[bytes[i] & 0x0F];
+  }
+  return out;
+}
+
+std::string readSmallFile(const std::wstring& path) {
+  HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                         nullptr);
+  if (h == INVALID_HANDLE_VALUE) return {};
+  char buf[64] = {};
+  DWORD got = 0;
+  const BOOL ok = ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr);
+  CloseHandle(h);
+  if (ok == FALSE) return {};
+  std::string text(buf, buf + got);
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+  return text;
+}
+
+bool writeSmallFile(const std::wstring& path, const std::string& text) {
+  HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  DWORD written = 0;
+  const BOOL ok = WriteFile(h, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+  CloseHandle(h);
+  return ok != FALSE && written == text.size();
+}
+
+std::string wordsSelfId(const std::wstring& folder, mk::sync::Crypto& crypto) {
+  const std::wstring devices = joinPath(folder, L"devices");
+  const DWORD attr = GetFileAttributesW(devices.c_str());
+  if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+    mk::win::DeviceStore store(devices, crypto);
+    if (store.ok() && validWordsId(store.self().device.id)) return store.self().device.id;
+  }
+  const std::wstring idPath = joinPath(folder, L"words-id");
+  const std::string existing = readSmallFile(idPath);
+  if (validWordsId(existing)) return existing;
+  mk::sync::Bytes rnd;
+  if (!crypto.random(16, rnd) || rnd.size() != 16) return {};
+  const std::string id = toHex(rnd);
+  if (!writeSmallFile(idPath, id)) return {};
+  return id;
+}
+
 }  // namespace
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
@@ -123,7 +186,28 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
   mk::Engine engine;
   if (!loadDictionaries(engine, folder)) return 1;
 
-  mk::win::PipeServer server(engine, pipeName);
+  std::unique_ptr<mk::sync::Crypto> crypto;
+  std::unique_ptr<mk::win::WordStore> words;
+  mk::win::WordsHandler handler;
+  try {
+    const std::wstring data = localAppFolder();
+    crypto = mk::win::makeCrypto();
+    if (!data.empty() && crypto) {
+      const std::string selfId = wordsSelfId(data, *crypto);
+      if (!selfId.empty()) {
+        words = std::make_unique<mk::win::WordStore>(joinPath(data, L"words"), selfId, *crypto);
+        words->attach(engine);
+        mk::win::WordStore* store = words.get();
+        handler.learn = [store](const std::vector<mk::WordKey>& keys) { return store->learn(keys); };
+        handler.remove = [store](const mk::WordKey& key) { return store->remove(key); };
+      }
+    }
+  } catch (...) {
+    words.reset();
+    handler = {};
+  }
+
+  mk::win::PipeServer server(engine, pipeName, handler);
   if (!server.start()) {
     return serverAlreadyRunning(pipeName) ? 2 : 1;
   }
@@ -138,7 +222,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
   if (startedWithoutDictArg) {
     try {
       const std::wstring data = localAppFolder();
-      if (!data.empty()) sync = std::make_unique<mk::win::SyncApp>(data);
+      if (!data.empty()) sync = std::make_unique<mk::win::SyncApp>(data, words.get());
     } catch (...) {
     }
   }
@@ -154,8 +238,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
       DispatchMessageW(&msg);
     }
   }
-  sync.reset();
   server.stop();
+  sync.reset();
   CloseHandle(stopEvent);
   return 0;
 }

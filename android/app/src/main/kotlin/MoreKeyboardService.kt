@@ -18,6 +18,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     // Web addresses and email: a dot, slash or @ keeps the letters as typed (no "百度.com").
     private var literalPunct = false
     private var typeNull = false
+    private var noPersonalizedLearning = false
     private var composingActive = false
     private var lastComposing = ""
 
@@ -127,6 +128,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             return
         }
         val finished = current.finish()
+        learnFromLastKey()
         current.character(codePoint)  // a full stop after a digit stays a full stop
         commitRaw(finished, codePoint)
     }
@@ -170,6 +172,15 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         val current = session ?: return
         val commit = current.choose(index) ?: return
         applyCommit(commit)
+    }
+
+    override fun onRemoveCandidate(index: Int) {
+        if (direct) return
+        val current = session ?: return
+        if (current.isRawCandidate(index)) return
+        Words.get(this).remove(current.keyOf(index))
+        current.requery()
+        refreshCandidates()
     }
 
     override fun onShowInputMethodPicker() {
@@ -264,6 +275,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             lastComposing = ""
         }
         ic.endBatchEdit()
+        learnFromLastKey()
         refreshCandidates()
     }
 
@@ -280,6 +292,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         ic.endBatchEdit()
         composingActive = false
         lastComposing = ""
+        learnFromLastKey()
         refreshCandidates()
     }
 
@@ -394,8 +407,17 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         if (direct || current == null || !current.isComposing()) {
             keyboard?.setCandidates(emptyList())
         } else {
-            keyboard?.setCandidates(current.candidates)
+            val texts = current.candidates
+            val removable = BooleanArray(texts.size) { index -> !current.isRawCandidate(index) }
+            keyboard?.setCandidates(texts, removable)
         }
+    }
+
+    private fun learnFromLastKey() {
+        if (direct || literalPunct || noPersonalizedLearning) return
+        val current = session ?: return
+        val learned = current.learned()
+        if (learned.isNotEmpty()) Words.get(this).learn(learned)
     }
 
     private fun applyKeyboardPrefs() {
@@ -415,6 +437,8 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         direct = typeNull || isDirectType(type)
         literalPunct = (type and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT &&
             (type and InputType.TYPE_MASK_VARIATION) in LITERAL_VARIATIONS
+        noPersonalizedLearning =
+            ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         if (direct) {
             session?.reset()
             composingActive = false

@@ -12,6 +12,19 @@ namespace mk {
 
 enum class Lang { None, Chinese, German, Raw };
 
+// A word as the user dictionary knows it.
+struct WordKey {
+  Lang lang = Lang::None;  // Chinese or German (a word typed as it is counts as German)
+  // Chinese: the full pinyin syllables separated by one space ("tang ping"),
+  // whatever was typed (abbreviated, swapped letters). German: the word in lower case.
+  std::string code;
+  std::string text;
+  bool operator==(const WordKey& o) const { return lang == o.lang && code == o.code && text == o.text; }
+  bool operator!=(const WordKey& o) const { return !(*this == o); }
+};
+
+class UserWords;
+
 struct Candidate {
   std::string text;
   Lang lang = Lang::None;
@@ -20,6 +33,10 @@ struct Candidate {
   std::size_t consumed = 0;
   // Higher is better. Only comparable within one query.
   double score = 0.0;
+  // See WordKey. Raw: the input in lower case. Session uses it to learn and the
+  // front end to remove a candidate.
+  std::string code;
+  WordKey key() const { return {lang == Lang::Raw ? Lang::German : lang, code, text}; }
 };
 
 class Engine {
@@ -41,6 +58,11 @@ class Engine {
   // Language of the text committed last. It shifts the order of candidates
   // when the input is a good match in both languages.
   void setLastLang(Lang lang);
+
+  // Learned words join the candidates; removed ones leave them. The engine keeps
+  // its own index of `words`, so the caller may change its copy afterwards. Safe
+  // while another thread queries: queries see the old or the new words.
+  void setUserWords(const UserWords& words);
 
   // Best candidates first, at most `limit`, with no duplicate texts.
   std::vector<Candidate> query(std::string_view input, std::size_t limit = 9) const;

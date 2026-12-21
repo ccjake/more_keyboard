@@ -1,5 +1,7 @@
 #include "sync_node.h"
 
+#include "word_store.h"
+
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -10,6 +12,9 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <map>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -48,6 +53,7 @@ void wipeEvent(mk::sync::Event& event) {
 }
 
 ULONGLONG nowMs() { return GetTickCount64(); }
+constexpr ULONGLONG kOldProtocolMs = 10 * 60 * 1000;
 
 bool parseIpv4(const std::string& address, in_addr& out) {
   return InetPtonA(AF_INET, address.c_str(), &out) == 1;
@@ -80,7 +86,7 @@ std::string ipv4ToString(const in_addr& addr) {
 }  // namespace
 
 struct SyncNode::Impl {
-  enum class CmdType { AllowPairing, Pair, Answer, DeviceFound, Remove, Leave, LocalText, Stop };
+  enum class CmdType { AllowPairing, Pair, Answer, DeviceFound, Remove, Leave, LocalText, WordsChanged, SyncWords, Stop };
 
   struct Command {
     CmdType type = CmdType::Stop;
@@ -111,6 +117,8 @@ struct SyncNode::Impl {
     ULONGLONG deadline = 0;
     bool closing = false;
     bool closeLost = false;
+    int protocol = mk::sync::kProtocolWords;
+    bool pairingRetried = false;
   };
 
   struct Found {
@@ -132,6 +140,10 @@ struct SyncNode::Impl {
   mk::sync::Crypto& crypto;
   DeviceStore& store;
   SyncCallbacks callbacks;
+  WordStore* words = nullptr;
+  std::atomic<bool> syncWordsOn{true};
+  // Members that dropped a protocol-3 connection silently, with the time; tried again later.
+  std::map<std::string, ULONGLONG> oldProtocol;
 
   std::mutex cmdMu;
   std::vector<Command> cmds;
@@ -162,8 +174,8 @@ struct SyncNode::Impl {
   std::uint64_t livePairing = 0;
   bool livePairingEnded = false;
 
-  Impl(mk::sync::Crypto& c, DeviceStore& s, SyncCallbacks cb)
-      : crypto(c), store(s), callbacks(std::move(cb)) {}
+  Impl(mk::sync::Crypto& c, DeviceStore& s, SyncCallbacks cb, WordStore* w)
+      : crypto(c), store(s), callbacks(std::move(cb)), words(w) {}
 
   bool onWorker() const { return workerTid.load() == GetCurrentThreadId(); }
 
@@ -285,15 +297,74 @@ struct SyncNode::Impl {
     peer->retryAt = nowMs() + static_cast<ULONGLONG>(wait) * 1000u;
   }
 
+  int protocolFor(const std::string& id) {
+    auto it = oldProtocol.find(id);
+    if (id.empty() || it == oldProtocol.end()) return mk::sync::kProtocolWords;
+    if (nowMs() - it->second >= kOldProtocolMs) {
+      oldProtocol.erase(it);  // try protocol 3 again
+      return mk::sync::kProtocolWords;
+    }
+    return mk::sync::kProtocolOld;
+  }
+
+  void rememberOldProtocol(const std::string& id) {
+    if (!id.empty()) oldProtocol[id] = nowMs();
+  }
+
+  void forgetWords(const std::string& id) {
+    if (words == nullptr || id.empty()) return;
+    try {
+      words->forget(id);
+    } catch (...) {
+    }
+  }
+
+  void sendWordsTo(Conn& conn) {
+    // It speaks protocol 3 after all (a drop was a network hiccup, or it was updated).
+    if (conn.ready && conn.channel && conn.channel->words() && !conn.peerId.empty()) oldProtocol.erase(conn.peerId);
+    if (words == nullptr || !syncWordsOn.load() || conn.closed || !conn.ready || !conn.channel) return;
+    if (!conn.channel->words() || conn.peerId.empty()) return;
+    std::optional<mk::sync::Bytes> pending;
+    try {
+      pending = words->pending(conn.peerId);
+    } catch (...) {
+      return;
+    }
+    if (!pending || pending->empty()) return;
+    handleOutput(conn, conn.channel->sendWords(*pending));
+  }
+
+  void sendWordsToReady(const Conn* except) {
+    for (auto& slot : conns) {
+      if (slot && slot.get() != except) sendWordsTo(*slot);
+    }
+  }
+
   void dropConn(Conn& conn, bool lost) {
     if (conn.closed) return;
     const bool wasReady = conn.ready;
     const std::string peerId = conn.peerId;
     const std::uint64_t pairingId = conn.pairingId;
     const bool saved = conn.pairedSaved;
+    const bool outgoing = !conn.incoming;
+    const bool started = conn.started;
+    const bool silent = conn.channel && conn.channel->silent();
+    const bool pairing = conn.pairing;
+    const bool pairingRetried = conn.pairingRetried;
+    const int protocol = conn.protocol;
+    const std::string address = conn.address;
+    const std::uint16_t port = conn.port;
     conn.closed = true;
     conn.ready = false;
     closeSocket(conn);
+    const bool silentDrop = outgoing && started && silent;
+    if (silentDrop && pairing && pairingId != 0 && !pairingRetried && protocol == mk::sync::kProtocolWords) {
+      if (beginConnect(address, port, true, {}, pairingId, mk::sync::kProtocolOld, true)) return;
+      finishPairing(pairingId, false);
+      if (wasReady) notifyDevices();
+      return;
+    }
+    if (silentDrop && !pairing) rememberOldProtocol(peerId);
     if (pairingId != 0) finishPairing(pairingId, saved);
     if (wasReady) notifyDevices();
     if (lost && !peerId.empty() && isMember(peerId) && !hasReady(peerId)) scheduleRetry(peerId);
@@ -365,7 +436,10 @@ struct SyncNode::Impl {
     for (const auto& peer : peers) {
       if (!isMember(peer.id)) former.push_back(peer.id);
     }
-    for (const auto& id : former) forgetPeer(id);
+    for (const auto& id : former) {
+      forgetWords(id);
+      forgetPeer(id);
+    }
   }
 
   void connectRemembered() {
@@ -490,6 +564,7 @@ struct SyncNode::Impl {
           replaceOlderReady(conn);
           if (conn.pairingId != 0) finishPairing(conn.pairingId, conn.pairedSaved);
           sendList(conn);
+          sendWordsTo(conn);
           notifyDevices();
           break;
         }
@@ -511,7 +586,10 @@ struct SyncNode::Impl {
           }
           if (merged.left) {
             for (auto& slot : conns) {
-              if (slot && !slot->closed) closeAfterSend(*slot, false);
+              if (slot && !slot->closed) {
+                forgetWords(slot->peerId);
+                closeAfterSend(*slot, false);
+              }
             }
             forgetAllPeers();
             notifyDevices();
@@ -523,6 +601,28 @@ struct SyncNode::Impl {
             connectRemembered();
             notifyDevices();
           }
+          break;
+        }
+        case mk::sync::Event::Kind::Words: {
+          if (words == nullptr || !syncWordsOn.load()) break;
+          WordStore::Received got;
+          try {
+            got = words->receive(conn.peerId, event.data);
+          } catch (...) {
+            wipeEvent(event);
+            dropConn(conn, true);
+            return;
+          }
+          if (!got.valid) {
+            wipeEvent(event);
+            dropConn(conn, true);
+            return;
+          }
+          const bool ack = !event.data.empty() && event.data[0] == 2;
+          if (!got.reply.empty()) handleOutput(conn, conn.channel->sendWords(got.reply));
+          if (conn.closed) break;
+          if (ack || got.changed) sendWordsTo(conn);
+          if (got.changed) sendWordsToReady(&conn);
           break;
         }
         case mk::sync::Event::Kind::Failed:
@@ -554,7 +654,8 @@ struct SyncNode::Impl {
   }
 
   bool beginConnect(const std::string& address, std::uint16_t port, bool pairing,
-                    const std::string& peerId, std::uint64_t pairingId) {
+                    const std::string& peerId, std::uint64_t pairingId,
+                    int protocol = mk::sync::kProtocolWords, bool pairingRetried = false) {
     in_addr addr{};
     if (!parseIpv4(address, addr) || port == 0) return false;
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -569,6 +670,8 @@ struct SyncNode::Impl {
     conn->peerId = peerId;
     conn->address = address;
     conn->port = port;
+    conn->protocol = protocol;
+    conn->pairingRetried = pairingRetried;
     conn->deadline = nowMs() + (pairing ? kPairHandshakeMs : kConnectHandshakeMs);
     if (!attachSocket(*conn)) {
       closeSocket(*conn);
@@ -584,10 +687,10 @@ struct SyncNode::Impl {
       return false;
     }
     if (pairing) {
-      conn->channel = std::make_unique<mk::sync::Channel>(mk::sync::Channel::pair(crypto, self));
+      conn->channel = std::make_unique<mk::sync::Channel>(mk::sync::Channel::pair(crypto, self, protocol));
     } else {
       conn->channel = std::make_unique<mk::sync::Channel>(
-          mk::sync::Channel::connect(crypto, self, peerId, store.keyKind(peerId), lookup()));
+          mk::sync::Channel::connect(crypto, self, peerId, store.keyKind(peerId), lookup(), protocol));
     }
     const bool connectedNow = rc == 0;
     Conn* raw = conn.get();
@@ -725,7 +828,7 @@ struct SyncNode::Impl {
     }
     peer.delayConnect = false;
     peer.retryAt = 0;
-    if (!beginConnect(peer.address, peer.port, false, peer.id, 0)) scheduleRetry(peer.id);
+    if (!beginConnect(peer.address, peer.port, false, peer.id, 0, protocolFor(peer.id))) scheduleRetry(peer.id);
   }
 
   void failQueuedPairings() {
@@ -755,7 +858,9 @@ struct SyncNode::Impl {
         livePairing = cmd.pairing;
         livePairingEnded = false;
         pairingBusy.store(true);
-        if (!beginConnect(cmd.a, cmd.port, true, {}, cmd.pairing)) finishPairing(cmd.pairing, false);
+        if (!beginConnect(cmd.a, cmd.port, true, {}, cmd.pairing, mk::sync::kProtocolWords, false)) {
+          finishPairing(cmd.pairing, false);
+        }
         break;
       }
       case CmdType::Answer: {
@@ -782,6 +887,7 @@ struct SyncNode::Impl {
       }
       case CmdType::Remove: {
         if (!store.remove(cmd.a)) break;
+        forgetWords(cmd.a);
         sendListToReady(nullptr);
         for (auto& slot : conns) {
           if (slot && !slot->closed && slot->peerId == cmd.a) closeAfterSend(*slot, false);
@@ -805,7 +911,10 @@ struct SyncNode::Impl {
         }
         wipeBytes(farewell);
         for (auto& slot : conns) {
-          if (slot && !slot->closed) closeAfterSend(*slot, false);
+          if (slot && !slot->closed) {
+            forgetWords(slot->peerId);
+            closeAfterSend(*slot, false);
+          }
         }
         forgetAllPeers();
         notifyDevices();
@@ -821,6 +930,13 @@ struct SyncNode::Impl {
         wipeString(cmd.a);
         break;
       }
+      case CmdType::WordsChanged:
+        sendWordsToReady(nullptr);
+        break;
+      case CmdType::SyncWords:
+        syncWordsOn.store(cmd.flag);
+        if (cmd.flag) sendWordsToReady(nullptr);
+        break;
     }
   }
 
@@ -1012,9 +1128,9 @@ struct SyncNode::Impl {
   }
 };
 
-SyncNode::SyncNode(mk::sync::Crypto& crypto, DeviceStore& store, SyncCallbacks callbacks) {
+SyncNode::SyncNode(mk::sync::Crypto& crypto, DeviceStore& store, SyncCallbacks callbacks, WordStore* words) {
   try {
-    impl_ = std::make_unique<Impl>(crypto, store, std::move(callbacks));
+    impl_ = std::make_unique<Impl>(crypto, store, std::move(callbacks), words);
   } catch (...) {
   }
 }
@@ -1205,6 +1321,29 @@ void SyncNode::localText(const std::string& text, bool sensitive) {
     cmd.type = Impl::CmdType::LocalText;
     cmd.a = text;
     cmd.flag = sensitive;
+    impl_->post(std::move(cmd));
+  } catch (...) {
+  }
+}
+
+void SyncNode::wordsChanged() {
+  try {
+    if (!impl_ || !impl_->running.load() || impl_->stopRequested.load()) return;
+    Impl::Command cmd;
+    cmd.type = Impl::CmdType::WordsChanged;
+    impl_->post(std::move(cmd));
+  } catch (...) {
+  }
+}
+
+void SyncNode::syncWords(bool enabled) {
+  try {
+    if (!impl_) return;
+    impl_->syncWordsOn.store(enabled);
+    if (!impl_->running.load() || impl_->stopRequested.load()) return;
+    Impl::Command cmd;
+    cmd.type = Impl::CmdType::SyncWords;
+    cmd.flag = enabled;
     impl_->post(std::move(cmd));
   } catch (...) {
   }

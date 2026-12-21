@@ -157,6 +157,7 @@ std::wstring defaultPipeName() {
 struct PipeServer::Impl {
   Engine& engine;
   std::wstring name;
+  WordsHandler words;
   PipeSecurity security;
   HANDLE iocp = nullptr;
   std::thread worker;
@@ -169,7 +170,8 @@ struct PipeServer::Impl {
   Conn* listener = nullptr;
   std::vector<std::unique_ptr<Conn>> conns;
 
-  Impl(Engine& e, std::wstring pipeName) : engine(e), name(std::move(pipeName)) {}
+  Impl(Engine& e, std::wstring pipeName, WordsHandler handler)
+      : engine(e), name(std::move(pipeName)), words(std::move(handler)) {}
 
   ~Impl() { stop(); }
 
@@ -300,13 +302,29 @@ struct PipeServer::Impl {
     }
     conn->in.resize(bytes);
     Request req;
-    if (!decodeRequest(conn->in, req)) {
+    if (decodeRequest(conn->in, req)) {
+      engine.setLastLang(req.last);
+      const std::vector<Candidate> cands = engine.query(req.input, req.limit);
+      conn->out = encodeResponse(cands);
+      if (conn->out.empty() || conn->out.size() > kMaxMessage || !startWrite(conn)) drop(conn);
+      return;
+    }
+    WordsRequest wordsReq;
+    if (!decodeWords(conn->in, wordsReq)) {
       drop(conn);
       return;
     }
-    engine.setLastLang(req.last);
-    const std::vector<Candidate> cands = engine.query(req.input, req.limit);
-    conn->out = encodeResponse(cands);
+    bool ok = false;
+    try {
+      if (wordsReq.kind == WordsRequest::Kind::Learn) {
+        if (words.learn) ok = words.learn(wordsReq.keys);
+      } else if (words.remove) {
+        ok = words.remove(wordsReq.keys.front());
+      }
+    } catch (...) {
+      ok = false;
+    }
+    conn->out = encodeWordsResult(ok);
     if (conn->out.empty() || conn->out.size() > kMaxMessage || !startWrite(conn)) drop(conn);
   }
 
@@ -459,8 +477,8 @@ struct PipeServer::Impl {
   }
 };
 
-PipeServer::PipeServer(Engine& engine, std::wstring pipeName)
-    : impl_(std::make_unique<Impl>(engine, std::move(pipeName))) {}
+PipeServer::PipeServer(Engine& engine, std::wstring pipeName, WordsHandler words)
+    : impl_(std::make_unique<Impl>(engine, std::move(pipeName), std::move(words))) {}
 
 PipeServer::~PipeServer() {
   if (impl_) impl_->stop();

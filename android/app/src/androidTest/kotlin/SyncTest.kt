@@ -59,7 +59,8 @@ class SyncTest {
         val codes = ConcurrentHashMap<Long, String>()
         val ended = CopyOnWriteArrayList<Pair<Long, Boolean>>()
         var stopOnText = false
-        val node = SyncNode(store, this)
+        val words = UserWordStore(File(folder, "$name.words"), store.self.id)
+        val node = SyncNode(store, this, words)
         val id get() = store.self.id
 
         init { sides += this }
@@ -292,6 +293,62 @@ class SyncTest {
         d.node.leave()
         waitFor("left") { d.store.members().isEmpty() && !a.store.isMember(d.id) && !b.store.isMember(d.id) }
         waitFor("the others stay") { a.node.connected() == setOf(b.id) && d.node.connected().isEmpty() }
+    }
+
+    @Test
+    fun learnedWords() {
+        val a = Side("a").start()
+        val b = Side("b").start()
+        pair(a, b)
+        waitConnected(a, b)
+        val tangping = WordKey(WordKey.CHINESE, "tang ping", "躺平")
+        assertTrue(a.words.learn(listOf(tangping)))
+        a.node.wordsChanged()
+        waitFor("word reaches b") { "躺平" in b.words.liveTexts() }
+        assertTrue(b.words.remove(tangping))
+        b.node.wordsChanged()
+        waitFor("removal reaches a") { "躺平" !in a.words.liveTexts() && a.words.removed(tangping) }
+
+        // Kept in the file, and a third device gets everything from b when it joins.
+        val again = UserWordStore(File(folder, "a.words"), a.store.self.id)
+        assertTrue(again.removed(tangping))
+        a.words.learn(listOf(WordKey(WordKey.GERMAN, "kaffeeklatsch", "Kaffeeklatsch")))
+        a.node.wordsChanged()
+        waitFor("second word") { "Kaffeeklatsch" in b.words.liveTexts() }
+        val d = Side("d").start()
+        pair(d, b)
+        waitConnected(d, b)
+        waitFor("new member gets the words") { "Kaffeeklatsch" in d.words.liveTexts() && d.words.removed(tangping) }
+
+        // Switched off: nothing goes out, and nothing comes in.
+        a.node.syncWords(false)
+        a.words.learn(listOf(WordKey(WordKey.GERMAN, "privatwort", "Privatwort")))
+        a.node.wordsChanged()
+        b.words.learn(listOf(WordKey(WordKey.GERMAN, "vonb", "VonB")))
+        b.node.wordsChanged()
+        SystemClock.sleep(800)
+        assertTrue("Privatwort" !in b.words.liveTexts() && "VonB" !in a.words.liveTexts())
+        a.node.syncWords(true)
+        waitFor("on again") { "Privatwort" in b.words.liveTexts() && "VonB" in a.words.liveTexts() }
+    }
+
+    @Test
+    fun wordStore() {
+        val file = File(folder, "w")
+        val id = "e".repeat(32)
+        val w = UserWordStore(file, id)
+        assertTrue(w.liveTexts().isEmpty())
+        val key = WordKey(WordKey.CHINESE, "tang ping", "躺平")
+        assertTrue(w.learn(listOf(key, key)))
+        assertFalse("raw is refused", w.learn(listOf(WordKey(3, "x", "x"))))
+        assertEquals(listOf("躺平"), UserWordStore(file, id).liveTexts())
+        assertTrue(w.remove(key))
+        assertFalse(w.remove(key))
+        assertTrue(UserWordStore(file, id).removed(key))
+        file.writeBytes(byteArrayOf(1, 2, 3))
+        val damaged = UserWordStore(file, id)
+        assertTrue("a damaged file starts empty", damaged.liveTexts().isEmpty())
+        assertTrue("and is kept aside", File(folder, "w.damaged").exists())
     }
 
     @Test
@@ -535,5 +592,10 @@ class SyncTest {
         waitFor("connection with the stored key") { peer.id in a.node.connected() }
         a.node.localText("noch einmal", false)
         waitFor("answer") { a.texts.lastOrNull() == "Windows: noch einmal" }
+        // Learned words both ways with protocol 3.
+        waitFor("word from Windows") { "Windowswort" in a.words.liveTexts() }
+        a.words.learn(listOf(WordKey(WordKey.CHINESE, "tang ping", "躺平")))
+        a.node.wordsChanged()
+        waitFor("Windows answers the word") { "Zurück" in a.words.liveTexts() }
     }
 }

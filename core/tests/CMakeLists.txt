@@ -13,6 +13,11 @@ target_link_libraries(mk_dict_test PRIVATE mk_core)
 add_test(NAME dictionaries COMMAND mk_dict_test "${CMAKE_SOURCE_DIR}/data/dict")
 set_tests_properties(dictionaries PROPERTIES TIMEOUT 60)
 
+add_executable(mk_words_test words_test.cpp)
+target_link_libraries(mk_words_test PRIVATE mk_core)
+add_test(NAME words COMMAND mk_words_test "${CMAKE_SOURCE_DIR}/data/sample")
+set_tests_properties(words PROPERTIES TIMEOUT 120)
+
 # Timing is only meaningful in a release build on an idle machine, so this is
 # run by hand and is not part of ctest.
 add_executable(mk_bench engine_bench.cpp)
@@ -23,4 +28,5 @@ if(MSVC)
   target_compile_options(mk_session_test PRIVATE /W4 /utf-8 /permissive-)
   target_compile_options(mk_dict_test PRIVATE /W4 /utf-8 /permissive-)
   target_compile_options(mk_bench PRIVATE /W4 /utf-8 /permissive-)
+  target_compile_options(mk_words_test PRIVATE /W4 /utf-8 /permissive-)
 endif()

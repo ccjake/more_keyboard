@@ -740,6 +740,63 @@ void groupsAgree(Crypto& c) {
 
 }  // namespace
 
+void protocols(Crypto& c, const Bytes& key) {
+  // Both new: words go both ways.
+  for (bool pairFirst : {false, true}) {
+    End a(pairFirst ? Channel::pair(c, me(kA, "PC")) : Channel::connect(c, me(kA, "PC"), kB, kId, store({{kB, key}})));
+    End b(Channel::accept(c, me(kB, "Phone"), store({{kA, key}}), true));
+    Link l{a, b};
+    b.take(b.ch.start());
+    check(a.ch.silent(), "silent before anything arrived");
+    l.toB = a.take(a.ch.start());
+    l.run();
+    check(!a.ch.silent(), "not silent after the answer");
+    if (pairFirst) {
+      l.toB = a.take(a.ch.confirm(true));
+      l.toA = b.take(b.ch.confirm(true));
+      l.run();
+    }
+    check(a.ch.ready() && b.ch.ready() && a.ch.words() && b.ch.words(), "protocol 3 on both sides");
+    const Bytes words(70000, 0x42);
+    l.toB = a.take(a.ch.sendWords(words));
+    l.toA = b.take(b.ch.sendWords(Bytes{1, 2, 3}));
+    l.run();
+    check(b.count(Kind::Words) == 1 && b.find(Kind::Words)->data == words && a.count(Kind::Words) == 1 &&
+              a.find(Kind::Words)->data == Bytes({1, 2, 3}),
+          "words both ways");
+    check(a.ch.sendWords({}).send.empty() && a.ch.sendWords(Bytes(kMaxText + 1, 1)).send.empty() && !a.ch.failed(),
+          "unusable words are not sent");
+    l.toB = a.take(a.ch.sendText("danach"));
+    l.run();
+    check(b.count(Kind::Text) == 1, "text after words");
+  }
+  // A device that dropped protocol 3 is reached with protocol 2: everything but words.
+  for (bool pairFirst : {false, true}) {
+    End a(pairFirst ? Channel::pair(c, me(kA, "PC"), kProtocolOld)
+                    : Channel::connect(c, me(kA, "PC"), kB, kId, store({{kB, key}}), kProtocolOld));
+    End b(Channel::accept(c, me(kB, "Phone"), store({{kA, key}}), true));
+    Link l{a, b};
+    b.take(b.ch.start());
+    l.toB = a.take(a.ch.start());
+    l.run();
+    if (pairFirst) {
+      l.toB = a.take(a.ch.confirm(true));
+      l.toA = b.take(b.ch.confirm(true));
+      l.run();
+    }
+    check(a.ch.ready() && b.ch.ready() && !a.ch.words() && !b.ch.words(), "protocol 2 on both sides");
+    check(a.ch.sendWords(Bytes{1}).send.empty() && b.ch.sendWords(Bytes{1}).send.empty() && !a.ch.failed(),
+          "no words with protocol 2");
+    l.toB = a.take(a.ch.sendText("hallo"));
+    l.toA = b.take(b.ch.sendGroup(Bytes{0}));
+    l.run();
+    check(b.count(Kind::Text) == 1 && a.count(Kind::Group) == 1, "text and list with protocol 2");
+  }
+  Channel bad = Channel::connect(c, me(kA, "A"), kB, kId, store({{kB, key}}), 7);
+  Output o = bad.start();
+  check(bad.failed() && o.send.empty(), "unknown protocol is refused");
+}
+
 int main() {
   auto crypto = mk::win::makeCrypto();
   check(crypto != nullptr, "crypto library");
@@ -755,6 +812,7 @@ int main() {
   tampering(c, key);
   byHand(c, key);
   garbage(c, key);
+  protocols(c, key);
   gate();
   groupBasics(c);
   groupOldFormat(c);

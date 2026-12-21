@@ -1,5 +1,6 @@
 #include "mk/engine.h"
 #include "mk/session.h"
+#include "mk/user_words.h"
 
 #include <jni.h>
 
@@ -38,6 +39,7 @@ struct EngineSource final : mk::CandidateSource {
 struct SessionHolder {
   EngineSource source;
   mk::Session session;
+  std::vector<mk::WordKey> lastLearned;
 
   SessionHolder() : session(source) {}
 };
@@ -112,6 +114,48 @@ bool validKey(jint key) { return key >= 0 && key <= static_cast<jint>(mk::Key::T
 jbyteArray commitOrNull(JNIEnv* env, const mk::KeyResult& result) {
   if (!result.handled) return nullptr;
   return toBytes(env, result.commit);
+}
+
+void appendU32(std::string& out, std::uint32_t value) {
+  out.push_back(static_cast<char>((value >> 24) & 0xFF));
+  out.push_back(static_cast<char>((value >> 16) & 0xFF));
+  out.push_back(static_cast<char>((value >> 8) & 0xFF));
+  out.push_back(static_cast<char>(value & 0xFF));
+}
+
+void appendBlob(std::string& out, const std::string& text) {
+  appendU32(out, static_cast<std::uint32_t>(text.size()));
+  out += text;
+}
+
+jint langCode(mk::Lang lang) { return static_cast<jint>(lang); }
+
+std::string encodeKeys(const std::vector<mk::WordKey>& keys) {
+  std::string out;
+  appendU32(out, static_cast<std::uint32_t>(keys.size()));
+  for (const mk::WordKey& key : keys) {
+    appendU32(out, static_cast<std::uint32_t>(langCode(key.lang)));
+    appendBlob(out, key.code);
+    appendBlob(out, key.text);
+  }
+  return out;
+}
+
+std::string encodeCandidates(const std::vector<mk::Candidate>& candidates) {
+  std::string out;
+  appendU32(out, static_cast<std::uint32_t>(candidates.size()));
+  for (const mk::Candidate& cand : candidates) {
+    const mk::WordKey key = cand.key();
+    appendU32(out, static_cast<std::uint32_t>(langCode(cand.lang)));
+    appendBlob(out, key.code);
+    appendBlob(out, key.text);
+  }
+  return out;
+}
+
+void rememberLearned(SessionHolder* holder, const mk::KeyResult& result) {
+  if (holder == nullptr) return;
+  holder->lastLearned = result.learned;
 }
 
 }  // namespace
@@ -192,6 +236,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Nativ
     if (holder == nullptr) return nullptr;
     const mk::KeyResult result =
         holder->session.onKey(static_cast<mk::Key>(key), static_cast<char32_t>(codePoint));
+    rememberLearned(holder, result);
     return commitOrNull(env, result);
   } catch (...) {
     return nullptr;
@@ -205,7 +250,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Nativ
     std::lock_guard<std::mutex> lock(g_mutex);
     SessionHolder* holder = findSession(session);
     if (holder == nullptr) return nullptr;
-    return commitOrNull(env, holder->session.chooseAny(static_cast<std::size_t>(index)));
+    const mk::KeyResult result = holder->session.chooseAny(static_cast<std::size_t>(index));
+    rememberLearned(holder, result);
+    return commitOrNull(env, result);
   } catch (...) {
     return nullptr;
   }
@@ -218,7 +265,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Nativ
     std::lock_guard<std::mutex> lock(g_mutex);
     SessionHolder* holder = findSession(session);
     if (holder == nullptr) return nullptr;
-    return commitOrNull(env, holder->session.finish());
+    const mk::KeyResult result = holder->session.finish();
+    rememberLearned(holder, result);
+    return commitOrNull(env, result);
   } catch (...) {
     return nullptr;
   }
@@ -229,7 +278,10 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_Native_rese
   try {
     std::lock_guard<std::mutex> lock(g_mutex);
     SessionHolder* holder = findSession(session);
-    if (holder != nullptr) holder->session.reset();
+    if (holder != nullptr) {
+      holder->session.reset();
+      holder->lastLearned.clear();
+    }
   } catch (...) {
   }
 }
@@ -264,5 +316,70 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Nativ
     return toBytes(env, joined);
   } catch (...) {
     return emptyBytes(env);
+  }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Native_candidateKeys(
+    JNIEnv* env, jclass, jlong session) {
+  try {
+    std::string encoded;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      SessionHolder* holder = findSession(session);
+      if (holder == nullptr) return emptyBytes(env);
+      encoded = encodeCandidates(holder->session.candidates());
+    }
+    return toBytes(env, encoded);
+  } catch (...) {
+    return emptyBytes(env);
+  }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Native_learned(JNIEnv* env,
+                                                                                        jclass,
+                                                                                        jlong session) {
+  try {
+    std::string encoded;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      SessionHolder* holder = findSession(session);
+      if (holder == nullptr) return emptyBytes(env);
+      encoded = encodeKeys(holder->lastLearned);
+    }
+    return toBytes(env, encoded);
+  } catch (...) {
+    return emptyBytes(env);
+  }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_Native_requery(JNIEnv*, jclass,
+                                                                                  jlong session) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    SessionHolder* holder = findSession(session);
+    if (holder != nullptr) holder->session.requery();
+  } catch (...) {
+  }
+}
+
+bool mkEngineSetUserWords(jlong engine, const mk::UserWords& words) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    EngineHolder* holder = findEngine(engine);
+    if (holder == nullptr) return false;
+    std::lock_guard<std::mutex> engineLock(holder->mutex);
+    holder->engine.setUserWords(words);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+bool mkEngineClearUserWords(jlong engine) {
+  try {
+    mk::UserWords empty("00000000000000000000000000000000");
+    return mkEngineSetUserWords(engine, empty);
+  } catch (...) {
+    return false;
   }
 }

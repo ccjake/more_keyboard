@@ -61,6 +61,7 @@ struct Event {
     Ready,   // texts can be sent to `peer`, which is proven now; `data` is its identity
     Text,    // `text` was received
     Group,   // `data` is the list of a member, for Group::merge
+    Words,   // `data` is a message for UserWords::receive (protocol 3 only)
     Failed,  // the channel is dead; close the connection
   };
   Kind kind = Kind::Failed;
@@ -75,6 +76,12 @@ struct Output {
 };
 
 // One connection. After a failure it sends and reports nothing any more.
+// Protocol 3 adds the user's words. A device with protocol 3 still talks to one
+// with protocol 2: it accepts both, and when it opens a connection that the
+// other side drops before anything arrives, it tries again with 2.
+inline constexpr int kProtocolWords = 3;
+inline constexpr int kProtocolOld = 2;
+
 class Channel {
  public:
   // Returns the 32 byte key of a member (Group::key), or nothing.
@@ -82,8 +89,10 @@ class Channel {
 
   // The device that opened the connection. Without `pair`, `peerId` must be a
   // paired device, and any other device that answers is refused.
-  static Channel connect(Crypto& crypto, Self self, std::string peerId, KeyKind kind, KeyLookup keys);
-  static Channel pair(Crypto& crypto, Self self);
+  // `protocol`: kProtocolWords, or kProtocolOld for a device that dropped it.
+  static Channel connect(Crypto& crypto, Self self, std::string peerId, KeyKind kind, KeyLookup keys,
+                         int protocol = kProtocolWords);
+  static Channel pair(Crypto& crypto, Self self, int protocol = kProtocolWords);
   // The device that accepted it. Pairing requests fail unless `allowPairing`.
   static Channel accept(Crypto& crypto, Self self, KeyLookup keys, bool allowPairing);
 
@@ -96,9 +105,14 @@ class Channel {
   Output confirm(bool sameCode);  // the user's answer to Event::Code
   Output sendText(std::string_view text);  // ignored unless ready, valid UTF-8 and 1..kMaxText
   Output sendGroup(const Bytes& list);     // ignored unless ready and 1..kMaxText bytes
+  Output sendWords(const Bytes& message);  // ignored unless ready, words() and 1..kMaxText bytes
 
   bool ready() const;
   bool failed() const;
+  // Both sides speak protocol 3 (known once ready).
+  bool words() const;
+  // Nothing at all came from the other side yet (for the retry with protocol 2).
+  bool silent() const;
 
  private:
   struct Impl;

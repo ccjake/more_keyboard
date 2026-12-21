@@ -30,6 +30,7 @@ object ClipboardSync {
 
     private const val PREFS = "sync"
     private const val KEY_ENABLED = "enabled"
+    private const val KEY_SYNC_WORDS = "sync_words"
     private const val MAX_TEXT = 256 * 1024
     private const val FORGET_MS = 5 * 60 * 1000L
     private const val REFRESH_MS = 60_000L
@@ -95,6 +96,17 @@ object ClipboardSync {
 
     val running: Boolean
         get() = started
+
+    var syncWords: Boolean
+        get() {
+            val context = app ?: return true
+            return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SYNC_WORDS, true)
+        }
+        set(value) {
+            val context = app ?: return
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SYNC_WORDS, value).apply()
+            node?.syncWords(value)
+        }
 
     val selfName: String
         get() = store?.self?.name ?: ""
@@ -216,12 +228,14 @@ object ClipboardSync {
                 later { notifyObservers() }
             }
         }
-        syncNode = SyncNode(devices, callbacks)
+        val wordStore = Words.get(context)
+        syncNode = SyncNode(devices, callbacks, wordStore)
         if (!syncNode.start("0.0.0.0", 0) || syncNode.port == 0) {
             syncNode.stop()
             notifyObservers()
             return
         }
+        syncNode.syncWords(syncWords)
         val disc = Discovery(context) { device ->
             onFound(device)
         }
@@ -231,6 +245,7 @@ object ClipboardSync {
             notifyObservers()
             return
         }
+        wordStore.setListener { syncNode.wordsChanged() }
         node = syncNode
         discovery = disc
         startClipboard(context)
@@ -250,6 +265,7 @@ object ClipboardSync {
         stopClipboard()
         discovery?.stop()
         discovery = null
+        app?.let { Words.get(it).setListener(null) }
         node?.stop()
         node = null
         found.clear()

@@ -16,6 +16,7 @@ add_library(mk_core STATIC
   core/src/session.cpp
   core/src/sync.cpp
   core/src/group.cpp
+  core/src/user_words.cpp
 )
 target_include_directories(mk_core
   PUBLIC

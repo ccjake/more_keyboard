@@ -38,6 +38,9 @@ struct KeyResult {
   bool handled = false;
   // Text to insert now (UTF-8). It comes before the remaining composition.
   std::string commit;
+  // Words the user chose with this key, for UserWords::learn (the front end
+  // skips this in fields that must not learn). See docs/ARCHITECTURE.md.
+  std::vector<WordKey> learned;
 };
 
 class Session {
@@ -62,6 +65,10 @@ class Session {
   // Commits the whole input with the best candidates, as punctuation does.
   KeyResult finish();
 
+  // The candidates may have changed (a word was removed): query them again.
+  // The selection goes back to the first candidate.
+  void requery();
+
   // Focus moved or the application ended the composition: forget everything.
   void reset();
 
@@ -76,6 +83,9 @@ class Session {
  private:
   void refresh();
   std::string take(std::size_t index);
+  void remember(KeyResult& result, const Candidate& cand, bool explicitChoice);
+  void finishParts(KeyResult& result);
+  void clearParts();
 
   CandidateSource* source_;
   std::string input_;
@@ -83,6 +93,8 @@ class Session {
   std::size_t selected_ = 0;  // in candidates_
   Lang last_ = Lang::None;
   bool afterDigit_ = false;
+  std::vector<WordKey> parts_;
+  std::vector<char> partExplicit_;
 };
 
 }  // namespace mk

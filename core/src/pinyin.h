@@ -14,6 +14,7 @@ enum class ZhKind { Exact, Sentence, Completion, Fuzzy, Partial };
 
 struct ChineseHit {
   std::string text;
+  std::string code;
   std::uint64_t count = 0;
   std::size_t consumed = 0;
   ZhKind kind = ZhKind::Exact;
@@ -37,6 +38,9 @@ class PinyinDict {
              std::vector<ChineseHit>& out) const;
 
   static bool parseSyllables(std::string_view field, std::vector<std::string>& out);
+
+  std::string codeOf(int entry) const;
+  void collectKeys(std::vector<std::string>& keys) const;
 
  private:
   struct Entry {

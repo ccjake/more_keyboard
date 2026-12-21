@@ -13,10 +13,12 @@
 #include "discovery.h"
 #include "mk/sync.h"
 #include "sync_node.h"
+#include "word_store.h"
 
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <utility>
@@ -50,6 +52,7 @@ constexpr UINT kTimerNet = 2;
 constexpr UINT kIdSync = 100;
 constexpr UINT kIdAllow = 101;
 constexpr UINT kIdLeave = 102;
+constexpr UINT kIdSyncWords = 103;
 constexpr UINT kIdPairBase = 200;
 constexpr UINT kIdUnpairBase = 400;
 constexpr UINT kPairSame = 501;
@@ -150,11 +153,14 @@ struct SyncApp::Impl {
   std::wstring folder;
   std::wstring settingsPath;
   std::wstring storePath;
+  WordStore* words = nullptr;
+  std::mutex wordsMu;
   HWND hwnd = nullptr;
   HWND pairHwnd = nullptr;
   UINT taskbarCreated = 0;
   bool iconAdded = false;
   bool syncOn = false;
+  bool syncWordsOn = true;
   bool classRegistered = false;
   bool pairClassRegistered = false;
   HANDLE ipNotify = nullptr;
@@ -189,6 +195,14 @@ struct SyncApp::Impl {
 
   void writeSyncSetting(bool on) const {
     WritePrivateProfileStringW(L"more_keyboard", L"sync", on ? L"1" : L"0", settingsPath.c_str());
+  }
+
+  bool readSyncWordsSetting() const {
+    return GetPrivateProfileIntW(L"more_keyboard", L"sync_words", 1, settingsPath.c_str()) != 0;
+  }
+
+  void writeSyncWordsSetting(bool on) const {
+    WritePrivateProfileStringW(L"more_keyboard", L"sync_words", on ? L"1" : L"0", settingsPath.c_str());
   }
 
   void balloon(const wchar_t* text, DWORD flags = NIIF_INFO) {
@@ -256,14 +270,18 @@ struct SyncApp::Impl {
   }
 
   void stopSync() {
+    if (words) words->setListener(nullptr);
+    {
+      std::lock_guard<std::mutex> lock(wordsMu);
+      if (node) {
+        node->stop();
+        node.reset();
+      }
+    }
     clipboard.reset();
     if (discovery) {
       discovery->stop();
       discovery.reset();
-    }
-    if (node) {
-      node->stop();
-      node.reset();
     }
     store.reset();
     crypto.reset();
@@ -329,7 +347,16 @@ struct SyncApp::Impl {
       if (!postOwned(self->hwnd, kMsgPairEnd, msg)) delete msg;
     };
     cb.devicesChanged = [self]() { postOwned(self->hwnd, kMsgDevices, nullptr); };
-    node = std::make_unique<SyncNode>(*crypto, *store, std::move(cb));
+    node = std::make_unique<SyncNode>(*crypto, *store, std::move(cb), words);
+    syncWordsOn = readSyncWordsSetting();
+    node->syncWords(syncWordsOn);
+    if (words) {
+      Impl* app = this;
+      words->setListener([app] {
+        std::lock_guard<std::mutex> lock(app->wordsMu);
+        if (app->node) app->node->wordsChanged();
+      });
+    }
     if (!node->start("0.0.0.0", 0) || node->port() == 0) {
       failStart(L"无法启动同步：端口不可用");
       return false;
@@ -405,6 +432,9 @@ struct SyncApp::Impl {
     HMENU menu = CreatePopupMenu();
     if (menu == nullptr) return;
     AppendMenuW(menu, MF_STRING | (syncOn ? MF_CHECKED : MF_UNCHECKED), kIdSync, L"剪贴板同步");
+    AppendMenuW(menu,
+                MF_STRING | (syncWordsOn ? MF_CHECKED : MF_UNCHECKED) | (syncOn ? 0 : MF_GRAYED), kIdSyncWords,
+                L"同步学到的词");
 
     HMENU pairMenu = CreatePopupMenu();
     menuFound.clear();
@@ -481,6 +511,13 @@ struct SyncApp::Impl {
       } else {
         startSync();
       }
+      return;
+    }
+    if (cmd == kIdSyncWords) {
+      if (!syncOn || !node) return;
+      syncWordsOn = !syncWordsOn;
+      writeSyncWordsSetting(syncWordsOn);
+      node->syncWords(syncWordsOn);
       return;
     }
     if (cmd == kIdAllow) {
@@ -778,12 +815,14 @@ struct SyncApp::Impl {
   }
 };
 
-SyncApp::SyncApp(std::wstring folder) {
+SyncApp::SyncApp(std::wstring folder, WordStore* words) {
   try {
     impl_ = std::make_unique<Impl>();
     impl_->folder = std::move(folder);
     impl_->settingsPath = joinPath(impl_->folder, L"settings.ini");
     impl_->storePath = joinPath(impl_->folder, L"devices");
+    impl_->words = words;
+    impl_->syncWordsOn = impl_->readSyncWordsSetting();
     impl_->taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
     WNDCLASSEXW wc{};
@@ -831,14 +870,18 @@ bool SyncApp::dialogMessage(MSG& msg) {
 SyncApp::~SyncApp() {
   try {
     if (!impl_) return;
+    if (impl_->words) impl_->words->setListener(nullptr);
+    {
+      std::lock_guard<std::mutex> lock(impl_->wordsMu);
+      if (impl_->node) {
+        impl_->node->stop();
+        impl_->node.reset();
+      }
+    }
     impl_->clipboard.reset();
     if (impl_->discovery) {
       impl_->discovery->stop();
       impl_->discovery.reset();
-    }
-    if (impl_->node) {
-      impl_->node->stop();
-      impl_->node.reset();
     }
     impl_->store.reset();
     impl_->crypto.reset();
