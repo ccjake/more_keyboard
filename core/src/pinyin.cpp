@@ -90,9 +90,9 @@ bool coversWhole(const std::vector<Unit>& units, std::size_t endUnit) {
 
 constexpr double kInitialFactor = 1.0 / 20.0;
 constexpr double kSwapFactor = 1.0 / 50.0;
-constexpr int kFuzzyStateCap = 192;
+constexpr int kFuzzyStateCap = 1024;
 // For a whole query: odd input such as 64 times "z" must not make a key slow.
-constexpr int kFuzzyQueryBudget = 2500;
+constexpr int kFuzzyQueryBudget = 8000;
 constexpr std::uint32_t kFuzzyWords = 4;
 
 char packedLetter(std::uint8_t packed) {

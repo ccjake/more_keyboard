@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import json
 import os
 import sys
@@ -20,6 +21,10 @@ LOWER_SUFFIXES = ("e", "en", "er", "es", "em", "t", "st", "est", "te", "ten", "e
 STEM_SUFFIXES = ("t", "st", "te", "ten", "e")
 UMLAUT = {"a": "ä", "o": "ö", "u": "ü"}
 TOP_DUAL = 2000
+
+
+# Characters, common words, and the long tail of rarer words, from rime-ice.
+RIME_FILES = ["8105.dict.yaml", "base.dict.yaml"]
 
 
 def repo_paths() -> tuple[Path, Path, Path]:
@@ -116,8 +121,36 @@ def parse_pinyin_extra(path: Path) -> dict[tuple[str, str], int]:
     return extras
 
 
-def build_pinyin(rime_path: Path) -> list[tuple[str, str, int]]:
-    merged = parse_rime(rime_path)
+def blend_weights(
+    ice: dict[tuple[str, str], int], simp: dict[tuple[str, str], int]
+) -> dict[tuple[str, str], int]:
+    """rime-ice brings the words, rime-pinyin-simp keeps everyday words in their old order.
+
+    rime-ice weights are about a hundred times larger and rank some everyday words low
+    (你好 under 你会), so they are scaled to the old range first. A word in both lists gets
+    the geometric mean of the two; a word in only one list keeps its own weight. The old range
+    also keeps Chinese and German counts comparable.
+    """
+    shared = [key for key in ice if key in simp and ice[key] > 100 and simp[key] > 100]
+    ratios = sorted(ice[key] / simp[key] for key in shared)
+    scale = ratios[len(ratios) // 2] if ratios else 1.0
+    merged: dict[tuple[str, str], int] = {}
+    for key, weight in ice.items():
+        scaled = weight / scale
+        if key in simp:
+            scaled = math.sqrt(scaled * simp[key])
+        merged[key] = max(1, round(scaled))
+    for key, weight in simp.items():
+        merged.setdefault(key, weight)
+    return merged
+
+
+def build_pinyin(rime_paths: list[Path], simp_path: Path) -> list[tuple[str, str, int]]:
+    ice: dict[tuple[str, str], int] = {}
+    for rime_path in rime_paths:  # the same word in two files keeps the higher weight
+        for key, count in parse_rime(rime_path).items():
+            ice[key] = max(ice.get(key, 0), count)
+    merged = blend_weights(ice, parse_rime(simp_path))
     for key, extra_count in parse_pinyin_extra(EXTRA / "pinyin_extra.tsv").items():
         if key in merged:
             merged[key] = max(merged[key], extra_count)
@@ -393,11 +426,12 @@ def main(argv: list[str]) -> int:
     if sources is None:
         return 1
 
-    rime_path = source_path(downloads, sources, "pinyin_simp.dict.yaml")
+    rime_paths = [source_path(downloads, sources, name) for name in RIME_FILES]
     freq_path = source_path(downloads, sources, "de_full.txt")
     words_path = source_path(downloads, sources, "words")
 
-    pinyin_rows = build_pinyin(rime_path)
+    simp_path = source_path(downloads, sources, "pinyin_simp.dict.yaml")
+    pinyin_rows = build_pinyin(rime_paths, simp_path)
     german_rows, decided = build_german(freq_path, words_path)
 
     _, pinyin_out, german_out = repo_paths()

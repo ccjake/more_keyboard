@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cctype>
+#include <string_view>
 #include <cstdint>
 #include <istream>
 #include <memory>
@@ -365,6 +367,9 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit) 
       zhHits.push_back(std::move(z));
     }
   }
+  const bool endsWithVowel =
+      !input.empty() && std::string_view("aeiouv").find(static_cast<char>(std::tolower(
+                            static_cast<unsigned char>(input.back())))) != std::string_view::npos;
   for (const ChineseHit& z : zhHits) {
     Hit h;
     h.cand.text = z.text;
@@ -382,8 +387,16 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit) 
       h.tier = Tier::Mixed;
       h.logProb = z.pathScore;
     } else if (z.kind == ZhKind::Completion) {
-      h.tier = Tier::Mixed;
-      h.logProb = std::log(0.5 * static_cast<double>(z.count) / zTotal);
+      if (endsWithVowel) {
+        // Ranked with whole words, at a twentieth of its count: 中国 for "zhonggu"
+        // comes before the rare 中古. A last syllable of only consonants ("geh")
+        // stays a guess.
+        h.tier = Tier::Exact;
+        h.logProb = std::log(0.05 * static_cast<double>(z.count) / zTotal);
+      } else {
+        h.tier = Tier::Mixed;
+        h.logProb = std::log(0.5 * static_cast<double>(z.count) / zTotal);
+      }
     } else if (z.kind == ZhKind::Fuzzy) {
       h.tier = Tier::Mixed;
       h.logProb = z.pathScore;

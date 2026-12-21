@@ -5,9 +5,12 @@ Exact source versions and checksums are in `data/extra/sources.json`.
 
 ## pinyin.tsv
 
-License: Apache License 2.0. Derived from `pinyin_simp.dict.yaml` of
-[rime-pinyin-simp](https://github.com/rime/rime-pinyin-simp), which is derived from the Android
-open source Pinyin IME. Changes: converted format, zero counts raised to 1, newer words added.
+License: [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html), as the whole project. Derived from
+`cn_dicts/8105.dict.yaml` and `cn_dicts/base.dict.yaml` of
+[rime-ice](https://github.com/iDvel/rime-ice) (雾凇拼音) by iDvel and contributors, GPL-3.0.
+Changes: converted format, `v` written as `ü`, zero weights raised to 1, a few newer words from
+`data/extra/pinyin_extra.tsv` added. The long tail `ext.dict.yaml` (all weight 100) is left out
+to keep memory and start-up time low.
 
 ## german.tsv
 

@@ -80,8 +80,8 @@ int main(int argc, char** argv) {
     for (const auto& p : german) within(e, p.first, p.second, 1);
     // Good in both languages: either may lead, both must be close.
     for (const auto& p : Pairs{{"die", "die"}, {"wo", "wo"}, {"wo", "我"}, {"man", "man"},
-                               {"man", "慢"}, {"da", "da"}, {"da", "大"}, {"bei", "bei"},
-                               {"bei", "被"}, {"du", "du"}, {"du", "读"}}) {
+                               {"man", "满"}, {"da", "da"}, {"da", "大"}, {"bei", "bei"},
+                               {"bei", "被"}, {"du", "du"}, {"du", "度"}}) {
       within(e, p.first, p.second, 3);
     }
   }

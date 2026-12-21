@@ -1,5 +1,21 @@
 [
   {
+    "repo": "iDvel/rime-ice",
+    "commit": "a324536f15d62f0f46315c4ee93f58d01d294342",
+    "file": "8105.dict.yaml",
+    "sha256": "1f9a42b91dea6982baee2551981780271aeffd78876662b9c9f324e56b37b120",
+    "url": "https://raw.githubusercontent.com/iDvel/rime-ice/a324536f15d62f0f46315c4ee93f58d01d294342/cn_dicts/8105.dict.yaml",
+    "local": "rime-ice/8105.dict.yaml"
+  },
+  {
+    "repo": "iDvel/rime-ice",
+    "commit": "a324536f15d62f0f46315c4ee93f58d01d294342",
+    "file": "base.dict.yaml",
+    "sha256": "e8e00d7c55c0e3df7487e2750595d8c0c6ad50fff70297c6c3a345595928eae8",
+    "url": "https://raw.githubusercontent.com/iDvel/rime-ice/a324536f15d62f0f46315c4ee93f58d01d294342/cn_dicts/base.dict.yaml",
+    "local": "rime-ice/base.dict.yaml"
+  },
+  {
     "repo": "rime/rime-pinyin-simp",
     "commit": "615f87326eb3a03bc529c1e0c63b2f6bd30fa456",
     "file": "pinyin_simp.dict.yaml",
