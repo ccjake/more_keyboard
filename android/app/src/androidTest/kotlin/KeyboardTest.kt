@@ -665,14 +665,14 @@ class KeyboardTest {
         tap(candidate("schön")!!)
         expect("schön ")
         type(",")
-        expect("schön,")  // the comma takes the place of the space
-        type(" schoen ")
+        expect("schön, ")  // the comma and the space change places
+        type(" schoen ")  // a space out of habit is not a second one
         expect("schön, schön ")
         swipeUp(",")  // the full stop
-        expect("schön, schön.")
+        expect("schön, schön. ")
         type("nihao ")
         swipeUp(",")
-        expect("schön, schön.你好。")
+        expect("schön, schön. 你好。")
     }
 
     @Test

@@ -12,6 +12,7 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 
 class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
@@ -312,13 +313,23 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    private fun applyCommit(commit: String) {
+    /** Deletes the [count] spaces before the cursor. False if there is other text: then nothing is deleted. */
+    private fun deleteSpaces(ic: InputConnection, count: Int): Boolean {
+        val before = ic.getTextBeforeCursor(count, 0) ?: return false
+        if (before.length != count || before.any { it != ' ' }) return false
+        return ic.deleteSurroundingText(count, 0)
+    }
+
+    private fun applyCommit(wanted: String) {
         val ic = currentInputConnection ?: return
+        var commit = wanted
         val current = session ?: return
         val remaining = current.input
         val deleteBefore = current.lastDeleteBefore
         ic.beginBatchEdit()
-        if (deleteBefore > 0) ic.deleteSurroundingText(deleteBefore, 0)
+        if (deleteBefore > 0 && !deleteSpaces(ic, deleteBefore) && commit.length > 1) {
+            commit = commit.removeSuffix(" ")  // the space that should move is not there: only the mark
+        }
         if (commit.isNotEmpty()) ic.commitText(commit, 1)
         if (remaining.isNotEmpty()) {
             ic.setComposingText(remaining, 1)

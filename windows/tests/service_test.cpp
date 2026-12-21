@@ -712,14 +712,22 @@ void run(Program& p) {
         "still works after random keys");
   p.clear(a);
 
-  // A German word gets a space; a period right after it takes the space's place.
+  // A German word gets a space; a period right after it changes places with the space.
   p.type(a, "haus");
   p.key(a, VK_SPACE);
   a.field.runWaiting();
   expect(a, L"Haus ", "German word and its space");
   check(p.key(a, VK_OEM_PERIOD), "period after the space is taken");
   a.field.runWaiting();
-  expect(a, L"Haus.", "period replaces the space");
+  expect(a, L"Haus. ", "period and space change places");
+  check(p.key(a, VK_SPACE), "a space out of habit is taken");
+  a.field.runWaiting();
+  expect(a, L"Haus. ", "and does not become a second space");
+  p.type(a, "haus");
+  p.key(a, VK_SPACE);
+  p.key(a, VK_OEM_COMMA);
+  a.field.runWaiting();
+  expect(a, L"Haus. Haus, ", "the next word follows");
   p.clear(a);
   // Not when the space is not ours any more.
   p.type(a, "haus");
@@ -729,6 +737,7 @@ void run(Program& p) {
   p.key(a, VK_OEM_PERIOD);
   a.field.runWaiting();
   check(a.field.text.rfind(L"Haus!", 0) == 0, "text that changed is never deleted: " + utf8(a.field.text));
+  check(a.field.text.find(L' ') == std::wstring::npos, "and gets no space: " + utf8(a.field.text));
   p.clear(a);
 
   // Chinese punctuation after Chinese, unless the server says English only.

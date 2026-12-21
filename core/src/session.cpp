@@ -325,6 +325,7 @@ void Session::reset() {
   last_ = Lang::None;
   previous_.clear();
   afterDigit_ = false;
+  swapped_ = false;
   autoSpace_ = false;
   clearParts();
 }
@@ -343,6 +344,7 @@ void Session::requery() {
 
 bool Session::wouldHandle(Key key, char32_t ch) const {
   if (composing()) return true;
+  if (key == Key::Space) return smartSpace_ && swapped_;
   if (key != Key::Char) return false;
   if (isInputLetter(ch)) return true;
   if (smartSpace_ && autoSpace_ && isSpaceEatingPunct(ch)) return true;
@@ -394,7 +396,9 @@ KeyResult Session::finish() {
 KeyResult Session::onKey(Key key, char32_t ch) {
   KeyResult result;
   const bool afterSpace = autoSpace_;
+  const bool afterSwap = swapped_;
   autoSpace_ = false;
+  swapped_ = false;
 
   if (composing()) {
     result.handled = true;
@@ -523,8 +527,20 @@ KeyResult Session::onKey(Key key, char32_t ch) {
   if (key == Key::Char && smartSpace_ && afterSpace && isSpaceEatingPunct(ch)) {
     result.handled = true;
     result.deleteBefore = 1;
-    result.commit = englishPunct_ ? utf8Char(ch) : mapPunct(ch, last_);
+    result.commit = (englishPunct_ ? utf8Char(ch) : mapPunct(ch, last_)) + " ";
     afterDigit_ = false;
+    autoSpace_ = true;  // the next mark goes before the space too ("...", "?!")
+    swapped_ = true;
+    return result;
+  }
+
+  if (key == Key::Space && smartSpace_ && afterSwap) {
+    // Typed out of habit after the mark: the space is already there, so it takes its place.
+    result.handled = true;
+    result.deleteBefore = 1;
+    result.commit = " ";
+    afterDigit_ = false;
+    autoSpace_ = true;
     return result;
   }
 

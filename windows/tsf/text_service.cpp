@@ -1018,8 +1018,9 @@ void TextService::requestFinish(const std::shared_ptr<CompositionTarget>& target
 }
 
 HRESULT TextService::applyCaptured(const std::shared_ptr<CompositionTarget>& target, TfEditCookie cookie,
-                                   const std::wstring& commit, const std::wstring& remaining,
+                                   const std::wstring& wanted, const std::wstring& remaining,
                                    std::size_t deleteBefore) {
+  std::wstring commit = wanted;
   if (target == nullptr || target->context == nullptr) return E_FAIL;
   ITfContext* context = target->context;
   ITfContextComposition* compositions = nullptr;
@@ -1044,9 +1045,10 @@ HRESULT TextService::applyCaptured(const std::shared_ptr<CompositionTarget>& tar
     return E_FAIL;
   }
 
-  if (deleteBefore > 0 && target->composition == nullptr) {
+  if (deleteBefore > 0) {
+    bool deleted = false;
     BOOL empty = FALSE;
-    if (SUCCEEDED(range->IsEmpty(cookie, &empty)) && empty != FALSE &&
+    if (target->composition == nullptr && SUCCEEDED(range->IsEmpty(cookie, &empty)) && empty != FALSE &&
         deleteBefore <= static_cast<std::size_t>((std::numeric_limits<LONG>::max)()) &&
         deleteBefore <= static_cast<std::size_t>((std::numeric_limits<ULONG>::max)())) {
       const LONG want = static_cast<LONG>(deleteBefore);
@@ -1073,9 +1075,12 @@ HRESULT TextService::applyCaptured(const std::shared_ptr<CompositionTarget>& tar
         if (spaces) {
           LONG shifted = 0;
           range->ShiftStart(cookie, -want, &shifted, nullptr);
+          deleted = true;
         }
       }
     }
+    // The space that should move is not there: only the mark.
+    if (!deleted && commit.size() > 1 && commit.back() == L' ') commit.pop_back();
   }
 
   auto setAttribute = [&](ITfRange* dest) {

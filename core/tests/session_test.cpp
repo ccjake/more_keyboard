@@ -282,16 +282,32 @@ void autoSpaceAndPunct() {
     s.setSmartSpace(true);
     type(s, f, U"haus ");
     KeyResult r = press(s, f, Key::Char, U'.');
-    check(r.handled && r.deleteBefore == 1 && r.commit == ".", "the full stop replaces the space");
-    check(!press(s, f, Key::Char, U'.').handled, "only right after the space");
+    check(r.handled && r.deleteBefore == 1 && r.commit == ". ", "the full stop and the space change places");
+    r = press(s, f, Key::Char, U'.');
+    check(r.handled && r.deleteBefore == 1 && r.commit == ". ", "a second mark goes before the space too");
+    r = press(s, f, Key::Space);
+    check(r.handled && r.deleteBefore == 1 && r.commit == " ", "a space typed out of habit is not a second one");
+    check(!press(s, f, Key::Space).handled, "one more space is wanted");
+    check(!press(s, f, Key::Char, U'.').handled, "only right after the word's own space");
+    type(s, f, U"haus ");
+    check(!press(s, f, Key::Space).handled, "a space without a mark is wanted");
+    type(s, f, U"haus ,");
+    same(type(s, f, U"ich "), "ich ", "the next word follows the mark and its space");
+    type(s, f, U"haus ,");
+    s.reset();
+    check(!press(s, f, Key::Space).handled, "a reset ends it for the space too");
+    type(s, f, U"haus ,");
+    press(s, f, Key::Backspace);
+    check(!press(s, f, Key::Space).handled, "and so does a backspace");
     type(s, f, U"haus");
     s.chooseAny(0);
     r = press(s, f, Key::Char, U',');
-    check(r.handled && r.deleteBefore == 1 && r.commit == ",", "also after a touch");
+    check(r.handled && r.deleteBefore == 1 && r.commit == ", ", "also after a touch");
     for (char32_t c : std::u32string(U"?!:;)")) {
       type(s, f, U"haus ");
       r = press(s, f, Key::Char, c);
-      check(r.handled && r.deleteBefore == 1, "mark " + std::to_string(static_cast<unsigned>(c)));
+      check(r.handled && r.deleteBefore == 1 && r.commit == std::string(1, static_cast<char>(c)) + " ",
+            "mark " + std::to_string(static_cast<unsigned>(c)));
     }
     type(s, f, U"haus ");
     check(!press(s, f, Key::Char, U'-').handled, "other characters keep the space");
