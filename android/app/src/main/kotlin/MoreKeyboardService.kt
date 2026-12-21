@@ -140,7 +140,8 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
         val current = session ?: return
         if (literalPunct && current.isComposing() && !isLetter(codePoint)) {
-            commitRaw(current.enter(), codePoint)
+            val finished = current.enter()
+            commitRaw(finished, codePoint, current.lastDeleteBefore)
             return
         }
         if (isLetter(codePoint) || (codePoint == '\''.code && current.isComposing()) || isSessionPunct(codePoint)) {
@@ -148,9 +149,10 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             return
         }
         val finished = current.finish()
+        val deleteBefore = current.lastDeleteBefore
         learnFromLastKey()
         current.character(codePoint)  // a full stop after a digit stays a full stop
-        commitRaw(finished, codePoint)
+        commitRaw(finished, codePoint, deleteBefore)
     }
 
     override fun onBackspace() {
@@ -248,7 +250,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             if (current != null && current.isComposing()) {
                 // Close the composition first, then commit the emoji. Enter keeps the typed letters.
                 val finished = current.enter()
-                commitRawText(finished, text)
+                commitRawText(finished, text, current.lastDeleteBefore)
                 return
             }
         }
@@ -288,6 +290,20 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    override fun clipboardText(): String? = if (offerVisible()) clipOffer else null
+
+    override fun onPasteClipboardPieces(text: String) {
+        val offer = clipOffer
+        if (offer != null) clipOfferDone = offer
+        clearClipOffer()
+        if (text.isNotEmpty()) commitText(text)
+        refreshCandidates()
+    }
+
+    override fun onClipPiecesClosed() {
+        refreshCandidates()
+    }
+
     private fun applySessionResult(commit: String?, codePoint: Int) {
         if (commit != null) {
             applyCommit(commit)
@@ -300,14 +316,16 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         val current = session ?: return
         val remaining = current.input
+        val deleteBefore = current.lastDeleteBefore
         ic.beginBatchEdit()
+        if (deleteBefore > 0) ic.deleteSurroundingText(deleteBefore, 0)
         if (commit.isNotEmpty()) ic.commitText(commit, 1)
         if (remaining.isNotEmpty()) {
             ic.setComposingText(remaining, 1)
             composingActive = true
             lastComposing = remaining
         } else {
-            if (commit.isEmpty()) ic.commitText("", 1)
+            if (commit.isEmpty() && deleteBefore == 0) ic.commitText("", 1)
             ic.finishComposingText()
             composingActive = false
             lastComposing = ""
@@ -317,14 +335,15 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         refreshCandidates()
     }
 
-    private fun commitRaw(finished: String?, codePoint: Int) {
-        commitRawText(finished, String(Character.toChars(codePoint)))
+    private fun commitRaw(finished: String?, codePoint: Int, deleteBefore: Int = 0) {
+        commitRawText(finished, String(Character.toChars(codePoint)), deleteBefore)
     }
 
-    private fun commitRawText(finished: String?, extra: String) {
+    private fun commitRawText(finished: String?, extra: String, deleteBefore: Int = 0) {
         val ic = currentInputConnection ?: return
         val text = (finished ?: "") + extra
         ic.beginBatchEdit()
+        if (deleteBefore > 0) ic.deleteSurroundingText(deleteBefore, 0)
         ic.commitText(text, 1)
         ic.finishComposingText()
         ic.endBatchEdit()
@@ -453,7 +472,12 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             val offer = clipOffer
             if (offer != null) {
                 clipOfferShown = true
-                keyboard?.setCandidates(listOf(shortClip(offer)), booleanArrayOf(false))
+                val short = shortClip(offer)
+                keyboard?.setCandidates(
+                    listOf("📋 $short"),
+                    booleanArrayOf(false),
+                    clipboardOffer = short,
+                )
                 return
             }
         }
@@ -625,6 +649,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         )
         keyboard?.setModifierActions(KeyboardPrefs.modifierActions(this))
         keyboard?.setKeyHeightPercent(KeyboardPrefs.keyHeightPercent(this))
+        session?.setEnglishPunct(KeyboardPrefs.englishPunct(this))
         keyboard?.applyAppearance()
     }
 

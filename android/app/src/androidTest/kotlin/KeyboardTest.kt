@@ -71,6 +71,7 @@ class KeyboardTest {
     fun close() {
         KeyboardPrefs.resetModifierActions(instrumentation.targetContext)
         KeyboardPrefs.setKeyHeightPercent(instrumentation.targetContext, 100)
+        KeyboardPrefs.setEnglishPunct(instrumentation.targetContext, false)
         instrumentation.runOnMainSync { activity.finish() }
         Words.resetForTests(instrumentation.targetContext)
     }
@@ -399,7 +400,7 @@ class KeyboardTest {
         type("zzqw")
         find("zzqwort")
         tap(candidate("zzqwort")!!)
-        expect("zzqwortzzqwort")
+        expect("zzqwortzzqwort ")  // a learned word is German: it gets its space
         // Long press on a candidate: the candidate row asks, 删除选词 removes the learned word.
         type(" ")
         set("")
@@ -536,16 +537,16 @@ class KeyboardTest {
     fun clipboardSuggestion() {
         // A new copy is offered in the candidate row; a tap pastes it once.
         copy("hallo clip")
-        waitFor("offered") { candidate("hallo clip") != null }
+        waitFor("offered") { candidate("剪贴板：hallo clip") != null }
         assertEquals(null, key("设置"))
-        tap(candidate("hallo clip")!!)
+        tap(candidate("剪贴板：hallo clip")!!)
         expect("hallo clip")
-        waitFor("gone after pasting") { candidate("hallo clip") == null && key("设置") != null }
+        waitFor("gone after pasting") { candidate("剪贴板：hallo clip") == null && key("设置") != null }
 
         // Space pastes it too; the next space is a space again.
         set("")
         copy("zweiter")
-        waitFor("offered") { candidate("zweiter") != null }
+        waitFor("offered") { candidate("剪贴板：zweiter") != null }
         type(" ")
         expect("zweiter")
         type(" ")
@@ -554,14 +555,14 @@ class KeyboardTest {
         // Typing something else dismisses it for good.
         set("")
         copy("dritter")
-        waitFor("offered") { candidate("dritter") != null }
+        waitFor("offered") { candidate("剪贴板：dritter") != null }
         type("a")
         expect("a")
-        assertEquals(null, candidate("dritter"))
+        assertEquals(null, candidate("剪贴板：dritter"))
         tap("删除")
         expect("")
         SystemClock.sleep(300)
-        assertEquals("not again", null, candidate("dritter"))
+        assertEquals("not again", null, candidate("剪贴板：dritter"))
         type(" ")
         expect(" ")
 
@@ -569,43 +570,140 @@ class KeyboardTest {
         set("")
         val long = "eins\nzwei drei vier fünf sechs sieben"
         copy(long)
-        waitFor("shortened") { candidate("eins zwei drei vier…") != null }
-        tap(candidate("eins zwei drei vier…")!!)
+        waitFor("shortened") { candidate("剪贴板：eins zwei drei vier…") != null }
+        tap(candidate("剪贴板：eins zwei drei vier…")!!)
         expect(long)
 
         // Nothing sensitive, and nothing while typing.
         set("")
         copy("geheim", sensitive = true)
         SystemClock.sleep(500)
-        assertEquals(null, candidate("geheim"))
+        assertEquals(null, candidate("剪贴板：geheim"))
         type("ni")
         waitFor("candidates") { candidate("你") != null }
         copy("später")
         SystemClock.sleep(500)
-        assertEquals(null, candidate("später"))
+        assertEquals(null, candidate("剪贴板：später"))
         type(" ")
         expect("你")
         SystemClock.sleep(300)
-        assertEquals("a copy made while typing is not offered later", null, candidate("später"))
+        assertEquals("a copy made while typing is not offered later", null, candidate("剪贴板：später"))
+    }
+
+    @Test
+    fun clipboardSuggestionLooks() {
+        copy("sieh mal")
+        waitFor("offered") { candidate("剪贴板：sieh mal") != null }
+        // The row shows a clipboard sign before the text, and an arrow to open it.
+        var shown = ""
+        fun visit(node: AccessibilityNodeInfo?) {
+            if (node == null) return
+            if (node.contentDescription?.toString() == "剪贴板：sieh mal") shown = node.text?.toString() ?: ""
+            for (i in 0 until node.childCount) visit(node.getChild(i))
+        }
+        automation.windows.filter { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }.forEach { visit(it.root) }
+        assertEquals("📋 sieh mal", shown)
+        waitFor("arrow") { key("展开剪贴板") != null }
+        type("a")
+        expect("a")
+        assertEquals(null, key("展开剪贴板"))
+    }
+
+    @Test
+    fun clipboardPieces() {
+        val text = "你好 Welt, 2024.5 abc\nzweite Zeile"
+        copy(text)
+        waitFor("offered") { candidate("剪贴板：你好 Welt, 2024.5 abc…") != null }
+        tap("展开剪贴板")
+        waitFor("pieces") { key("2024.5") != null }
+        assertEquals("the letters make room", null, key("q"))
+        // Taps pick single pieces; a second tap drops one again.
+        tap("好"); tap("Welt"); tap("abc"); tap("2024.5"); tap("abc")
+        tap("粘贴所选")
+        expect("好 Welt 2024.5")
+        waitFor("closed after pasting") { key("q") != null && key("2024.5") == null }
+        assertEquals("used up", null, candidate("剪贴板：你好 Welt, 2024.5 abc…"))
+
+        // Sliding over a line picks all of it.
+        set("")
+        copy("eins zwei drei\nvier")
+        waitFor("offered") { candidate("剪贴板：eins zwei drei vier") != null }
+        tap("展开剪贴板")
+        waitFor("pieces") { key("drei") != null }
+        val from = key("eins")!!
+        val to = key("drei")!!
+        val down = SystemClock.uptimeMillis()
+        touch(down, MotionEvent.ACTION_DOWN, from)
+        for (step in 1..10) {
+            val x = from.centerX() + (to.centerX() - from.centerX()) * step / 10
+            touch(down, MotionEvent.ACTION_MOVE, Rect(x, from.top, x, from.bottom))
+        }
+        touch(down, MotionEvent.ACTION_UP, to)
+        SystemClock.sleep(200)
+        tap("粘贴所选")
+        expect("eins zwei drei")
+
+        // All of it, and back without pasting.
+        set("")
+        copy("a b\nc")
+        waitFor("offered") { candidate("剪贴板：a b c") != null }
+        tap("展开剪贴板")
+        waitFor("pieces") { key("全选") != null }
+        tap("返回")
+        waitFor("back") { key("q") != null }
+        assertNotNull("still offered", candidate("剪贴板：a b c"))
+        tap("展开剪贴板")
+        tap("全选")
+        tap("粘贴所选")
+        expect("a b\nc")
+    }
+
+    @Test
+    fun germanWordsGetASpace() {
+        type("schoen")
+        waitFor("candidate") { candidate("schön") != null }
+        tap(candidate("schön")!!)
+        expect("schön ")
+        type(",")
+        expect("schön,")  // the comma takes the place of the space
+        type(" schoen ")
+        expect("schön, schön ")
+        swipeUp(",")  // the full stop
+        expect("schön, schön.")
+        type("nihao ")
+        swipeUp(",")
+        expect("schön, schön.你好。")
+    }
+
+    @Test
+    fun englishPunctuation() {
+        KeyboardPrefs.setEnglishPunct(instrumentation.targetContext, true)
+        focus(second)  // the keyboard reads the settings when it starts on a field
+        first = second
+        type("nihao,")
+        expect("你好,")
+        type("nihao ")
+        swipeUp(",")
+        expect("你好,你好.")
     }
 
     @Test
     fun clipboardSuggestionInOtherFields() {
         copy("überall")
-        waitFor("offered") { candidate("überall") != null }
+        waitFor("offered") { candidate("剪贴板：überall") != null }
         // Still offered in the next field until it is used.
         focus(second)
         first = second
-        waitFor("offered in the next field") { candidate("überall") != null }
+        waitFor("offered in the next field") { candidate("剪贴板：überall") != null }
         type(" ")
         expect("überall")
         // Never in a password field.
         copy("kein passwort")
-        waitFor("offered") { candidate("kein passwort") != null }
+        waitFor("offered") { candidate("剪贴板：kein passwort") != null }
         useField(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         set("")
         SystemClock.sleep(500)
-        assertEquals(null, candidate("kein passwort"))
+        assertEquals(null, candidate("剪贴板：kein passwort"))
         type(" ")
         expect(" ")
     }

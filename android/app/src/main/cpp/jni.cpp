@@ -113,7 +113,11 @@ bool validKey(jint key) { return key >= 0 && key <= static_cast<jint>(mk::Key::T
 
 jbyteArray commitOrNull(JNIEnv* env, const mk::KeyResult& result) {
   if (!result.handled) return nullptr;
-  return toBytes(env, result.commit);
+  std::string packed;
+  const std::size_t deleted = result.deleteBefore > 255 ? 255 : result.deleteBefore;
+  packed.push_back(static_cast<char>(deleted));
+  packed += result.commit;
+  return toBytes(env, packed);
 }
 
 void appendU32(std::string& out, std::uint32_t value) {
@@ -191,6 +195,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_Native_cre
                                                                                          jclass) {
   try {
     auto holder = std::make_unique<SessionHolder>();
+    holder->session.setSmartSpace(true);
     std::lock_guard<std::mutex> lock(g_mutex);
     const jlong handle = nextHandle();
     g_sessions.emplace(handle, std::move(holder));
@@ -358,6 +363,26 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_Native_requ
     std::lock_guard<std::mutex> lock(g_mutex);
     SessionHolder* holder = findSession(session);
     if (holder != nullptr) holder->session.requery();
+  } catch (...) {
+  }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_Native_setSmartSpace(
+    JNIEnv*, jclass, jlong session, jboolean on) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    SessionHolder* holder = findSession(session);
+    if (holder != nullptr) holder->session.setSmartSpace(on == JNI_TRUE);
+  } catch (...) {
+  }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_Native_setEnglishPunct(
+    JNIEnv*, jclass, jlong session, jboolean on) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    SessionHolder* holder = findSession(session);
+    if (holder != nullptr) holder->session.setEnglishPunct(on == JNI_TRUE);
   } catch (...) {
   }
 }

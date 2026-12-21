@@ -20,7 +20,10 @@ internal object Native {
     /** Until then the session offers the input itself only. */
     external fun setEngine(session: Long, engine: Long)
 
-    /** [key] is the position in `mk::Key`. Null if the key was not handled, else the text to commit. */
+    /**
+     * [key] is the position in `mk::Key`. Null if the key was not handled.
+     * Else the first byte is `deleteBefore`, then the UTF-8 text to commit.
+     */
     external fun key(session: Long, key: Int, codePoint: Int): ByteArray?
 
     external fun choose(session: Long, index: Int): ByteArray?
@@ -44,4 +47,8 @@ internal object Native {
     external fun learned(session: Long): ByteArray
 
     external fun requery(session: Long)
+
+    external fun setSmartSpace(session: Long, on: Boolean)
+
+    external fun setEnglishPunct(session: Long, on: Boolean)
 }

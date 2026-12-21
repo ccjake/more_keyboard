@@ -4,11 +4,23 @@ package io.github.ccjake.morekeyboard
 class TypingSession : AutoCloseable {
     private var handle = Native.createSession()
 
+    /** UTF-16 units to delete before the cursor, from the last key, choose or finish. */
+    var lastDeleteBefore: Int = 0
+        private set
+
     val input: String get() = String(Native.input(handle), Charsets.UTF_8)
     val candidates: List<String>
         get() = String(Native.candidates(handle), Charsets.UTF_8).split('\n').filter { it.isNotEmpty() }
 
+    init {
+        Native.setSmartSpace(handle, true)
+    }
+
     fun setEngine(engine: Long) = Native.setEngine(handle, engine)
+
+    fun setEnglishPunct(on: Boolean) = Native.setEnglishPunct(handle, on)
+
+    fun setSmartSpace(on: Boolean) = Native.setSmartSpace(handle, on)
 
     // These return the text to commit, or null if the editor has to handle the key itself.
     fun character(codePoint: Int): String? = text(Native.key(handle, CHAR, codePoint))
@@ -19,7 +31,10 @@ class TypingSession : AutoCloseable {
     /** Commits everything with the best candidates. */
     fun finish(): String? = text(Native.finish(handle))
 
-    fun reset() = Native.reset(handle)
+    fun reset() {
+        lastDeleteBefore = 0
+        Native.reset(handle)
+    }
 
     fun requery() = Native.requery(handle)
 
@@ -43,7 +58,13 @@ class TypingSession : AutoCloseable {
         handle = 0
     }
 
-    private fun text(bytes: ByteArray?) = bytes?.let { String(it, Charsets.UTF_8) }
+    private fun text(bytes: ByteArray?): String? {
+        lastDeleteBefore = 0
+        if (bytes == null) return null
+        if (bytes.isEmpty()) return ""
+        lastDeleteBefore = bytes[0].toInt() and 0xFF
+        return if (bytes.size == 1) "" else String(bytes, 1, bytes.size - 1, Charsets.UTF_8)
+    }
 
     private companion object {  // positions in mk::Key
         const val CHAR = 0

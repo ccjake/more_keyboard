@@ -38,6 +38,11 @@
     <string name="setup_todo">未完成</string>
     <string name="setup_try">在此试用</string>
     <string name="settings_keyboard">键盘</string>
+    <string name="settings_english_punct">只用英语标点</string>
+    <string name="settings_english_punct_note">中文后面也输入英文标点 , . ? !</string>
+    <string name="clip_expand">展开剪贴板</string>
+    <string name="clip_back">返回</string>
+    <string name="clip_paste_selected">粘贴所选</string>
     <string name="settings_height_title">键盘高度</string>
     <string name="settings_height_entry">键盘高度：%1$d%%</string>
     <string name="settings_height_note">按住键盘上方的横条拖动：往上变高，往下变矮，松手保存。键盘没出来时点一下下面的输入框。</string>

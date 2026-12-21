@@ -16,6 +16,7 @@ object KeyboardPrefs {
     const val LAYOUT_QWERTY = "qwerty"
     const val LAYOUT_QWERTZ = "qwertz"
     const val KEY_HEIGHT = "key_height"
+    const val KEY_ENGLISH_PUNCT = "english_punct"
     /** privateImeOptions of the field on the height settings page: the keyboard shows its resize bar. */
     const val RESIZE_FIELD = "io.github.ccjake.morekeyboard.resize"
     const val MIN_KEY_HEIGHT = 70
@@ -76,6 +77,13 @@ object KeyboardPrefs {
     fun setKeyHeightPercent(context: Context, percent: Int) {
         val clamped = percent.coerceIn(MIN_KEY_HEIGHT, MAX_KEY_HEIGHT)
         prefs(context).edit().putInt(KEY_HEIGHT, clamped).commit()
+    }
+
+    fun englishPunct(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ENGLISH_PUNCT, false)
+
+    fun setEnglishPunct(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ENGLISH_PUNCT, on).commit()
     }
 
     fun recentEmoji(context: Context): List<String> {

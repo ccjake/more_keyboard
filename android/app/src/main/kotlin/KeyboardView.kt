@@ -39,15 +39,21 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         fun onOpenSettings()
         /** The bar above the keys was dragged; [done] once the finger lifts. */
         fun onResize(percent: Int, done: Boolean) {}
+        /** The current clipboard offer, or null. The view does not log it. */
+        fun clipboardText(): String? = null
+        fun onPasteClipboardPieces(text: String) {}
+        fun onClipPiecesClosed() {}
     }
 
     var listener: Listener? = null
 
+    private val candidateBar = LinearLayout(context)
     private val candidateScroll = HorizontalScrollView(context)
     private val candidateRow = LinearLayout(context)
     private val candidateViews = ArrayList<TextView>(CANDIDATE_POOL)
     private val settingsButton = TextView(context)
     private val emojiButton = TextView(context)
+    private val clipExpandButton = TextView(context)
     private val removeAsk = TextView(context)
     private val removeConfirm = TextView(context)
     private val removeCancel = TextView(context)
@@ -63,6 +69,16 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private val emojiGrid = LinearLayout(context)
     private val emojiGridScroll = ScrollView(context)
     private val emojiBottom = LinearLayout(context)
+    private val clipPage = LinearLayout(context)
+    private val clipGrid = LinearLayout(context)
+    private val clipGridScroll = ScrollView(context)
+    private val clipBottom = LinearLayout(context)
+    private val clipBack = TextView(context)
+    private val clipSelectAll = TextView(context)
+    private val clipPaste = TextView(context)
+    private val clipChips = ArrayList<TextView>()
+    private val clipTokens = ArrayList<ClipTokens.Token>()
+    private val clipSelected = ArrayList<Boolean>()
     private val letterKeys = ArrayList<KeyView>()
     private val emojiTabViews = ArrayList<TextView>()
     private val emojiSections = ArrayList<EmojiSection>()
@@ -87,6 +103,15 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private var emojiCategory = 0  // 0 = recent, 1.. = EmojiData.CATEGORIES
     private var recentEmoji: List<String> = emptyList()
     private var shownCandidates: List<String> = emptyList()
+    private var clipboardOffer: String? = null
+    private var clipSource = ""
+    private var clipDragStart = -1
+    private var clipDragNow = -1
+    private var clipDragSelecting = true
+    private var clipDragMoved = false
+    private var clipBeforeDrag = BooleanArray(0)
+    private var clipDownX = 0f
+    private var clipDownY = 0f
     private var removableCandidates: BooleanArray = BooleanArray(0)
     private var confirmIndex = -1
     private var candidateDownIndex = -1
@@ -110,20 +135,23 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         buildSymbolPage(symbolPage2, SYMBOLS_2)
         buildNumberPage()
         buildEmojiPage()
+        buildClipPage()
         resizeBar.contentDescription = context.getString(R.string.settings_height_handle)
         resizeBar.visibility = GONE
         addView(resizeBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(RESIZE_BAR_DP)))
-        addView(candidateScroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
+        addView(candidateBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
         addView(letterPage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(symbolPage1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(symbolPage2, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(numberPage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(emojiPage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(clipPage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(insetPad, LayoutParams(LayoutParams.MATCH_PARENT, 0))
         symbolPage1.visibility = GONE
         symbolPage2.visibility = GONE
         numberPage.visibility = GONE
         emojiPage.visibility = GONE
+        clipPage.visibility = GONE
         applyAppearance()
         setOnApplyWindowInsetsListener { _, insets ->
             readInsets(insets)
@@ -203,24 +231,29 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     }
 
     fun showLetters() {
+        closeClipPage()
         page = Page.Letters
         clearModifier()
         showPage()
+        showCandidateRow()
     }
 
     fun showSymbols() {
+        closeClipPage()
         page = Page.Symbols1
         clearModifier()
         showPage()
     }
 
     fun showNumbers() {
+        closeClipPage()
         page = Page.Numbers
         clearModifier()
         showPage()
     }
 
     fun showEmoji() {
+        closeClipPage()
         recentEmoji = KeyboardPrefs.recentEmoji(context)
         emojiCategory = if (recentEmoji.isNotEmpty()) 0 else 1
         rebuildEmojiGrid()
@@ -231,24 +264,52 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         emojiGridScroll.scrollTo(0, 0)
     }
 
-    fun setCandidates(candidates: List<String>, removable: BooleanArray = BooleanArray(candidates.size) { true }) {
+    fun setCandidates(
+        candidates: List<String>,
+        removable: BooleanArray = BooleanArray(candidates.size) { true },
+        clipboardOffer: String? = null,
+    ) {
+        this.clipboardOffer = clipboardOffer
         shownCandidates = candidates
         removableCandidates = BooleanArray(candidates.size) { i ->
             i < removable.size && removable[i]
         }
         endRemoveConfirm()
+        if (page == Page.Clip) {
+            val current = listener?.clipboardText()
+            if (clipboardOffer == null || current == null || current != clipSource) {
+                closeClipPage()
+                page = Page.Letters
+                showPage()
+            } else {
+                showCandidateRow()
+                return
+            }
+        }
         showCandidateRow()
     }
 
     private fun showCandidateRow() {
+        if (page == Page.Clip) {
+            for (view in candidateViews) view.visibility = GONE
+            settingsButton.visibility = GONE
+            emojiButton.visibility = GONE
+            clipExpandButton.visibility = GONE
+            removeAsk.visibility = GONE
+            removeConfirm.visibility = GONE
+            removeCancel.visibility = GONE
+            candidateScroll.scrollTo(0, 0)
+            return
+        }
         val candidates = shownCandidates
         val count = candidates.size.coerceAtMost(candidateViews.size)
+        val offer = clipboardOffer
         for (i in candidateViews.indices) {
             val view = candidateViews[i]
             if (i < count) {
                 val text = candidates[i]
                 if (view.text.toString() != text) view.text = text
-                view.contentDescription = text
+                view.contentDescription = if (i == 0 && offer != null) "剪贴板：$offer" else text
                 view.visibility = VISIBLE
                 styleCandidate(view, i == 0)
             } else {
@@ -258,6 +319,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         val extras = if (count == 0) VISIBLE else GONE
         settingsButton.visibility = extras
         emojiButton.visibility = extras
+        clipExpandButton.visibility = if (offer != null) VISIBLE else GONE
         removeAsk.visibility = GONE
         removeConfirm.visibility = GONE
         removeCancel.visibility = GONE
@@ -271,6 +333,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         for (view in candidateViews) view.visibility = GONE
         settingsButton.visibility = GONE
         emojiButton.visibility = GONE
+        clipExpandButton.visibility = GONE
         val ask = context.getString(R.string.candidate_remove_ask, text)
         removeAsk.text = ask
         removeAsk.contentDescription = ask
@@ -309,6 +372,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         keyHeight = dp(base) * keyHeightPercent / 100
         setBackgroundColor(if (night) 0xFF1C1C1C.toInt() else 0xFFE6E6E6.toInt())
         candidateScroll.setBackgroundColor(if (night) 0xFF141414.toInt() else 0xFFF4F4F4.toInt())
+        candidateBar.setBackgroundColor(if (night) 0xFF141414.toInt() else 0xFFF4F4F4.toInt())
         insetPad.setBackgroundColor(if (night) 0xFF1C1C1C.toInt() else 0xFFE6E6E6.toInt())
         resizeBar.invalidate()
         updateKeyHeights(letterPage)
@@ -316,6 +380,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         updateKeyHeights(symbolPage2)
         updateKeyHeights(numberPage)
         updateEmojiPageHeight()
+        updateClipPageHeight()
         refreshLetterLabels()
         refreshKeyLooks(letterPage)
         refreshKeyLooks(symbolPage1)
@@ -324,11 +389,14 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         refreshKeyLooks(emojiPage)
         styleEmojiHeaders()
         styleEmojiTabs()
+        styleClipPage()
+        if (page == Page.Clip) rebuildClipChips()
         for (i in candidateViews.indices) {
             if (candidateViews[i].visibility == VISIBLE) styleCandidate(candidateViews[i], i == 0)
         }
         styleSettingsButton()
         styleEmojiButton()
+        styleClipExpandButton()
         styleRemoveConfirm()
         matchSystemButtons()
         requestLayout()
@@ -353,6 +421,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     }
 
     private fun buildCandidates() {
+        candidateBar.orientation = HORIZONTAL
+        candidateBar.gravity = Gravity.CENTER_VERTICAL
         candidateScroll.isHorizontalScrollBarEnabled = false
         candidateScroll.isFillViewport = true
         candidateRow.orientation = HORIZONTAL
@@ -360,6 +430,24 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         candidateScroll.addView(
             candidateRow,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        candidateBar.addView(
+            candidateScroll,
+            LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f),
+        )
+        clipExpandButton.gravity = Gravity.CENTER
+        clipExpandButton.text = "▾"
+        clipExpandButton.contentDescription = context.getString(R.string.clip_expand)
+        clipExpandButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+        clipExpandButton.setPadding(dp(12), 0, dp(12), 0)
+        clipExpandButton.isClickable = true
+        clipExpandButton.isFocusable = true
+        clipExpandButton.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        clipExpandButton.visibility = GONE
+        clipExpandButton.setOnClickListener { openClipPage() }
+        candidateBar.addView(
+            clipExpandButton,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
         )
         settingsButton.gravity = Gravity.CENTER
         settingsButton.text = context.getString(R.string.key_settings_icon)
@@ -552,6 +640,296 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         emojiPage.addView(emojiBottom, LayoutParams(LayoutParams.MATCH_PARENT, keyHeight))
     }
 
+    private fun buildClipPage() {
+        clipPage.orientation = VERTICAL
+        clipGrid.orientation = VERTICAL
+        clipGridScroll.isFillViewport = true
+        clipGridScroll.addView(
+            clipGrid,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+        clipBottom.orientation = HORIZONTAL
+        clipBottom.isMotionEventSplittingEnabled = true
+        styleClipAction(clipBack, context.getString(R.string.clip_back))
+        styleClipAction(clipSelectAll, context.getString(R.string.shortcut_select_all))
+        styleClipAction(clipPaste, context.getString(R.string.clip_paste_selected))
+        clipBack.setOnClickListener {
+            closeClipPage()
+            page = Page.Letters
+            showPage()
+            listener?.onClipPiecesClosed()
+        }
+        clipSelectAll.setOnClickListener { toggleClipSelectAll() }
+        clipPaste.setOnClickListener { pasteClipSelection() }
+        clipBottom.addView(clipBack, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        clipBottom.addView(clipSelectAll, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        clipBottom.addView(clipPaste, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1.4f))
+        clipPage.addView(clipGridScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        clipPage.addView(clipBottom, LayoutParams(LayoutParams.MATCH_PARENT, keyHeight))
+    }
+
+    private fun styleClipAction(view: TextView, text: String) {
+        view.gravity = Gravity.CENTER
+        view.text = text
+        view.contentDescription = text
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        view.isClickable = true
+        view.isFocusable = true
+        view.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    private fun openClipPage() {
+        val text = listener?.clipboardText() ?: return
+        if (text.isEmpty()) return
+        clipSource = text
+        clipTokens.clear()
+        clipSelected.clear()
+        val split = ClipTokens.split(text)
+        val limit = split.size.coerceAtMost(MAX_CLIP_CHIPS)
+        for (i in 0 until limit) {
+            clipTokens.add(split[i])
+            clipSelected.add(false)
+        }
+        page = Page.Clip
+        clearModifier()
+        showPage()
+        showCandidateRow()
+        clipGridScroll.scrollTo(0, 0)
+        rebuildClipChips()
+    }
+
+    private fun closeClipPage() {
+        if (page != Page.Clip && clipTokens.isEmpty() && clipChips.isEmpty()) return
+        clipSource = ""
+        clipTokens.clear()
+        clipSelected.clear()
+        clipChips.clear()
+        clipGrid.removeAllViews()
+        clipDragStart = -1
+        clipDragNow = -1
+        clipDragMoved = false
+    }
+
+    private fun rebuildClipChips() {
+        val width = clipGridScroll.width - clipGridScroll.paddingLeft - clipGridScroll.paddingRight
+        if (width <= 0) {
+            clipGridScroll.post { if (page == Page.Clip) rebuildClipChips() }
+            return
+        }
+        clipGrid.removeAllViews()
+        clipChips.clear()
+        var row = clipRow()
+        var used = 0
+        val gap = dp(4)
+        for (i in clipTokens.indices) {
+            val token = clipTokens[i]
+            val chip = clipChip(i, token.text)
+            chip.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            )
+            val chipWidth = chip.measuredWidth.coerceAtLeast(dp(28))
+            if (row.childCount > 0 && (token.newLine || used + chipWidth > width)) {
+                clipGrid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+                row = clipRow()
+                used = 0
+            }
+            val params = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(CLIP_CHIP_DP))
+            params.setMargins(gap / 2, gap / 2, gap / 2, gap / 2)
+            row.addView(chip, params)
+            clipChips.add(chip)
+            used += chipWidth + gap
+        }
+        if (row.childCount > 0) {
+            clipGrid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        styleClipChips()
+    }
+
+    private fun clipRow(): LinearLayout {
+        val row = LinearLayout(context)
+        row.orientation = HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        return row
+    }
+
+    private fun clipChip(index: Int, text: String): TextView {
+        val chip = TextView(context)
+        chip.text = text
+        chip.contentDescription = text
+        chip.gravity = Gravity.CENTER
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        chip.setPadding(dp(8), dp(4), dp(8), dp(4))
+        chip.isClickable = true
+        chip.isFocusable = true
+        chip.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        chip.setOnTouchListener { view, event -> onClipChipTouch(index, view, event) }
+        return chip
+    }
+
+    private fun onClipChipTouch(index: Int, view: View, event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                clipDragStart = index
+                clipDragNow = index
+                clipDragMoved = false
+                clipDragSelecting = index !in clipSelected.indices || !clipSelected[index]
+                clipBeforeDrag = BooleanArray(clipSelected.size) { clipSelected[it] }
+                clipDownX = event.rawX
+                clipDownY = event.rawY
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.rawX - clipDownX
+                val dy = event.rawY - clipDownY
+                if (!clipDragMoved && dx * dx + dy * dy > touchSlop * touchSlop) {
+                    clipDragMoved = true
+                    disallowClipScroll(view)
+                }
+                if (clipDragMoved) {
+                    val over = clipChipAt(event.rawX, event.rawY) ?: clipDragNow
+                    if (over != clipDragNow) {
+                        clipDragNow = over
+                        applyClipDrag()
+                    } else if (clipDragStart >= 0) {
+                        applyClipDrag()
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                if (clipDragMoved) {
+                    applyClipDrag()
+                } else if (index in clipSelected.indices) {
+                    clipSelected[index] = !clipSelected[index]
+                    styleClipChips()
+                }
+                clipDragStart = -1
+                clipDragNow = -1
+                clipDragMoved = false
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                restoreClipDrag()
+                clipDragStart = -1
+                clipDragNow = -1
+                clipDragMoved = false
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun disallowClipScroll(view: View) {
+        var parent = view.parent
+        while (parent != null) {
+            parent.requestDisallowInterceptTouchEvent(true)
+            parent = parent.parent
+        }
+    }
+
+    private fun clipChipAt(rawX: Float, rawY: Float): Int? {
+        val loc = IntArray(2)
+        for (i in clipChips.indices) {
+            val chip = clipChips[i]
+            chip.getLocationOnScreen(loc)
+            if (rawX >= loc[0] && rawX < loc[0] + chip.width &&
+                rawY >= loc[1] && rawY < loc[1] + chip.height
+            ) {
+                return i
+            }
+        }
+        return null
+    }
+
+    private fun applyClipDrag() {
+        if (clipDragStart < 0 || clipDragNow < 0) return
+        restoreClipSelection(clipBeforeDrag)
+        val from = minOf(clipDragStart, clipDragNow)
+        val to = maxOf(clipDragStart, clipDragNow)
+        for (i in from..to) {
+            if (i in clipSelected.indices) clipSelected[i] = clipDragSelecting
+        }
+        styleClipChips()
+    }
+
+    private fun restoreClipDrag() {
+        restoreClipSelection(clipBeforeDrag)
+        styleClipChips()
+    }
+
+    private fun restoreClipSelection(before: BooleanArray) {
+        for (i in clipSelected.indices) {
+            clipSelected[i] = i < before.size && before[i]
+        }
+    }
+
+    private fun toggleClipSelectAll() {
+        val all = clipSelected.isNotEmpty() && clipSelected.all { it }
+        for (i in clipSelected.indices) clipSelected[i] = !all
+        styleClipChips()
+    }
+
+    private fun pasteClipSelection() {
+        val picked = ArrayList<Int>()
+        for (i in clipSelected.indices) if (clipSelected[i]) picked.add(i)
+        if (picked.isEmpty()) return
+        val joined = ClipTokens.join(clipSource, clipTokens, picked)
+        listener?.onPasteClipboardPieces(joined)
+        closeClipPage()
+        page = Page.Letters
+        showPage()
+    }
+
+    private fun styleClipChips() {
+        for (i in clipChips.indices) {
+            val chip = clipChips[i]
+            val selected = i < clipSelected.size && clipSelected[i]
+            chip.setTextColor(if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt())
+            chip.setBackgroundColor(
+                when {
+                    selected && night -> 0xFF2C3E50.toInt()
+                    selected -> 0xFFD6E4F0.toInt()
+                    night -> 0xFF3A3A3A.toInt()
+                    else -> 0xFFFFFFFF.toInt()
+                },
+            )
+        }
+    }
+
+    private fun styleClipPage() {
+        val color = if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt()
+        val fill = if (night) 0xFF2A2A2A.toInt() else 0xFFD5D5D5.toInt()
+        clipBack.setTextColor(color)
+        clipSelectAll.setTextColor(color)
+        clipPaste.setTextColor(color)
+        clipBack.setBackgroundColor(fill)
+        clipSelectAll.setBackgroundColor(fill)
+        clipPaste.setBackgroundColor(fill)
+        styleClipChips()
+    }
+
+    private fun styleClipExpandButton() {
+        clipExpandButton.setTextColor(if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt())
+        clipExpandButton.setBackgroundColor(0x00000000)
+    }
+
+    private fun updateClipPageHeight() {
+        val pageParams = clipPage.layoutParams
+        pageParams.height = keyHeight * 4
+        clipPage.layoutParams = pageParams
+        val bottomHeight = minOf(keyHeight, dp(EMOJI_BOTTOM_DP))
+        val bottomParams = clipBottom.layoutParams
+        bottomParams.height = bottomHeight
+        clipBottom.layoutParams = bottomParams
+        for (i in 0 until clipBottom.childCount) {
+            val child = clipBottom.getChildAt(i)
+            val params = child.layoutParams
+            params.height = bottomHeight
+            child.layoutParams = params
+        }
+    }
+
     private fun addEmojiTab(icon: String, description: Int, category: Int) {
         val tab = TextView(context)
         tab.gravity = Gravity.CENTER
@@ -651,6 +1029,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         symbolPage2.visibility = if (page == Page.Symbols2) VISIBLE else GONE
         numberPage.visibility = if (page == Page.Numbers) VISIBLE else GONE
         emojiPage.visibility = if (page == Page.Emoji) VISIBLE else GONE
+        clipPage.visibility = if (page == Page.Clip) VISIBLE else GONE
     }
 
     private fun updateEmojiPageHeight() {
@@ -1159,7 +1538,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     private class EmojiSection(val category: Int, val header: View)
 
-    internal enum class Page { Letters, Symbols1, Symbols2, Numbers, Emoji }
+    internal enum class Page { Letters, Symbols1, Symbols2, Numbers, Emoji, Clip }
     internal enum class Shift { Off, Once, Locked }
     internal enum class Kind { Letter, Char, Special, Emoji }
     internal enum class Special {
@@ -1434,6 +1813,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         const val EMOJI_TAB_DP = 36
         const val EMOJI_BOTTOM_DP = 44
         const val EMOJI_HEADER_DP = 20
+        const val CLIP_CHIP_DP = 32
+        const val MAX_CLIP_CHIPS = 2000
         val CATEGORY_NAMES = intArrayOf(
             R.string.emoji_smileys,
             R.string.emoji_people,

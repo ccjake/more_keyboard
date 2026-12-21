@@ -17,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 
 class SettingsActivity : Activity() {
@@ -26,6 +27,7 @@ class SettingsActivity : Activity() {
 
     private var page = PAGE_MAIN
     private var heightEntry: LinearLayout? = null
+    private var englishPunctSwitch: Switch? = null
     private var previewReady = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,6 +63,7 @@ class SettingsActivity : Activity() {
         heightEntry = height
         root.addView(height)
         root.addView(entry(getString(R.string.settings_modifier_title), PAGE_MODIFIER))
+        root.addView(englishPunctRow())
 
         root.addView(heading(R.string.setup_layout))
         val stored = KeyboardPrefs.prefs(this)
@@ -122,6 +125,55 @@ class SettingsActivity : Activity() {
             startActivity(Intent(this, SettingsActivity::class.java).putExtra(EXTRA_PAGE, target))
         }
         return row
+    }
+
+    /** A switch row: the label's parent is the clickable row, as the settings test expects. */
+    private fun englishPunctRow(): LinearLayout {
+        val block = LinearLayout(this)
+        block.orientation = LinearLayout.VERTICAL
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        val pad = pad()
+        row.setPadding(0, pad * 3 / 4, 0, pad / 4)
+        row.isClickable = true
+        row.isFocusable = true
+        val ripple = TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
+        row.setBackgroundResource(ripple.resourceId)
+        val color = TypedValue()
+        theme.resolveAttribute(android.R.attr.textColorPrimary, color, true)
+        val text = TextView(this)
+        text.text = getString(R.string.settings_english_punct)
+        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        if (color.resourceId != 0) text.setTextColor(getColorStateList(color.resourceId)) else text.setTextColor(color.data)
+        text.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        val toggle = Switch(this)
+        toggle.isClickable = false
+        toggle.isFocusable = false
+        toggle.isChecked = KeyboardPrefs.englishPunct(this)
+        englishPunctSwitch = toggle
+        row.addView(text)
+        row.addView(toggle)
+        row.setOnClickListener {
+            val on = !KeyboardPrefs.englishPunct(this)
+            KeyboardPrefs.setEnglishPunct(this, on)
+            toggle.isChecked = on
+        }
+        val hint = TextView(this)
+        hint.text = getString(R.string.settings_english_punct_note)
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        hint.setPadding(0, 0, 0, pad * 3 / 4)
+        val hintColor = TypedValue()
+        theme.resolveAttribute(android.R.attr.textColorSecondary, hintColor, true)
+        if (hintColor.resourceId != 0) {
+            hint.setTextColor(getColorStateList(hintColor.resourceId))
+        } else {
+            hint.setTextColor(hintColor.data)
+        }
+        block.addView(row)
+        block.addView(hint)
+        return block
     }
 
     private var heightField: EditText? = null
@@ -215,6 +267,7 @@ class SettingsActivity : Activity() {
     private fun refreshFromPrefs() {
         heightPercent = KeyboardPrefs.keyHeightPercent(this)
         (heightEntry?.getChildAt(0) as? TextView)?.text = getString(R.string.settings_height_entry, heightPercent)
+        englishPunctSwitch?.isChecked = KeyboardPrefs.englishPunct(this)
         if (::heightLabel.isInitialized) {
             val text = getString(R.string.settings_key_height_value, heightPercent)
             heightLabel.text = text

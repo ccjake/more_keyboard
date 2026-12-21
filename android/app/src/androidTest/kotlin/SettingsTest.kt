@@ -157,6 +157,20 @@ class SettingsTest {
     }
 
     @Test
+    fun englishPunctuationSwitch() {
+        KeyboardPrefs.setEnglishPunct(context, false)
+        openPage(SettingsActivity.PAGE_MAIN)
+        val entry = waitView("只用英语标点")
+        assertEquals(false, KeyboardPrefs.englishPunct(context))
+        instrumentation.runOnMainSync { (entry.parent as View).performClick() }
+        instrumentation.waitForIdleSync()
+        assertEquals(true, KeyboardPrefs.englishPunct(context))
+        instrumentation.runOnMainSync { (entry.parent as View).performClick() }
+        instrumentation.waitForIdleSync()
+        assertEquals(false, KeyboardPrefs.englishPunct(context))
+    }
+
+    @Test
     fun mainPageOpensTheKeyboardPages() {
         openPage(SettingsActivity.PAGE_MAIN)
         // No keyboard on the main page, only the two entries.
