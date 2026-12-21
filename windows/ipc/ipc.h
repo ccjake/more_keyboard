@@ -45,6 +45,14 @@ bool decodeWordsResult(const Bytes& data, bool& out);
 Bytes encodeSettingsRequest();
 bool decodeSettingsRequest(const Bytes& data);  // exactly what the encoder makes
 
+struct Prefs {
+  bool englishPunct = false;
+};
+Bytes encodePrefsRequest();
+bool decodePrefsRequest(const Bytes& data);           // exactly what the encoder makes
+Bytes encodePrefs(const Prefs& prefs);                // the answer
+bool decodePrefs(const Bytes& data, Prefs& out);      // strict: exact size, flag byte 0 or 1
+
 struct WordsHandler {  // called on server threads; must be thread-safe
   std::function<bool(const std::vector<WordKey>&)> learn;
   std::function<bool(const WordKey&)> remove;
@@ -64,6 +72,7 @@ class PipeSource : public CandidateSource {
   void learn(const std::vector<WordKey>& keys);
   bool remove(const WordKey& key);
   bool openSettings();
+  bool prefs(Prefs& out);
 
  private:
   struct Impl;
@@ -76,7 +85,7 @@ class PipeServer {
  public:
   // The engine must outlive the server and must not be used elsewhere.
   explicit PipeServer(Engine& engine, std::wstring pipeName = defaultPipeName(), WordsHandler words = {},
-                      std::function<bool()> openSettings = {});
+                      std::function<bool()> openSettings = {}, std::function<Prefs()> prefs = {});
   ~PipeServer();
 
   // False if another server already owns the name or the pipe cannot be made.

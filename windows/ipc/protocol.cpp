@@ -16,6 +16,8 @@ constexpr std::uint8_t kKindResponse = 2;
 constexpr std::uint8_t kKindWords = 3;
 constexpr std::uint8_t kKindWordsResult = 4;
 constexpr std::uint8_t kKindSettings = 5;
+constexpr std::uint8_t kKindPrefsRequest = 6;
+constexpr std::uint8_t kKindPrefs = 7;
 constexpr std::uint32_t kMaxInput = 1024;
 constexpr std::uint32_t kMaxLimit = 100;
 constexpr std::uint32_t kMaxCandidates = 100;
@@ -393,6 +395,45 @@ bool decodeSettingsRequest(const Bytes& data) {
   Reader r{data.data(), data.size(), 0};
   if (!readHeader(r, kKindSettings)) return false;
   return r.done();
+}
+
+Bytes encodePrefsRequest() {
+  Bytes out;
+  out.reserve(7);
+  putU32(out, kMagic);
+  putU16(out, kVersion);
+  putU8(out, kKindPrefsRequest);
+  return out;
+}
+
+bool decodePrefsRequest(const Bytes& data) {
+  if (data.size() > kMaxMessage) return false;
+  Reader r{data.data(), data.size(), 0};
+  if (!readHeader(r, kKindPrefsRequest)) return false;
+  return r.done();
+}
+
+Bytes encodePrefs(const Prefs& prefs) {
+  Bytes out;
+  out.reserve(8);
+  putU32(out, kMagic);
+  putU16(out, kVersion);
+  putU8(out, kKindPrefs);
+  putU8(out, prefs.englishPunct ? 1 : 0);
+  return out;
+}
+
+bool decodePrefs(const Bytes& data, Prefs& out) {
+  if (data.size() > kMaxMessage) return false;
+  Reader r{data.data(), data.size(), 0};
+  if (!readHeader(r, kKindPrefs)) return false;
+  std::uint8_t flag = 0;
+  if (!r.getU8(flag) || !r.done()) return false;
+  if (flag > 1) return false;
+  Prefs parsed;
+  parsed.englishPunct = flag != 0;
+  out = parsed;
+  return true;
 }
 
 }  // namespace mk::win

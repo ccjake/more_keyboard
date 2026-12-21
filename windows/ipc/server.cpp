@@ -160,6 +160,7 @@ struct PipeServer::Impl {
   std::wstring name;
   WordsHandler words;
   std::function<bool()> openSettings;
+  std::function<Prefs()> prefs;
   PipeSecurity security;
   HANDLE iocp = nullptr;
   std::thread worker;
@@ -172,8 +173,13 @@ struct PipeServer::Impl {
   Conn* listener = nullptr;
   std::vector<std::unique_ptr<Conn>> conns;
 
-  Impl(Engine& e, std::wstring pipeName, WordsHandler handler, std::function<bool()> settings)
-      : engine(e), name(std::move(pipeName)), words(std::move(handler)), openSettings(std::move(settings)) {}
+  Impl(Engine& e, std::wstring pipeName, WordsHandler handler, std::function<bool()> settings,
+       std::function<Prefs()> prefsHandler)
+      : engine(e),
+        name(std::move(pipeName)),
+        words(std::move(handler)),
+        openSettings(std::move(settings)),
+        prefs(std::move(prefsHandler)) {}
 
   ~Impl() { stop(); }
 
@@ -319,6 +325,17 @@ struct PipeServer::Impl {
         ok = false;
       }
       conn->out = encodeWordsResult(ok);
+      if (conn->out.empty() || conn->out.size() > kMaxMessage || !startWrite(conn)) drop(conn);
+      return;
+    }
+    if (decodePrefsRequest(conn->in)) {
+      Prefs answer;
+      try {
+        if (prefs) answer = prefs();
+      } catch (...) {
+        answer = Prefs{};
+      }
+      conn->out = encodePrefs(answer);
       if (conn->out.empty() || conn->out.size() > kMaxMessage || !startWrite(conn)) drop(conn);
       return;
     }
@@ -490,8 +507,10 @@ struct PipeServer::Impl {
   }
 };
 
-PipeServer::PipeServer(Engine& engine, std::wstring pipeName, WordsHandler words, std::function<bool()> openSettings)
-    : impl_(std::make_unique<Impl>(engine, std::move(pipeName), std::move(words), std::move(openSettings))) {}
+PipeServer::PipeServer(Engine& engine, std::wstring pipeName, WordsHandler words, std::function<bool()> openSettings,
+                       std::function<Prefs()> prefs)
+    : impl_(std::make_unique<Impl>(engine, std::move(pipeName), std::move(words), std::move(openSettings),
+                                   std::move(prefs))) {}
 
 PipeServer::~PipeServer() {
   if (impl_) impl_->stop();

@@ -11,6 +11,7 @@
 #include <ctffunc.h>
 #include <msctf.h>
 
+#include <cstddef>
 #include <memory>
 #include <new>
 #include <string>
@@ -121,7 +122,7 @@ class TextService final : public ITfTextInputProcessorEx,
   STDMETHODIMP GetCurrentPage(UINT* puPage) override;
 
   HRESULT applyCaptured(const std::shared_ptr<CompositionTarget>& target, TfEditCookie cookie,
-                        const std::wstring& commit, const std::wstring& remaining);
+                        const std::wstring& commit, const std::wstring& remaining, std::size_t deleteBefore);
   HRESULT finishCompositionKeepText(const std::shared_ptr<CompositionTarget>& target, TfEditCookie cookie);
   HRESULT readCaretRect(const std::shared_ptr<CompositionTarget>& target, TfEditCookie cookie, ITfContextView* view,
                         RECT* caret, bool* ok);
@@ -148,12 +149,15 @@ class TextService final : public ITfTextInputProcessorEx,
   void finishOtherContext(ITfContext* context);
   void finishCurrentTarget();
   void handleMappedKey(ITfContext* context, const MappedKey& key);
+  void refreshPrefs();
+  void refreshPrefsForKey(WPARAM wParam, LPARAM lParam, bool fromTest);
   void applySessionResult(ITfContext* context, const KeyResult& result);
   std::shared_ptr<CompositionTarget> makeTarget(ITfContext* context);
   std::shared_ptr<CompositionTarget> targetForTyping(ITfContext* context);
   void rememberOlderTarget(const std::shared_ptr<CompositionTarget>& target);
   std::shared_ptr<CompositionTarget> findTargetForComposition(ITfComposition* composition);
-  void requestApply(ITfContext* context, const std::wstring& commit, const std::wstring& remaining, bool asyncOnly);
+  void requestApply(ITfContext* context, const std::wstring& commit, const std::wstring& remaining, bool asyncOnly,
+                    std::size_t deleteBefore);
   void requestFinish(const std::shared_ptr<CompositionTarget>& target);
   HRESULT requestEditSession(ITfContext* context, DWORD flags, const std::shared_ptr<EditData>& data,
                              HRESULT* sessionHr);
@@ -198,6 +202,12 @@ class TextService final : public ITfTextInputProcessorEx,
 
   PipeSource source_;
   Session session_;
+  Prefs prefs_{};
+  bool prefsFetched_ = false;
+  ULONGLONG prefsFetchedAt_ = 0;
+  ULONGLONG lastTestKeyAt_ = 0;
+  WPARAM lastTestWParam_ = 0;
+  LPARAM lastTestLParam_ = 0;
   CandidateWindow window_;
   CandidateViewModel model_{};
   ITfContext* uiContext_ = nullptr;

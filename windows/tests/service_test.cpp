@@ -1,6 +1,7 @@
 // Loads the input method DLL like a program does, without registering it, and
 // types into a small text field made for this test.
 // Usage: mk_service_test <path to more_keyboard.dll>
+#include <atomic>
 #include "ipc.h"
 
 #include <windows.h>
@@ -98,6 +99,16 @@ struct Field : Com<ITextStoreACP> {
       sink->OnLockGranted(lock);
       lock = 0;
     }
+  }
+
+  // The program replaces its text.
+  void program(const std::wstring& now) {
+    const TS_TEXTCHANGE change{0, size(), static_cast<LONG>(now.size())};
+    text = now;
+    start = end = static_cast<LONG>(now.size());
+    if (!sink) return;
+    sink->OnTextChange(0, &change);
+    sink->OnSelectionChange();
   }
 
   // The program deletes its text.
@@ -475,6 +486,8 @@ struct Program {
   }
 };
 
+std::atomic<bool> g_english{false};
+
 void expect(const Document& d, const std::wstring& want, const std::string& name) {
   check(d.field.text == want, name + ": got \"" + utf8(d.field.text) + "\", want \"" + utf8(want) + "\"");
   check(d.field.start == d.field.end && d.field.end == d.field.size(), name + ": caret at the end");
@@ -698,6 +711,43 @@ void run(Program& p) {
   check(a.field.text.size() >= 2 && a.field.text.substr(a.field.text.size() - 2) == L"你好",
         "still works after random keys");
   p.clear(a);
+
+  // A German word gets a space; a period right after it takes the space's place.
+  p.type(a, "haus");
+  p.key(a, VK_SPACE);
+  a.field.runWaiting();
+  expect(a, L"Haus ", "German word and its space");
+  check(p.key(a, VK_OEM_PERIOD), "period after the space is taken");
+  a.field.runWaiting();
+  expect(a, L"Haus.", "period replaces the space");
+  p.clear(a);
+  // Not when the space is not ours any more.
+  p.type(a, "haus");
+  p.key(a, VK_SPACE);
+  a.field.runWaiting();
+  a.field.program(L"Haus!");
+  p.key(a, VK_OEM_PERIOD);
+  a.field.runWaiting();
+  check(a.field.text.rfind(L"Haus!", 0) == 0, "text that changed is never deleted: " + utf8(a.field.text));
+  p.clear(a);
+
+  // Chinese punctuation after Chinese, unless the server says English only.
+  p.type(a, "nihao");
+  p.key(a, VK_SPACE);
+  p.key(a, VK_OEM_COMMA);
+  a.field.runWaiting();
+  expect(a, L"你好，", "Chinese comma after Chinese");
+  p.clear(a);
+  g_english = true;
+  Sleep(1200);  // the input method asks again after a second
+  p.type(a, "nihao");
+  p.key(a, VK_SPACE);
+  check(!p.key(a, VK_OEM_COMMA), "comma goes to the program as it is");
+  a.field.runWaiting();
+  expect(a, L"你好", "no Chinese comma with English punctuation");
+  g_english = false;
+  Sleep(1200);
+  p.clear(a);
 }
 
 }  // namespace
@@ -712,7 +762,11 @@ int wmain(int argc, wchar_t** argv) {
   std::istringstream de("Haus\t50\ndanke\t100\n");
   engine.loadPinyin(zh);
   engine.loadGerman(de);
-  mk::win::PipeServer server(engine, mk::win::defaultPipeName());
+  mk::win::PipeServer server(engine, mk::win::defaultPipeName(), {}, {}, [] {
+    mk::win::Prefs prefs;
+    prefs.englishPunct = g_english.load();
+    return prefs;
+  });
   if (!server.start()) {
     std::cout << "SKIPPED: the input method server is already running\n";
     return 77;

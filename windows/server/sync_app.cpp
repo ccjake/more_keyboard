@@ -15,6 +15,7 @@
 #include "sync_node.h"
 #include "word_store.h"
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -75,6 +76,7 @@ constexpr UINT kSetSelf = 711;
 constexpr UINT kSetGroupBox = 712;
 constexpr UINT kSetAddBox = 713;
 constexpr UINT kSetTray = 714;    // checkbox: icon in the notification area
+constexpr UINT kSetEnglishPunct = 715;  // checkbox: English punctuation only
 constexpr DWORD kSettingsRefreshMs = 3000;
 constexpr DWORD kRefreshMs = 60000;
 constexpr DWORD kNetGapMs = 5000;
@@ -190,6 +192,7 @@ struct SyncApp::Impl {
   UINT taskbarCreated = 0;
   bool iconAdded = false;
   bool trayOn = false;
+  std::atomic<bool> englishPunctOn{false};
   bool syncOn = false;
   bool syncWordsOn = true;
   bool classRegistered = false;
@@ -247,6 +250,15 @@ struct SyncApp::Impl {
     } else {
       removeIcon();
     }
+  }
+
+  bool readEnglishPunctSetting() const {
+    return GetPrivateProfileIntW(L"more_keyboard", L"english_punct", 0, settingsPath.c_str()) != 0;
+  }
+
+  void setEnglishPunct(bool on) {
+    englishPunctOn.store(on);
+    WritePrivateProfileStringW(L"more_keyboard", L"english_punct", on ? L"1" : L"0", settingsPath.c_str());
   }
 
   bool readSyncWordsSetting() const {
@@ -688,7 +700,7 @@ struct SyncApp::Impl {
                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
     const int w = scale(420, settingsDpi);
-    const int h = scale(548, settingsDpi);
+    const int h = scale(576, settingsDpi);
     RECT rc{0, 0, w, h};
     AdjustWindowRectExForDpi(&rc, static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_STYLE)), FALSE,
                              static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_EXSTYLE)), settingsDpi);
@@ -727,26 +739,27 @@ struct SyncApp::Impl {
     move(kSetSelf, pad + scale(200, settingsDpi), scale(72, settingsDpi), inner - scale(200, settingsDpi),
          scale(22, settingsDpi));
     move(kSetTray, pad, scale(100, settingsDpi), inner, scale(22, settingsDpi));
-    move(kSetGroupBox, scale(12, settingsDpi), scale(130, settingsDpi), w - scale(24, settingsDpi),
+    move(kSetEnglishPunct, pad, scale(128, settingsDpi), inner, scale(22, settingsDpi));
+    move(kSetGroupBox, scale(12, settingsDpi), scale(158, settingsDpi), w - scale(24, settingsDpi),
          scale(168, settingsDpi));
-    move(kSetMembers, pad + scale(8, settingsDpi), scale(152, settingsDpi), inner - scale(16, settingsDpi),
+    move(kSetMembers, pad + scale(8, settingsDpi), scale(180, settingsDpi), inner - scale(16, settingsDpi),
          scale(96, settingsDpi));
-    move(kSetRemove, pad + scale(8, settingsDpi), scale(256, settingsDpi), scale(120, settingsDpi),
+    move(kSetRemove, pad + scale(8, settingsDpi), scale(284, settingsDpi), scale(120, settingsDpi),
          scale(28, settingsDpi));
-    move(kSetLeave, pad + scale(136, settingsDpi), scale(256, settingsDpi), scale(120, settingsDpi),
+    move(kSetLeave, pad + scale(136, settingsDpi), scale(284, settingsDpi), scale(120, settingsDpi),
          scale(28, settingsDpi));
-    move(kSetAddBox, scale(12, settingsDpi), scale(306, settingsDpi), w - scale(24, settingsDpi),
+    move(kSetAddBox, scale(12, settingsDpi), scale(334, settingsDpi), w - scale(24, settingsDpi),
          scale(176, settingsDpi));
-    move(kSetFound, pad + scale(8, settingsDpi), scale(328, settingsDpi), inner - scale(16, settingsDpi),
+    move(kSetFound, pad + scale(8, settingsDpi), scale(356, settingsDpi), inner - scale(16, settingsDpi),
          scale(72, settingsDpi));
-    move(kSetPair, pad + scale(8, settingsDpi), scale(408, settingsDpi), scale(80, settingsDpi),
+    move(kSetPair, pad + scale(8, settingsDpi), scale(436, settingsDpi), scale(80, settingsDpi),
          scale(28, settingsDpi));
-    move(kSetAllow, pad + scale(96, settingsDpi), scale(408, settingsDpi), scale(160, settingsDpi),
+    move(kSetAllow, pad + scale(96, settingsDpi), scale(436, settingsDpi), scale(160, settingsDpi),
          scale(28, settingsDpi));
-    move(kSetHint, pad + scale(8, settingsDpi), scale(442, settingsDpi), inner - scale(16, settingsDpi),
+    move(kSetHint, pad + scale(8, settingsDpi), scale(470, settingsDpi), inner - scale(16, settingsDpi),
          scale(32, settingsDpi));
-    move(kSetStatus, pad, scale(492, settingsDpi), inner - scale(96, settingsDpi), scale(36, settingsDpi));
-    move(IDCANCEL, w - pad - scale(80, settingsDpi), scale(496, settingsDpi), scale(80, settingsDpi),
+    move(kSetStatus, pad, scale(520, settingsDpi), inner - scale(96, settingsDpi), scale(36, settingsDpi));
+    move(IDCANCEL, w - pad - scale(80, settingsDpi), scale(524, settingsDpi), scale(80, settingsDpi),
          scale(28, settingsDpi));
   }
 
@@ -769,6 +782,8 @@ struct SyncApp::Impl {
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetSync), syncOn ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetWords), syncWordsOn ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetTray), trayOn ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(settingsHwnd, static_cast<int>(kSetEnglishPunct),
+                   englishPunctOn.load() ? BST_CHECKED : BST_UNCHECKED);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetWords)), syncOn ? TRUE : FALSE);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetAllow)), syncOn ? TRUE : FALSE);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetFound)), syncOn ? TRUE : FALSE);
@@ -852,6 +867,7 @@ struct SyncApp::Impl {
     makeChild(L"BUTTON", L"同步学到的词", WS_TABSTOP | BS_AUTOCHECKBOX, kSetWords);
     makeChild(L"STATIC", L"", SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS, kSetSelf);
     makeChild(L"BUTTON", L"在任务栏右下角显示图标", WS_TABSTOP | BS_AUTOCHECKBOX, kSetTray);
+    makeChild(L"BUTTON", L"只用英语标点（不转成中文标点）", WS_TABSTOP | BS_AUTOCHECKBOX, kSetEnglishPunct);
     makeChild(L"LISTBOX", L"", WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, kSetMembers);
     makeChild(L"BUTTON", L"移出设备组", WS_TABSTOP | BS_PUSHBUTTON, kSetRemove);
     makeChild(L"BUTTON", L"离开设备组", WS_TABSTOP | BS_PUSHBUTTON, kSetLeave);
@@ -883,6 +899,12 @@ struct SyncApp::Impl {
     }
     if (id == kSetTray && code == BN_CLICKED) {
       setTray(SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetTray), BM_GETCHECK, 0, 0) == BST_CHECKED);
+      refreshSettings();
+      return;
+    }
+    if (id == kSetEnglishPunct && code == BN_CLICKED) {
+      setEnglishPunct(SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetEnglishPunct), BM_GETCHECK, 0, 0) ==
+                      BST_CHECKED);
       refreshSettings();
       return;
     }
@@ -1270,6 +1292,7 @@ SyncApp::SyncApp(std::wstring folder, WordStore* words) {
     impl_->storePath = joinPath(impl_->folder, L"devices");
     impl_->words = words;
     impl_->syncWordsOn = impl_->readSyncWordsSetting();
+    impl_->englishPunctOn.store(impl_->readEnglishPunctSetting());
     impl_->taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
     WNDCLASSEXW wc{};
@@ -1335,6 +1358,11 @@ bool SyncApp::dialogMessage(MSG& msg) {
   if (impl_->pairHwnd != nullptr && IsDialogMessageW(impl_->pairHwnd, &msg) != FALSE) return true;
   if (impl_->settingsHwnd != nullptr && IsDialogMessageW(impl_->settingsHwnd, &msg) != FALSE) return true;
   return false;
+}
+
+bool SyncApp::englishPunct() const {
+  if (!impl_) return false;
+  return impl_->englishPunctOn.load();
 }
 
 SyncApp::~SyncApp() {

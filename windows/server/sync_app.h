@@ -19,6 +19,7 @@ class SyncApp {
   ~SyncApp();
   void showSettings();           // create or bring the settings window to the front
   bool dialogMessage(MSG& msg);  // keys in the pairing and settings windows; true: already handled
+  bool englishPunct() const;     // thread safe: the pipe thread reads it
   SyncApp(const SyncApp&) = delete;
   SyncApp& operator=(const SyncApp&) = delete;
 

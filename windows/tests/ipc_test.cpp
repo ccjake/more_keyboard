@@ -219,6 +219,52 @@ void settingsThroughThePipe() {
   check(!none.openSettings() && GetTickCount64() - t < 1500, "no server: false, no hang");
 }
 
+void prefsThroughThePipe() {
+  const Bytes q = encodePrefsRequest();
+  Request r;
+  check(decodePrefsRequest(q) && !decodeSettingsRequest(q) && !decodeRequest(q, r), "prefs request is its own kind");
+  check(!decodePrefsRequest(encodeSettingsRequest()) && !decodePrefsRequest({}), "settings is not prefs");
+  for (bool on : {false, true}) {
+    Prefs in;
+    in.englishPunct = on;
+    Prefs out;
+    out.englishPunct = !on;
+    check(decodePrefs(encodePrefs(in), out) && out.englishPunct == on, "prefs round trip");
+  }
+  Bytes bad = encodePrefs(Prefs{});
+  bad.push_back(0);
+  Prefs ignored;
+  check(!decodePrefs(bad, ignored) && !decodePrefs(encodePrefsRequest(), ignored), "prefs answer is strict");
+
+  const std::wstring name = testName(L"p");
+  Engine e;
+  load(e);
+  std::atomic<bool> english{true};
+  PipeServer server(e, name, {}, {}, [&] {
+    Prefs p;
+    p.englishPunct = english.load();
+    return p;
+  });
+  check(server.start(), "server with prefs starts");
+  PipeSource client(name, 2000);
+  Prefs got;
+  check(client.prefs(got) && got.englishPunct, "prefs arrive");
+  english = false;
+  check(client.prefs(got) && !got.englishPunct, "prefs change");
+  check(!client.query("nihao", 9, Lang::None).empty(), "queries go on after prefs");
+
+  const std::wstring plainName = testName(L"p2");
+  Engine e2;
+  load(e2);
+  PipeServer plain(e2, plainName);
+  check(plain.start(), "server without prefs starts");
+  PipeSource c2(plainName, 2000);
+  got.englishPunct = true;
+  check(c2.prefs(got) && !got.englishPunct, "no prefs handler: defaults");
+  PipeSource none(testName(L"nothing3"), 100);
+  check(!none.prefs(got), "no server: false");
+}
+
 void roundTrip() {
   const std::wstring name = testName(L"a");
   Engine e, reference;
@@ -347,6 +393,7 @@ int main() {
   wordsProtocol();
   wordsThroughThePipe();
   settingsThroughThePipe();
+  prefsThroughThePipe();
   check(defaultPipeName().rfind(L"\\\\.\\pipe\\more_keyboard.", 0) == 0, "default name");
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures == 0 ? 0 : 1;

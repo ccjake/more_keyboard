@@ -198,6 +198,32 @@ struct PipeSource::Impl {
     }
     return false;
   }
+
+  bool transactPrefs(const Bytes& request, Prefs& out, Clock::time_point deadline) {
+    Bytes response;
+    if (!transact(request, response, deadline)) return false;
+    return decodePrefs(response, out);
+  }
+
+  bool sendPrefs(Prefs& out) {
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+    const Bytes encoded = encodePrefsRequest();
+    if (!decodePrefsRequest(encoded)) return false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      if (!connected()) {
+        if (!connect(deadline)) return false;
+      }
+      Prefs parsed;
+      if (transactPrefs(encoded, parsed, deadline)) {
+        out = parsed;
+        return true;
+      }
+      closePipe();
+      if (attempt == 0 && remainingMs(deadline) > 0) continue;
+      return false;
+    }
+    return false;
+  }
 };
 
 PipeSource::PipeSource(std::wstring pipeName, std::uint32_t timeoutMs)
@@ -277,6 +303,20 @@ bool PipeSource::openSettings() {
     bool ok = false;
     if (!impl_->sendSettings(ok)) return false;
     return ok;
+  } catch (...) {
+    if (impl_) impl_->closePipe();
+    return false;
+  }
+}
+
+bool PipeSource::prefs(Prefs& out) {
+  try {
+    if (!impl_) return false;
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    Prefs got;
+    if (!impl_->sendPrefs(got)) return false;
+    out = got;
+    return true;
   } catch (...) {
     if (impl_) impl_->closePipe();
     return false;

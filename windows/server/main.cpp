@@ -220,9 +220,15 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     return 1;
   }
   std::atomic<bool> settingsReady{false};
+  std::atomic<mk::win::SyncApp*> syncApp{nullptr};
   mk::win::PipeServer server(engine, pipeName, handler, [&] {
     if (!settingsReady.load()) return false;
     return SetEvent(settingsEvent) != FALSE;
+  }, [&] {
+    mk::win::Prefs prefs;
+    mk::win::SyncApp* app = syncApp.load();
+    if (app != nullptr) prefs.englishPunct = app->englishPunct();
+    return prefs;
   });
   if (!server.start()) {
     CloseHandle(settingsEvent);
@@ -252,6 +258,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     }
   }
   settingsReady.store(sync != nullptr);
+  syncApp.store(sync.get());
   if (openSettingsArg && sync) sync->showSettings();
 
   HANDLE waits[2] = {stopEvent, settingsEvent};
@@ -267,6 +274,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     }
   }
   settingsReady.store(false);
+  syncApp.store(nullptr);
   server.stop();
   sync.reset();
   CloseHandle(stopEvent);

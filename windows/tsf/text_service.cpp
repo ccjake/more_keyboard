@@ -7,6 +7,7 @@
 #include <oleauto.h>
 
 #include <cwchar>
+#include <limits>
 #include <memory>
 #include <new>
 #include <string>
@@ -18,6 +19,7 @@ struct EditData {
   enum class Kind { Apply, Finish, Caret, Password } kind = Kind::Apply;
   std::wstring commit;
   std::wstring remaining;
+  std::size_t deleteBefore = 0;
   RECT caret{};
   bool caretOk = false;
   ITfContextView* view = nullptr;
@@ -266,7 +268,8 @@ HRESULT executePayload(TextService* service, ITfContext* context, TfEditCookie c
       if (payload->target != nullptr && payload->target->waitingApplies > 0) {
         --payload->target->waitingApplies;
       }
-      return service->applyCaptured(payload->target, cookie, payload->commit, payload->remaining);
+      return service->applyCaptured(payload->target, cookie, payload->commit, payload->remaining,
+                                    payload->deleteBefore);
     case EditData::Kind::Finish:
       return service->finishCompositionKeepText(payload->target, cookie);
     case EditData::Kind::Caret:
@@ -320,6 +323,7 @@ HRESULT executePayload(TextService* service, ITfContext* context, TfEditCookie c
 TextService::TextService() : session_(source_) {
   InterlockedIncrement(&g_objectCount);
   session_.setPageKeys(true);  // - and = turn the pages
+  session_.setSmartSpace(true);
   window_.setChooseCallback([this](std::size_t index) {
     try {
       chooseCandidate(index);
@@ -480,6 +484,7 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LPARAM l
   try {
     if (pfEaten == nullptr) return E_POINTER;
     *pfEaten = FALSE;
+    refreshPrefsForKey(wParam, lParam, true);
     *pfEaten = decideKey(pic, wParam, lParam).eaten ? TRUE : FALSE;
     return S_OK;
   } catch (...) {
@@ -492,6 +497,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
   try {
     if (pfEaten == nullptr) return E_POINTER;
     *pfEaten = FALSE;
+    refreshPrefsForKey(wParam, lParam, false);
     finishOtherContext(pic);
     const KeyDecision decision = decideKey(pic, wParam, lParam);
     *pfEaten = decision.eaten ? TRUE : FALSE;
@@ -831,8 +837,14 @@ TextService::KeyDecision TextService::decideKey(ITfContext* context, WPARAM wPar
   if (!mapped) return decision;
   decision.mapped = true;
   decision.key = *mapped;
-  if (session_.composing()) {
+  // OnKeyDown resets the session first when the key comes from another field
+  // (finishOtherContext), so decide as a fresh session does.
+  const bool otherField = target_ != nullptr && !sameComObject(target_->context, context);
+  if (session_.composing() || otherField) {
     Session idle(source_);
+    idle.setPageKeys(true);
+    idle.setSmartSpace(true);
+    idle.setEnglishPunct(prefs_.englishPunct);
     decision.eaten = idle.wouldHandle(mapped->key, mapped->ch);
     return decision;
   }
@@ -868,8 +880,34 @@ void TextService::handleMappedKey(ITfContext* context, const MappedKey& key) {
   applySessionResult(context, result);
 }
 
+void TextService::refreshPrefs() {
+  const ULONGLONG now = GetTickCount64();
+  if (prefsFetched_ && now >= prefsFetchedAt_ && now - prefsFetchedAt_ < 1000) return;
+  Prefs got;
+  if (source_.prefs(got)) {
+    prefs_ = got;
+    session_.setEnglishPunct(prefs_.englishPunct);
+  }
+  prefsFetched_ = true;
+  prefsFetchedAt_ = now;
+}
+
+void TextService::refreshPrefsForKey(WPARAM wParam, LPARAM lParam, bool fromTest) {
+  const ULONGLONG now = GetTickCount64();
+  if (!fromTest && lastTestKeyAt_ != 0 && now >= lastTestKeyAt_ && now - lastTestKeyAt_ < 1000 &&
+      lastTestWParam_ == wParam && lastTestLParam_ == lParam) {
+    return;
+  }
+  if (fromTest) {
+    lastTestKeyAt_ = now;
+    lastTestWParam_ = wParam;
+    lastTestLParam_ = lParam;
+  }
+  refreshPrefs();
+}
+
 void TextService::applySessionResult(ITfContext* context, const KeyResult& result) {
-  requestApply(context, utf8ToWide(result.commit), utf8ToWide(session_.input()), false);
+  requestApply(context, utf8ToWide(result.commit), utf8ToWide(session_.input()), false, result.deleteBefore);
   maybeRestartServer();
   updateCandidateUi(context);
   maybeLearn(context, result);
@@ -930,7 +968,7 @@ HRESULT TextService::requestEditSession(ITfContext* context, DWORD flags, const 
 }
 
 void TextService::requestApply(ITfContext* context, const std::wstring& commit, const std::wstring& remaining,
-                               bool asyncOnly) {
+                               bool asyncOnly, std::size_t deleteBefore) {
   if (context == nullptr) return;
   const std::shared_ptr<CompositionTarget> target = targetForTyping(context);
   if (target == nullptr) return;
@@ -941,6 +979,7 @@ void TextService::requestApply(ITfContext* context, const std::wstring& commit, 
       data->kind = EditData::Kind::Apply;
       data->commit = commit;
       data->remaining = remaining;
+      data->deleteBefore = deleteBefore;
       data->target = target;
       // A refusal is reported in the session result while the call itself succeeds.
       requestEditSession(target->context, TF_ES_SYNC | TF_ES_READWRITE, data, nullptr);
@@ -955,6 +994,7 @@ void TextService::requestApply(ITfContext* context, const std::wstring& commit, 
   data->kind = EditData::Kind::Apply;
   data->commit = commit;
   data->remaining = remaining;
+  data->deleteBefore = deleteBefore;
   data->target = target;
   if (FAILED(requestEditSession(target->context, TF_ES_ASYNC | TF_ES_READWRITE, data, nullptr)) && !data->ran) {
     if (target->waitingApplies > 0) --target->waitingApplies;
@@ -978,7 +1018,8 @@ void TextService::requestFinish(const std::shared_ptr<CompositionTarget>& target
 }
 
 HRESULT TextService::applyCaptured(const std::shared_ptr<CompositionTarget>& target, TfEditCookie cookie,
-                                   const std::wstring& commit, const std::wstring& remaining) {
+                                   const std::wstring& commit, const std::wstring& remaining,
+                                   std::size_t deleteBefore) {
   if (target == nullptr || target->context == nullptr) return E_FAIL;
   ITfContext* context = target->context;
   ITfContextComposition* compositions = nullptr;
@@ -1001,6 +1042,40 @@ HRESULT TextService::applyCaptured(const std::shared_ptr<CompositionTarget>& tar
   if (range == nullptr) {
     compositions->Release();
     return E_FAIL;
+  }
+
+  if (deleteBefore > 0 && target->composition == nullptr) {
+    BOOL empty = FALSE;
+    if (SUCCEEDED(range->IsEmpty(cookie, &empty)) && empty != FALSE &&
+        deleteBefore <= static_cast<std::size_t>((std::numeric_limits<LONG>::max)()) &&
+        deleteBefore <= static_cast<std::size_t>((std::numeric_limits<ULONG>::max)())) {
+      const LONG want = static_cast<LONG>(deleteBefore);
+      ITfRange* probe = nullptr;
+      if (SUCCEEDED(range->Clone(&probe)) && probe != nullptr) {
+        probe->Collapse(cookie, TF_ANCHOR_START);
+        LONG moved = 0;
+        bool spaces = false;
+        if (SUCCEEDED(probe->ShiftStart(cookie, -want, &moved, nullptr)) && moved == -want) {
+          std::vector<WCHAR> before(deleteBefore, L'\0');
+          ULONG got = 0;
+          if (SUCCEEDED(probe->GetText(cookie, 0, before.data(), static_cast<ULONG>(deleteBefore), &got)) &&
+              got == deleteBefore) {
+            spaces = true;
+            for (WCHAR ch : before) {
+              if (ch != L' ') {
+                spaces = false;
+                break;
+              }
+            }
+          }
+        }
+        probe->Release();
+        if (spaces) {
+          LONG shifted = 0;
+          range->ShiftStart(cookie, -want, &shifted, nullptr);
+        }
+      }
+    }
   }
 
   auto setAttribute = [&](ITfRange* dest) {

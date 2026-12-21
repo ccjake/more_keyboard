@@ -125,6 +125,21 @@ int main(int argc, char** argv) {
     SendDlgItemMessageW(s, mk::win::kSetTray, BM_SETCHECK, BST_UNCHECKED, 0);
     SendMessageW(s, WM_COMMAND, MAKEWPARAM(mk::win::kSetTray, BN_CLICKED), reinterpret_cast<LPARAM>(GetDlgItem(s, mk::win::kSetTray)));
     check(!i.trayOn && !i.iconAdded && !i.readTraySetting(), "tray icon switched off again");
+    check(!app.englishPunct() && SendDlgItemMessageW(s, mk::win::kSetEnglishPunct, BM_GETCHECK, 0, 0) == BST_UNCHECKED,
+          "Chinese punctuation at first");
+    SendDlgItemMessageW(s, mk::win::kSetEnglishPunct, BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(s, WM_COMMAND, MAKEWPARAM(mk::win::kSetEnglishPunct, BN_CLICKED),
+                 reinterpret_cast<LPARAM>(GetDlgItem(s, mk::win::kSetEnglishPunct)));
+    check(app.englishPunct() && i.readEnglishPunctSetting(), "English punctuation switched on and stored");
+    check(enabled(s, mk::win::kSetEnglishPunct), "punctuation box works while sync is off");
+    {
+      mk::win::SyncApp again(folder);
+      check(again.englishPunct(), "English punctuation is read at start");
+    }
+    SendDlgItemMessageW(s, mk::win::kSetEnglishPunct, BM_SETCHECK, BST_UNCHECKED, 0);
+    SendMessageW(s, WM_COMMAND, MAKEWPARAM(mk::win::kSetEnglishPunct, BN_CLICKED),
+                 reinterpret_cast<LPARAM>(GetDlgItem(s, mk::win::kSetEnglishPunct)));
+    check(!app.englishPunct() && !i.readEnglishPunctSetting(), "English punctuation switched off again");
 
     // A node that does not run takes the answers.
     i.crypto = mk::win::makeCrypto();
