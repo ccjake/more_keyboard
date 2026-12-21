@@ -1,54 +1,146 @@
 package io.github.ccjake.morekeyboard
 
 import android.content.Context
+import android.content.SharedPreferences
 
-enum class Shortcut { SelectAll, Copy, Paste }
+enum class Shortcut { SelectAll, Copy, Paste, Cut, Undo, Redo }
+
+sealed interface ModifierAction {
+    data class Command(val shortcut: Shortcut) : ModifierAction
+    data class Emoji(val text: String) : ModifierAction
+}
 
 object KeyboardPrefs {
     const val PREFS = "keyboard"
     const val KEY_LAYOUT = "layout"
     const val LAYOUT_QWERTY = "qwerty"
     const val LAYOUT_QWERTZ = "qwertz"
+    const val KEY_HEIGHT = "key_height"
+    const val MIN_KEY_HEIGHT = 70
+    const val MAX_KEY_HEIGHT = 140
+    const val MAX_RECENT_EMOJI = 32
 
     private const val KEY_SELECT_ALL = "shortcut_select_all"
     private const val KEY_COPY = "shortcut_copy"
     private const val KEY_PASTE = "shortcut_paste"
+    private const val KEY_MODIFIER_SET = "modifier_actions_set"
+    private const val KEY_RECENT = "recent_emoji"
+    private const val MAX_EMOJI_UNITS = 16
 
-    val DEFAULT_SHORTCUTS: Map<Shortcut, Char> = mapOf(Shortcut.SelectAll to 'p', Shortcut.Copy to 'j', Shortcut.Paste to 'k')
+    val DEFAULT_ACTIONS: Map<Char, ModifierAction> = mapOf(
+        'p' to ModifierAction.Command(Shortcut.SelectAll),
+        'j' to ModifierAction.Command(Shortcut.Copy),
+        'k' to ModifierAction.Command(Shortcut.Paste),
+    )
 
     fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun shortcuts(context: Context): Map<Shortcut, Char> {
+    fun modifierActions(context: Context): Map<Char, ModifierAction> {
         val stored = prefs(context)
-        return DEFAULT_SHORTCUTS.mapValues { (shortcut, fallback) ->
-            letterOr(stored.getString(prefKey(shortcut), null), fallback)
+        if (!stored.getBoolean(KEY_MODIFIER_SET, false)) {
+            val migrated = migrateOldShortcuts(stored)
+            if (migrated != null) {
+                writeActions(context, migrated)
+                return migrated
+            }
+            return DEFAULT_ACTIONS
         }
+        val result = LinkedHashMap<Char, ModifierAction>()
+        for (letter in 'a'..'z') {
+            val action = decode(stored.getString(letterKey(letter), null)) ?: continue
+            result[letter] = action
+        }
+        return result
     }
 
-    fun setShortcut(context: Context, shortcut: Shortcut, letter: Char) {
+    fun setModifierAction(context: Context, letter: Char, action: ModifierAction?) {
         val lower = letter.lowercaseChar()
         if (lower !in 'a'..'z') return
-        val current = shortcuts(context)
-        val previous = current.getValue(shortcut)
-        if (previous == lower) return
+        if (action is ModifierAction.Emoji && !validEmoji(action.text)) return
+        val current = modifierActions(context).toMutableMap()
+        if (action == null) current.remove(lower) else current[lower] = action
+        writeActions(context, current)
+    }
+
+    fun resetModifierActions(context: Context) {
+        writeActions(context, DEFAULT_ACTIONS)
+    }
+
+    fun keyHeightPercent(context: Context): Int {
+        val stored = prefs(context).getInt(KEY_HEIGHT, 100)
+        return stored.coerceIn(MIN_KEY_HEIGHT, MAX_KEY_HEIGHT)
+    }
+
+    fun setKeyHeightPercent(context: Context, percent: Int) {
+        val clamped = percent.coerceIn(MIN_KEY_HEIGHT, MAX_KEY_HEIGHT)
+        prefs(context).edit().putInt(KEY_HEIGHT, clamped).commit()
+    }
+
+    fun recentEmoji(context: Context): List<String> {
+        val raw = prefs(context).getString(KEY_RECENT, null) ?: return emptyList()
+        if (raw.isEmpty()) return emptyList()
+        return raw.split('\n').filter { it.isNotEmpty() }
+    }
+
+    fun rememberEmoji(context: Context, emoji: String) {
+        if (emoji.isEmpty()) return
+        val next = ArrayList<String>(MAX_RECENT_EMOJI)
+        next.add(emoji)
+        for (item in recentEmoji(context)) {
+            if (item != emoji) next.add(item)
+            if (next.size >= MAX_RECENT_EMOJI) break
+        }
+        prefs(context).edit().putString(KEY_RECENT, next.joinToString("\n")).commit()
+    }
+
+    private fun writeActions(context: Context, actions: Map<Char, ModifierAction>) {
         val editor = prefs(context).edit()
-        val occupant = current.entries.firstOrNull { it.key != shortcut && it.value == lower }?.key
-        if (occupant != null) editor.putString(prefKey(occupant), previous.toString())
-        editor.putString(prefKey(shortcut), lower.toString())
+        editor.putBoolean(KEY_MODIFIER_SET, true)
+        for (letter in 'a'..'z') {
+            val action = actions[letter]
+            if (action == null) editor.remove(letterKey(letter))
+            else editor.putString(letterKey(letter), encode(action))
+        }
         editor.commit()
     }
 
-    fun resetShortcuts(context: Context) {
-        val editor = prefs(context).edit()
-        for ((shortcut, letter) in DEFAULT_SHORTCUTS) editor.putString(prefKey(shortcut), letter.toString())
-        editor.commit()
+    private fun migrateOldShortcuts(stored: SharedPreferences): Map<Char, ModifierAction>? {
+        if (!stored.contains(KEY_SELECT_ALL) && !stored.contains(KEY_COPY) && !stored.contains(KEY_PASTE)) {
+            return null
+        }
+        val selectAll = letterOr(stored.getString(KEY_SELECT_ALL, null), 'p')
+        val copy = letterOr(stored.getString(KEY_COPY, null), 'j')
+        val paste = letterOr(stored.getString(KEY_PASTE, null), 'k')
+        val result = LinkedHashMap<Char, ModifierAction>()
+        result[selectAll] = ModifierAction.Command(Shortcut.SelectAll)
+        result[copy] = ModifierAction.Command(Shortcut.Copy)
+        result[paste] = ModifierAction.Command(Shortcut.Paste)
+        return result
     }
 
-    private fun prefKey(shortcut: Shortcut): String = when (shortcut) {
-        Shortcut.SelectAll -> KEY_SELECT_ALL
-        Shortcut.Copy -> KEY_COPY
-        Shortcut.Paste -> KEY_PASTE
+    private fun letterKey(letter: Char): String = "modifier_$letter"
+
+    private fun encode(action: ModifierAction): String = when (action) {
+        is ModifierAction.Command -> "cmd:${action.shortcut.name}"
+        is ModifierAction.Emoji -> "emoji:${action.text}"
     }
+
+    private fun decode(stored: String?): ModifierAction? {
+        if (stored == null) return null
+        if (stored.startsWith("cmd:")) {
+            val name = stored.substring(4)
+            val shortcut = Shortcut.entries.firstOrNull { it.name == name } ?: return null
+            return ModifierAction.Command(shortcut)
+        }
+        if (stored.startsWith("emoji:")) {
+            val text = stored.substring(6)
+            if (!validEmoji(text)) return null
+            return ModifierAction.Emoji(text)
+        }
+        return null
+    }
+
+    private fun validEmoji(text: String): Boolean = text.isNotBlank() && text.length <= MAX_EMOJI_UNITS
 
     private fun letterOr(stored: String?, fallback: Char): Char {
         val ch = stored?.singleOrNull()?.lowercaseChar() ?: return fallback

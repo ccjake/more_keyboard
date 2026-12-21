@@ -20,6 +20,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
 /** Soft keyboard and candidate strip. Reports keys; it does not know the session. */
@@ -32,6 +33,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         fun onCandidate(index: Int)
         fun onShowInputMethodPicker()
         fun onShortcut(shortcut: Shortcut)
+        fun onEmoji(text: String)
         fun onDeleteBefore()
         fun onOpenSettings()
     }
@@ -42,11 +44,19 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private val candidateRow = LinearLayout(context)
     private val candidateViews = ArrayList<TextView>(CANDIDATE_POOL)
     private val settingsButton = TextView(context)
+    private val emojiButton = TextView(context)
     private val letterPage = LinearLayout(context)
     private val symbolPage1 = LinearLayout(context)
     private val symbolPage2 = LinearLayout(context)
     private val numberPage = LinearLayout(context)
+    private val emojiPage = LinearLayout(context)
+    private val emojiTabs = LinearLayout(context)
+    private val emojiTabScroll = HorizontalScrollView(context)
+    private val emojiGrid = LinearLayout(context)
+    private val emojiGridScroll = ScrollView(context)
+    private val emojiBottom = LinearLayout(context)
     private val letterKeys = ArrayList<KeyView>()
+    private val emojiTabViews = ArrayList<TextView>()
     private val insetPad = View(context)
     private var modifierKey: KeyView? = null
 
@@ -56,13 +66,16 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private var page = Page.Letters
     private var night = false
     private var keyHeight = dp(52)
+    private var keyHeightPercent = 100
     private var touched: KeyView? = null  // pressed last, not released yet
     private var navBottom = 0
     private var navLeft = 0
     private var navRight = 0
-    private var shortcutByLetter = invert(KeyboardPrefs.DEFAULT_SHORTCUTS)
+    private var actionsByLetter: Map<Char, ModifierAction> = KeyboardPrefs.DEFAULT_ACTIONS
     private var modifierHold = false
     private var modifierHighlighted = false
+    private var emojiCategory = 0  // 0 = recent, 1.. = EmojiData.CATEGORIES
+    private var recentEmoji: List<String> = emptyList()
 
     init {
         orientation = VERTICAL
@@ -72,15 +85,18 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         buildSymbolPage(symbolPage1, SYMBOLS_1)
         buildSymbolPage(symbolPage2, SYMBOLS_2)
         buildNumberPage()
+        buildEmojiPage()
         addView(candidateScroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
         addView(letterPage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(symbolPage1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(symbolPage2, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(numberPage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(emojiPage, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(insetPad, LayoutParams(LayoutParams.MATCH_PARENT, 0))
         symbolPage1.visibility = GONE
         symbolPage2.visibility = GONE
         numberPage.visibility = GONE
+        emojiPage.visibility = GONE
         applyAppearance()
         setOnApplyWindowInsetsListener { _, insets ->
             readInsets(insets)
@@ -94,11 +110,15 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         refreshLetterLabels()
     }
 
-    fun setShortcuts(map: Map<Shortcut, Char>) {
-        shortcutByLetter = invert(map)
+    fun setModifierActions(map: Map<Char, ModifierAction>) {
+        actionsByLetter = map.mapKeys { it.key.lowercaseChar() }
         if (modifierHighlighted) {
             for (key in letterKeys) refreshKey(key)
         }
+    }
+
+    fun setKeyHeightPercent(percent: Int) {
+        keyHeightPercent = percent.coerceIn(KeyboardPrefs.MIN_KEY_HEIGHT, KeyboardPrefs.MAX_KEY_HEIGHT)
     }
 
     fun showLetters() {
@@ -119,6 +139,17 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         showPage()
     }
 
+    fun showEmoji() {
+        recentEmoji = KeyboardPrefs.recentEmoji(context)
+        emojiCategory = if (recentEmoji.isNotEmpty()) 0 else 1
+        rebuildEmojiGrid()
+        styleEmojiTabs()
+        page = Page.Emoji
+        clearModifier()
+        showPage()
+        emojiGridScroll.scrollTo(0, 0)
+    }
+
     fun setCandidates(candidates: List<String>) {
         val count = candidates.size.coerceAtMost(candidateViews.size)
         for (i in candidateViews.indices) {
@@ -133,7 +164,9 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                 view.visibility = GONE
             }
         }
-        settingsButton.visibility = if (count == 0) VISIBLE else GONE
+        val extras = if (count == 0) VISIBLE else GONE
+        settingsButton.visibility = extras
+        emojiButton.visibility = extras
         candidateScroll.scrollTo(0, 0)
     }
 
@@ -141,7 +174,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        keyHeight = dp(if (landscape) 40 else 52)
+        val base = if (landscape) 40 else 52
+        keyHeight = dp(base) * keyHeightPercent / 100
         setBackgroundColor(if (night) 0xFF1C1C1C.toInt() else 0xFFE6E6E6.toInt())
         candidateScroll.setBackgroundColor(if (night) 0xFF141414.toInt() else 0xFFF4F4F4.toInt())
         insetPad.setBackgroundColor(if (night) 0xFF1C1C1C.toInt() else 0xFFE6E6E6.toInt())
@@ -149,15 +183,20 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         updateKeyHeights(symbolPage1)
         updateKeyHeights(symbolPage2)
         updateKeyHeights(numberPage)
+        updateEmojiPageHeight()
         refreshLetterLabels()
         refreshKeyLooks(letterPage)
         refreshKeyLooks(symbolPage1)
         refreshKeyLooks(symbolPage2)
         refreshKeyLooks(numberPage)
+        refreshKeyLooks(emojiPage)
+        if (page == Page.Emoji) rebuildEmojiGrid()
+        styleEmojiTabs()
         for (i in candidateViews.indices) {
             if (candidateViews[i].visibility == VISIBLE) styleCandidate(candidateViews[i], i == 0)
         }
         styleSettingsButton()
+        styleEmojiButton()
         matchSystemButtons()
         requestLayout()
     }
@@ -200,6 +239,19 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         settingsButton.setOnClickListener { listener?.onOpenSettings() }
         candidateRow.addView(
             settingsButton,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
+        )
+        emojiButton.gravity = Gravity.CENTER
+        emojiButton.text = context.getString(R.string.key_emoji_icon)
+        emojiButton.contentDescription = context.getString(R.string.key_emoji)
+        emojiButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+        emojiButton.setPadding(dp(12), 0, dp(12), 0)
+        emojiButton.isClickable = true
+        emojiButton.isFocusable = true
+        emojiButton.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        emojiButton.setOnClickListener { showEmoji() }
+        candidateRow.addView(
+            emojiButton,
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
         )
         for (i in 0 until CANDIDATE_POOL) {
@@ -266,6 +318,57 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             specialKey(Special.Space),
             specialKey(Special.Enter),
         )
+    }
+
+    private fun buildEmojiPage() {
+        emojiPage.orientation = VERTICAL
+        emojiTabScroll.isHorizontalScrollBarEnabled = false
+        emojiTabScroll.isFillViewport = true
+        emojiTabs.orientation = HORIZONTAL
+        emojiTabs.gravity = Gravity.CENTER_VERTICAL
+        emojiTabScroll.addView(
+            emojiTabs,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        addEmojiTab(EmojiData.RECENT_ICON, R.string.emoji_recent, 0)
+        for (i in EmojiData.CATEGORIES.indices) {
+            addEmojiTab(EmojiData.CATEGORIES[i].icon, CATEGORY_NAMES[i], i + 1)
+        }
+        emojiGrid.orientation = VERTICAL
+        emojiGridScroll.isFillViewport = true
+        emojiGridScroll.addView(
+            emojiGrid,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+        emojiBottom.orientation = HORIZONTAL
+        emojiBottom.isMotionEventSplittingEnabled = true
+        val lettersKey = addSpecial(emojiBottom, Special.Letters, 1.4f)
+        lettersKey.numberPad = true
+        refreshKey(lettersKey)
+        addSpecial(emojiBottom, Special.Space, 3.6f)
+        addSpecial(emojiBottom, Special.Backspace, 1.4f)
+        emojiPage.addView(emojiTabScroll, LayoutParams(LayoutParams.MATCH_PARENT, keyHeight))
+        emojiPage.addView(emojiGridScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        emojiPage.addView(emojiBottom, LayoutParams(LayoutParams.MATCH_PARENT, keyHeight))
+    }
+
+    private fun addEmojiTab(icon: String, description: Int, category: Int) {
+        val tab = TextView(context)
+        tab.gravity = Gravity.CENTER
+        tab.text = icon
+        tab.contentDescription = context.getString(description)
+        tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+        tab.setPadding(dp(10), 0, dp(10), 0)
+        tab.isClickable = true
+        tab.isFocusable = true
+        tab.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        tab.setOnClickListener {
+            emojiCategory = category
+            rebuildEmojiGrid()
+            styleEmojiTabs()
+        }
+        emojiTabs.addView(tab, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        emojiTabViews.add(tab)
     }
 
     private fun addNumberRow(vararg keys: KeyView) {
@@ -352,6 +455,77 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         symbolPage1.visibility = if (page == Page.Symbols1) VISIBLE else GONE
         symbolPage2.visibility = if (page == Page.Symbols2) VISIBLE else GONE
         numberPage.visibility = if (page == Page.Numbers) VISIBLE else GONE
+        emojiPage.visibility = if (page == Page.Emoji) VISIBLE else GONE
+    }
+
+    private fun updateEmojiPageHeight() {
+        val pageParams = emojiPage.layoutParams
+        pageParams.height = keyHeight * 4
+        emojiPage.layoutParams = pageParams
+        val tabParams = emojiTabScroll.layoutParams
+        tabParams.height = keyHeight
+        emojiTabScroll.layoutParams = tabParams
+        val bottomParams = emojiBottom.layoutParams
+        bottomParams.height = keyHeight
+        emojiBottom.layoutParams = bottomParams
+        updateKeyHeights(emojiBottom)
+        updateKeyHeights(emojiGrid)
+    }
+
+    private fun rebuildEmojiGrid() {
+        emojiGrid.removeAllViews()
+        val items = emojiItems()
+        var index = 0
+        while (index < items.size) {
+            val row = LinearLayout(context)
+            row.orientation = HORIZONTAL
+            row.isMotionEventSplittingEnabled = true
+            val end = (index + EMOJI_COLUMNS).coerceAtMost(items.size)
+            for (i in index until end) {
+                val key = KeyView(context)
+                key.kind = Kind.Emoji
+                key.emoji = items[i]
+                key.layoutParams = LayoutParams(0, keyHeight, 1f)
+                bindKey(key)
+                row.addView(key)
+            }
+            for (i in end until index + EMOJI_COLUMNS) {
+                val spacer = View(context)
+                row.addView(spacer, LayoutParams(0, keyHeight, 1f))
+            }
+            emojiGrid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, keyHeight))
+            index += EMOJI_COLUMNS
+        }
+        emojiGridScroll.scrollTo(0, 0)
+    }
+
+    private fun emojiItems(): List<String> {
+        if (emojiCategory == 0) return recentEmoji
+        val category = EmojiData.CATEGORIES.getOrNull(emojiCategory - 1) ?: return emptyList()
+        return category.emoji.toList()
+    }
+
+    private fun styleEmojiTabs() {
+        for (i in emojiTabViews.indices) {
+            val tab = emojiTabViews[i]
+            val selected = i == emojiCategory
+            tab.setTextColor(if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt())
+            tab.setBackgroundColor(
+                if (selected) {
+                    if (night) 0xFF2C3E50.toInt() else 0xFFD6E4F0.toInt()
+                } else {
+                    0x00000000
+                },
+            )
+            tab.paint.isFakeBoldText = selected
+        }
+    }
+
+    private fun insertEmoji(text: String) {
+        KeyboardPrefs.rememberEmoji(context, text)
+        recentEmoji = KeyboardPrefs.recentEmoji(context)
+        listener?.onEmoji(text)
+        if (page == Page.Emoji && emojiCategory == 0) rebuildEmojiGrid()
     }
 
     private fun refreshLetterLabels() {
@@ -410,9 +584,9 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private fun refreshKey(key: KeyView) {
         when (key.kind) {
             Kind.Letter -> {
-                val shortcut = if (modifierHighlighted) shortcutByLetter[key.letter] else null
-                if (shortcut != null) {
-                    val name = shortcutName(shortcut)
+                val action = if (modifierHighlighted) actionsByLetter[key.letter] else null
+                if (action != null) {
+                    val name = actionLabel(action)
                     key.label = name
                     key.contentDescription = name
                     key.hint = ""
@@ -422,6 +596,11 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     key.contentDescription = shown.toString()
                     key.hint = if (modifierHighlighted) "" else letterHint(key.letter)
                 }
+            }
+            Kind.Emoji -> {
+                key.label = key.emoji
+                key.contentDescription = key.emoji
+                key.hint = ""
             }
             Kind.Char -> {
                 val text = String(Character.toChars(key.codePoint))
@@ -512,11 +691,24 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         settingsButton.setBackgroundColor(0x00000000)
     }
 
+    private fun styleEmojiButton() {
+        emojiButton.setTextColor(if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt())
+        emojiButton.setBackgroundColor(0x00000000)
+    }
+
+    private fun actionLabel(action: ModifierAction): String = when (action) {
+        is ModifierAction.Command -> shortcutName(action.shortcut)
+        is ModifierAction.Emoji -> action.text
+    }
+
     private fun shortcutName(shortcut: Shortcut): String = context.getString(
         when (shortcut) {
             Shortcut.SelectAll -> R.string.shortcut_select_all
             Shortcut.Copy -> R.string.shortcut_copy
             Shortcut.Paste -> R.string.shortcut_paste
+            Shortcut.Cut -> R.string.shortcut_cut
+            Shortcut.Undo -> R.string.shortcut_undo
+            Shortcut.Redo -> R.string.shortcut_redo
         },
     )
 
@@ -571,13 +763,16 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     internal fun isModifierHighlighted(): Boolean = modifierHighlighted
 
-    internal fun shortcutFor(letter: Char): Shortcut? = shortcutByLetter[letter]
+    internal fun actionFor(letter: Char): ModifierAction? = actionsByLetter[letter]
 
     internal fun onKeyTap(key: KeyView) {
         if (modifierHold) {
             if (key.kind == Kind.Letter) {
-                val shortcut = shortcutByLetter[key.letter]
-                if (shortcut != null) listener?.onShortcut(shortcut)
+                when (val action = actionsByLetter[key.letter]) {
+                    is ModifierAction.Command -> listener?.onShortcut(action.shortcut)
+                    is ModifierAction.Emoji -> insertEmoji(action.text)
+                    null -> {}
+                }
             }
             return
         }
@@ -590,6 +785,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     refreshLetterLabels()
                 }
             }
+            Kind.Emoji -> insertEmoji(key.emoji)
             Kind.Char -> listener?.onCodePoint(key.codePoint)
             Kind.Special -> when (key.special) {
                 Special.Shift -> tapShift()
@@ -696,9 +892,9 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    internal enum class Page { Letters, Symbols1, Symbols2, Numbers }
+    internal enum class Page { Letters, Symbols1, Symbols2, Numbers, Emoji }
     internal enum class Shift { Off, Once, Locked }
-    internal enum class Kind { Letter, Char, Special }
+    internal enum class Kind { Letter, Char, Special, Emoji }
     internal enum class Special {
         Shift, Backspace, Symbols, Letters, Space, Enter, MoreSymbols, Numbers, Modifier,
     }
@@ -709,6 +905,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         var special: Special? = null
         var letter = 'a'
         var codePoint = 0
+        var emoji = ""
         var label = ""
         var hint = ""
         var symbol = ""
@@ -767,8 +964,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             val night = owner.night
             val specialKey = kind == Kind.Special && special != Special.Space
             val highlighted = owner.isModifierHighlighted()
-            val shortcut = if (kind == Kind.Letter) owner.shortcutFor(letter) else null
-            val dimmed = highlighted && kind == Kind.Letter && shortcut == null
+            val action = if (kind == Kind.Letter) owner.actionFor(letter) else null
+            val dimmed = highlighted && kind == Kind.Letter && action == null
             val modifierOn = special == Special.Modifier && highlighted
             fill.color = when {
                 swipeArmed && night -> 0xFF8A3A32.toInt()
@@ -777,8 +974,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                 modifierOn -> 0xFFB7C9D6.toInt()
                 pressedInside && night -> 0xFF5A5A5A.toInt()
                 pressedInside -> 0xFFD0D0D0.toInt()
-                highlighted && shortcut != null && night -> 0xFF4A6274.toInt()
-                highlighted && shortcut != null -> 0xFFB7C9D6.toInt()
+                highlighted && action != null && night -> 0xFF4A6274.toInt()
+                highlighted && action != null -> 0xFFB7C9D6.toInt()
                 special == Special.Shift && owner.shift != Shift.Off && night -> 0xFF4A6274.toInt()
                 special == Special.Shift && owner.shift != Shift.Off -> 0xFFB7C9D6.toInt()
                 dimmed && night -> 0xFF2A2A2A.toInt()
@@ -795,11 +992,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                 night -> 0xFFF2F2F2.toInt()
                 else -> 0xFF1A1A1A.toInt()
             }
-            val shortcutLabel = highlighted && shortcut != null
+            val commandLabel = highlighted && action is ModifierAction.Command
             val shown = if (swipeArmed && symbol.isNotEmpty()) symbol else label
             textPaint.textSize = owner.dp(
                 when {
-                    shortcutLabel -> 12
+                    commandLabel -> 12
+                    kind == Kind.Emoji || action is ModifierAction.Emoji -> 18
                     shown.length > 1 -> 14
                     else -> 20
                 },
@@ -962,6 +1160,17 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         const val BACKSPACE_REPEAT_MS = 50L
         const val SWIPE_ARM_DP = 40
         const val SYMBOL_SWIPE_ARM_DP = 28
+        const val EMOJI_COLUMNS = 8
+        val CATEGORY_NAMES = intArrayOf(
+            R.string.emoji_smileys,
+            R.string.emoji_people,
+            R.string.emoji_animals,
+            R.string.emoji_food,
+            R.string.emoji_activities,
+            R.string.emoji_travel,
+            R.string.emoji_objects,
+            R.string.emoji_symbols,
+        )
         const val ROW1_QWERTY = "qwertyuiop"
         const val ROW1_QWERTZ = "qwertzuiop"
         const val ROW2 = "asdfghjkl"
@@ -982,7 +1191,5 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             "„“”–ßäöü",
         )
 
-        fun invert(map: Map<Shortcut, Char>): Map<Char, Shortcut> =
-            map.entries.associate { it.value.lowercaseChar() to it.key }
     }
 }

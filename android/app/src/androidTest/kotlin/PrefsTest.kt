@@ -12,28 +12,55 @@ class PrefsTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @After
-    fun reset() = KeyboardPrefs.resetShortcuts(context)
+    fun reset() {
+        KeyboardPrefs.resetModifierActions(context)
+        KeyboardPrefs.setKeyHeightPercent(context, 100)
+    }
 
     @Test
     fun defaults() {
-        KeyboardPrefs.resetShortcuts(context)
+        KeyboardPrefs.resetModifierActions(context)
         assertEquals(
-            mapOf(Shortcut.SelectAll to 'p', Shortcut.Copy to 'j', Shortcut.Paste to 'k'),
-            KeyboardPrefs.shortcuts(context),
+            mapOf(
+                'p' to ModifierAction.Command(Shortcut.SelectAll),
+                'j' to ModifierAction.Command(Shortcut.Copy),
+                'k' to ModifierAction.Command(Shortcut.Paste),
+            ),
+            KeyboardPrefs.modifierActions(context),
+        )
+        assertEquals(100, KeyboardPrefs.keyHeightPercent(context))
+    }
+
+    @Test
+    fun anyLetterTakesAnAction() {
+        KeyboardPrefs.setModifierAction(context, 'X', ModifierAction.Command(Shortcut.Cut))
+        KeyboardPrefs.setModifierAction(context, 'e', ModifierAction.Emoji("👍"))
+        // The same action may sit on two letters.
+        KeyboardPrefs.setModifierAction(context, 'c', ModifierAction.Command(Shortcut.Copy))
+        // Not letters of the keyboard, or an empty emoji: ignored.
+        KeyboardPrefs.setModifierAction(context, '1', ModifierAction.Command(Shortcut.Undo))
+        KeyboardPrefs.setModifierAction(context, 'f', ModifierAction.Emoji(" "))
+        // null takes the action away.
+        KeyboardPrefs.setModifierAction(context, 'p', null)
+        assertEquals(
+            mapOf(
+                'x' to ModifierAction.Command(Shortcut.Cut),
+                'e' to ModifierAction.Emoji("👍"),
+                'c' to ModifierAction.Command(Shortcut.Copy),
+                'j' to ModifierAction.Command(Shortcut.Copy),
+                'k' to ModifierAction.Command(Shortcut.Paste),
+            ),
+            KeyboardPrefs.modifierActions(context),
         )
     }
 
     @Test
-    fun aLetterIsUsedOnlyOnce() {
-        KeyboardPrefs.setShortcut(context, Shortcut.Copy, 'c')
-        assertEquals('c', KeyboardPrefs.shortcuts(context)[Shortcut.Copy])
-        // Taking a letter that another shortcut has: the two swap.
-        KeyboardPrefs.setShortcut(context, Shortcut.Paste, 'c')
-        assertEquals(mapOf(Shortcut.SelectAll to 'p', Shortcut.Copy to 'k', Shortcut.Paste to 'c'), KeyboardPrefs.shortcuts(context))
-        // Capitals and other characters are not letters of the keyboard.
-        KeyboardPrefs.setShortcut(context, Shortcut.SelectAll, 'A')
-        assertEquals('a', KeyboardPrefs.shortcuts(context)[Shortcut.SelectAll])
-        KeyboardPrefs.setShortcut(context, Shortcut.SelectAll, '1')
-        assertEquals('a', KeyboardPrefs.shortcuts(context)[Shortcut.SelectAll])
+    fun keyHeightStaysInRange() {
+        KeyboardPrefs.setKeyHeightPercent(context, 120)
+        assertEquals(120, KeyboardPrefs.keyHeightPercent(context))
+        KeyboardPrefs.setKeyHeightPercent(context, 10)
+        assertEquals(KeyboardPrefs.MIN_KEY_HEIGHT, KeyboardPrefs.keyHeightPercent(context))
+        KeyboardPrefs.setKeyHeightPercent(context, 500)
+        assertEquals(KeyboardPrefs.MAX_KEY_HEIGHT, KeyboardPrefs.keyHeightPercent(context))
     }
 }

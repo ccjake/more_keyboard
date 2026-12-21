@@ -68,7 +68,8 @@ class KeyboardTest {
 
     @After
     fun close() {
-        KeyboardPrefs.resetShortcuts(instrumentation.targetContext)
+        KeyboardPrefs.resetModifierActions(instrumentation.targetContext)
+        KeyboardPrefs.setKeyHeightPercent(instrumentation.targetContext, 100)
         instrumentation.runOnMainSync { activity.finish() }
     }
 
@@ -466,12 +467,55 @@ class KeyboardTest {
 
     @Test
     fun shortcutKeysCanBeChanged() {
-        KeyboardPrefs.setShortcut(instrumentation.targetContext, Shortcut.SelectAll, 'q')
+        val context = instrumentation.targetContext
+        KeyboardPrefs.setModifierAction(context, 'q', ModifierAction.Command(Shortcut.SelectAll))
+        KeyboardPrefs.setModifierAction(context, 'x', ModifierAction.Command(Shortcut.Cut))
+        KeyboardPrefs.setModifierAction(context, 'e', ModifierAction.Emoji("👍"))
         focus(second)  // the keyboard reads the settings when it starts on a field
         first = second
         set("abc")
-        withModifier("全选") { assertEquals(null, key("q")) }
+        withModifier("全选") { assertEquals(null, key("q")); assertNotNull(key("剪切")); assertNotNull(key("👍")) }
         assertEquals(0 to 3, selection())
+        withModifier("剪切")
+        expect("")
+        assertEquals("abc", clipboard())
+        // An emoji on a key: the modifier and that key type it.
+        type("ni")
+        withModifier("👍")
+        expect("ni👍")
+    }
+
+    @Test
+    fun emojiPage() {
+        tap("表情")
+        tap("笑脸")  // other tests may have filled the recent ones
+        tap("😀")
+        expect("😀")
+        tap("😀")
+        expect("😀😀")
+        tap("删除")
+        expect("😀")
+        tap("字母")
+        // Used ones come first next time.
+        tap("表情")
+        assertNotNull(key("最近"))
+        assertNotNull(key("😀"))
+        tap("字母")
+        type("a")
+        expect("😀a")
+    }
+
+    @Test
+    fun keyboardHeight() {
+        val before = find("q").height()
+        KeyboardPrefs.setKeyHeightPercent(instrumentation.targetContext, 130)
+        focus(second)
+        first = second
+        waitFor("taller keys") { (key("q")?.height() ?: 0) > before * 1.2 }
+        val after = find("q").height()
+        assertTrue("$before -> $after", after < before * 1.4)
+        type("a")
+        expect("a")
     }
 
     private fun swipeUp(description: String) {

@@ -3,6 +3,7 @@ package io.github.ccjake.morekeyboard
 import android.content.Intent
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
+import android.os.SystemClock
 import android.text.InputType
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -173,8 +174,28 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             Shortcut.SelectAll -> android.R.id.selectAll
             Shortcut.Copy -> android.R.id.copy
             Shortcut.Paste -> android.R.id.paste
+            Shortcut.Cut -> android.R.id.cut
+            Shortcut.Undo -> android.R.id.undo
+            Shortcut.Redo -> android.R.id.redo
         }
-        currentInputConnection?.performContextMenuAction(action)
+        val handled = currentInputConnection?.performContextMenuAction(action) == true
+        if (!handled && (shortcut == Shortcut.Undo || shortcut == Shortcut.Redo)) {
+            sendUndoRedo(shortcut == Shortcut.Redo)
+        }
+    }
+
+    override fun onEmoji(text: String) {
+        if (typeNull || text.isEmpty()) return
+        if (!direct) {
+            val current = session
+            if (current != null && current.isComposing()) {
+                // Close the composition first, then commit the emoji. Enter keeps the typed letters.
+                val finished = current.enter()
+                commitRawText(finished, text)
+                return
+            }
+        }
+        commitText(text)
     }
 
     override fun onDeleteBefore() {
@@ -232,8 +253,11 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun commitRaw(finished: String?, codePoint: Int) {
+        commitRawText(finished, String(Character.toChars(codePoint)))
+    }
+
+    private fun commitRawText(finished: String?, extra: String) {
         val ic = currentInputConnection ?: return
-        val extra = String(Character.toChars(codePoint))
         val text = (finished ?: "") + extra
         ic.beginBatchEdit()
         ic.commitText(text, 1)
@@ -242,6 +266,15 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         composingActive = false
         lastComposing = ""
         refreshCandidates()
+    }
+
+    private fun sendUndoRedo(redo: Boolean) {
+        val ic = currentInputConnection ?: return
+        var meta = KeyEvent.META_CTRL_ON
+        if (redo) meta = meta or KeyEvent.META_SHIFT_ON
+        val now = SystemClock.uptimeMillis()
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, meta))
+        ic.sendKeyEvent(KeyEvent(now, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, meta))
     }
 
     private fun commitText(text: String) {
@@ -356,7 +389,9 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             prefs.getString(KeyboardPrefs.KEY_LAYOUT, KeyboardPrefs.LAYOUT_QWERTY) ==
                 KeyboardPrefs.LAYOUT_QWERTZ,
         )
-        keyboard?.setShortcuts(KeyboardPrefs.shortcuts(this))
+        keyboard?.setModifierActions(KeyboardPrefs.modifierActions(this))
+        keyboard?.setKeyHeightPercent(KeyboardPrefs.keyHeightPercent(this))
+        keyboard?.applyAppearance()
     }
 
     private fun readField(info: EditorInfo?) {
