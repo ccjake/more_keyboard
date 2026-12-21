@@ -47,6 +47,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle  # fewer downloads from Maven Central, which sometimes answers 429
       - name: SDK packages
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36.1" "build-tools;36.1.0" "ndk;30.0.16248370" "cmake;3.22.1" > /dev/null
       - name: Signing key
