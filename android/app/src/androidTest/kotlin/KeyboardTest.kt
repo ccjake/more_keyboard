@@ -452,23 +452,16 @@ class KeyboardTest {
         set("x")
         withModifier("a")
         expect("x")
-        // A tap holds the modifier for the next key only.
+        // Only held: a tap leaves nothing behind, the next key types.
         tap("修饰键")
-        assertNotNull(key("全选"))
-        tap("a")
-        expect("x")
         assertEquals(null, key("全选"))
-        type("h")
-        expect("xh")
-        tap("修饰键")
-        tap("全选")
-        assertEquals(0 to 2, selection())
+        type("p")
+        expect("xp")
         // The shift key is only a shift key again, also when held.
-        instrumentation.runOnMainSync { first.setSelection(2) }
         tap("大写", hold = 800)
         assertEquals(null, key("全选"))
         tap("H")
-        expect("xhH")
+        expect("xpH")
     }
 
     @Test

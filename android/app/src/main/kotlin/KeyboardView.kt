@@ -62,10 +62,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private var navRight = 0
     private var shortcutByLetter = invert(KeyboardPrefs.DEFAULT_SHORTCUTS)
     private var modifierHold = false
-    private var modifierLatched = false
     private var modifierHighlighted = false
-    private var otherKeyDuringModifier = false
-    private var modifierLatchedAtPress = false
 
     init {
         orientation = VERTICAL
@@ -555,9 +552,6 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         val before = touched
         touched = key
         if (key.special == Special.Modifier) beginModifierHold()
-        if (modifierHold && key.special != Special.Modifier) {
-            otherKeyDuringModifier = true
-        }
         if (before !== key) {
             val holdModifier = before?.special == Special.Modifier && modifierHold
             if (!holdModifier) before?.typeNow()
@@ -568,40 +562,22 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         if (touched === key) touched = null
     }
 
-    internal fun onModifierReleased(tappedInside: Boolean) {
-        val tap = tappedInside && !otherKeyDuringModifier
-        val endLatch = modifierLatchedAtPress
-        endModifierHold()
-        if (tap) {
-            modifierLatched = !endLatch
-            setModifierHighlighted(modifierLatched)
-        } else {
-            modifierLatched = false
-            setModifierHighlighted(false)
-        }
-    }
-
-    internal fun onModifierCancelled() {
-        endModifierHold()
-        modifierLatched = false
+    internal fun onModifierReleased() {
+        modifierHold = false
         setModifierHighlighted(false)
     }
 
-    internal fun isModifierHold(): Boolean = modifierHold || modifierLatched
+    internal fun isModifierHold(): Boolean = modifierHold
 
     internal fun isModifierHighlighted(): Boolean = modifierHighlighted
 
     internal fun shortcutFor(letter: Char): Shortcut? = shortcutByLetter[letter]
 
     internal fun onKeyTap(key: KeyView) {
-        if (modifierHold || modifierLatched) {
+        if (modifierHold) {
             if (key.kind == Kind.Letter) {
                 val shortcut = shortcutByLetter[key.letter]
                 if (shortcut != null) listener?.onShortcut(shortcut)
-            }
-            if (modifierLatched && !modifierHold) {
-                modifierLatched = false
-                setModifierHighlighted(false)
             }
             return
         }
@@ -627,29 +603,20 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     showPage()
                 }
                 Special.Numbers -> showNumbers()
-                Special.Modifier -> {
-                    modifierLatched = !modifierLatched
-                    setModifierHighlighted(modifierLatched)
-                }
+                Special.Modifier -> {}
                 null -> {}
             }
         }
     }
 
     internal fun onKeySymbol(key: KeyView) {
-        if (modifierHold || modifierLatched) {
-            if (modifierLatched && !modifierHold) {
-                modifierLatched = false
-                setModifierHighlighted(false)
-            }
-            return
-        }
+        if (modifierHold) return
         if (key.symbol.isEmpty()) return
         listener?.onCodePoint(key.symbol.codePointAt(0))
     }
 
     internal fun onKeyLongPress(key: KeyView): Boolean {
-        if (modifierHold || modifierLatched) return false
+        if (modifierHold) return false
         if (key.kind == Kind.Letter) {
             val extra = longPressLetter(key.letter)
             if (extra != null) {
@@ -683,20 +650,11 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     private fun beginModifierHold() {
         modifierHold = true
-        modifierLatchedAtPress = modifierLatched
-        otherKeyDuringModifier = false
         setModifierHighlighted(true)
-    }
-
-    private fun endModifierHold() {
-        modifierHold = false
-        otherKeyDuringModifier = false
     }
 
     private fun clearModifier() {
         modifierHold = false
-        modifierLatched = false
-        otherKeyDuringModifier = false
         setModifierHighlighted(false)
     }
 
@@ -912,7 +870,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     keyHandler.removeCallbacks(repeatBackspace)
                     invalidate()
                     if (special == Special.Modifier) {
-                        owner?.onModifierReleased(fire)
+                        owner?.onModifierReleased()
                         return true
                     }
                     if (armed) {
@@ -937,7 +895,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     repeating = false
                     swipeArmed = false
                     invalidate()
-                    if (special == Special.Modifier) owner?.onModifierCancelled()
+                    if (special == Special.Modifier) owner?.onModifierReleased()
                     return true
                 }
             }
