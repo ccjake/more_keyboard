@@ -32,6 +32,10 @@ bool isMappedPunct(char32_t ch) {
 
 bool isDigitRulePunct(char32_t ch) { return ch == U'.' || ch == U',' || ch == U':'; }
 
+bool isSpaceEatingPunct(char32_t ch) {
+  return ch == U'.' || ch == U',' || ch == U'?' || ch == U'!' || ch == U':' || ch == U';' || ch == U')';
+}
+
 std::size_t utf8Len(char32_t ch) {
   if (ch < 0x80) return 1;
   if (ch < 0x800) return 2;
@@ -157,8 +161,8 @@ std::string asciiLowerCopy(std::string_view s) {
   return out;
 }
 
-std::string mapPunct(char32_t ch, Lang last) {
-  if (last == Lang::Chinese) {
+std::string mapPunct(char32_t ch, Lang last, bool english = false) {
+  if (last == Lang::Chinese && !english) {
     switch (ch) {
       case U',':
         return std::string("\xEF\xBC\x8C");
@@ -315,7 +319,15 @@ void Session::reset() {
   selected_ = 0;
   last_ = Lang::None;
   afterDigit_ = false;
+  autoSpace_ = false;
   clearParts();
+}
+
+void Session::autoSpace(KeyResult& result, Lang lang) {
+  if ((lang == Lang::German || lang == Lang::Raw) && input_.empty()) {
+    result.commit.push_back(' ');
+    autoSpace_ = true;
+  }
 }
 
 void Session::requery() {
@@ -327,7 +339,8 @@ bool Session::wouldHandle(Key key, char32_t ch) const {
   if (composing()) return true;
   if (key != Key::Char) return false;
   if (isInputLetter(ch)) return true;
-  if (last_ != Lang::Chinese || !isMappedPunct(ch)) return false;
+  if (smartSpace_ && autoSpace_ && isSpaceEatingPunct(ch)) return true;
+  if (englishPunct_ || last_ != Lang::Chinese || !isMappedPunct(ch)) return false;
   if (afterDigit_ && isDigitRulePunct(ch)) return false;
   return true;
 }
@@ -341,6 +354,7 @@ KeyResult Session::choose(std::size_t index) {
   const Candidate chosen = candidates_[pageIndex() * kPageSize + index];
   result.commit = take(pageIndex() * kPageSize + index);
   remember(result, chosen, true);
+  autoSpace(result, chosen.lang);
   if (!composing()) finishParts(result);
   return result;
 }
@@ -352,6 +366,7 @@ KeyResult Session::chooseAny(std::size_t index) {
   const Candidate chosen = candidates_[index];
   result.commit = take(index);
   remember(result, chosen, true);
+  autoSpace(result, chosen.lang);
   if (!composing()) finishParts(result);
   return result;
 }
@@ -372,6 +387,8 @@ KeyResult Session::finish() {
 
 KeyResult Session::onKey(Key key, char32_t ch) {
   KeyResult result;
+  const bool afterSpace = autoSpace_;
+  autoSpace_ = false;
 
   if (composing()) {
     result.handled = true;
@@ -393,6 +410,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
           const Candidate chosen = candidates_[at];
           result.commit = take(at);
           remember(result, chosen, true);
+          autoSpace(result, chosen.lang);
           if (!composing()) finishParts(result);
         }
         return result;
@@ -411,7 +429,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
         result.commit = done.commit;
         result.learned = std::move(done.learned);
       }
-      result.commit += mapPunct(ch, last_);
+      result.commit += mapPunct(ch, last_, englishPunct_);
       return result;
     }
 
@@ -422,9 +440,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
         const Lang lang = chosen.lang;
         result.commit = take(selected_);
         remember(result, chosen, true);
-        if ((lang == Lang::German || lang == Lang::Raw) && input_.empty()) {
-          result.commit.push_back(' ');
-        }
+        autoSpace(result, lang);
         if (!composing()) finishParts(result);
         return result;
       }
@@ -493,7 +509,15 @@ KeyResult Session::onKey(Key key, char32_t ch) {
     return result;
   }
 
-  if (key == Key::Char && last_ == Lang::Chinese && isMappedPunct(ch) &&
+  if (key == Key::Char && smartSpace_ && afterSpace && isSpaceEatingPunct(ch)) {
+    result.handled = true;
+    result.deleteBefore = 1;
+    result.commit = englishPunct_ ? utf8Char(ch) : mapPunct(ch, last_);
+    afterDigit_ = false;
+    return result;
+  }
+
+  if (key == Key::Char && !englishPunct_ && last_ == Lang::Chinese && isMappedPunct(ch) &&
       !(afterDigit_ && isDigitRulePunct(ch))) {
     result.handled = true;
     result.commit = mapPunct(ch, last_);

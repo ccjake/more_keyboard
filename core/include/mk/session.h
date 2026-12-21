@@ -41,6 +41,9 @@ struct KeyResult {
   // Words the user chose with this key, for UserWords::learn (the front end
   // skips this in fields that must not learn). See docs/ARCHITECTURE.md.
   std::vector<WordKey> learned;
+  // Characters (one UTF-16 unit each) to delete before the cursor first, before `commit`.
+  // Only with setSmartSpace(true): punctuation right after a German word's own space.
+  std::size_t deleteBefore = 0;
 };
 
 class Session {
@@ -74,6 +77,12 @@ class Session {
   // While composing, '-' and '=' turn to the previous and next page instead of
   // ending the composition. Off at first (Windows turns it on).
   void setPageKeys(bool on) { pageKeys_ = on; }
+  // Punctuation stays as typed (no Chinese full-width marks). Off at first.
+  void setEnglishPunct(bool on) { englishPunct_ = on; }
+  // Every German word the user takes gets a space after it (always). With smart space on,
+  // . , ? ! : ; ) typed right after that space replace it ("Haus ." -> "Haus.") through
+  // KeyResult::deleteBefore; front ends that cannot delete leave it off (the default).
+  void setSmartSpace(bool on) { smartSpace_ = on; }
 
   bool composing() const { return !input_.empty(); }
   const std::string& input() const { return input_; }
@@ -89,6 +98,7 @@ class Session {
   void remember(KeyResult& result, const Candidate& cand, bool explicitChoice);
   void finishParts(KeyResult& result);
   void clearParts();
+  void autoSpace(KeyResult& result, Lang lang);
 
   CandidateSource* source_;
   std::string input_;
@@ -97,6 +107,9 @@ class Session {
   Lang last_ = Lang::None;
   bool afterDigit_ = false;
   bool pageKeys_ = false;
+  bool englishPunct_ = false;
+  bool smartSpace_ = false;
+  bool autoSpace_ = false;  // the last commit ended with the space after a German word
   std::vector<WordKey> parts_;
   std::vector<char> partExplicit_;
 };

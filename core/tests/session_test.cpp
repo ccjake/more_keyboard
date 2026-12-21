@@ -91,7 +91,7 @@ void typing() {
   same(type(s, f, U"Ich "), "Ich ", "typed capital is kept");
   same(type(s, f, U"über Über "), "über Über ", "umlaut input");
   same(type(s, f, U"qwx "), "qwx ", "unknown word is typed as it is");
-  same(type(s, f, U"haus1"), "Haus", "digit adds no space");
+  same(type(s, f, U"haus1"), "Haus ", "a German word taken with a digit gets its space too");
   same(type(s, f, U"nihao3"), "你", "partial candidate");
   same(s.input(), "hao", "rest stays in the composition");
   same(type(s, f, U" "), "好", "rest can be taken");
@@ -262,6 +262,66 @@ void realEngine() {
   check(s.input().size() <= Session::kMaxInput, "empty engine is harmless");
 }
 
+void autoSpaceAndPunct() {
+  Fake f;
+  fill(f);
+  {
+    Session s(f);
+    type(s, f, U"haus");
+    KeyResult r = s.chooseAny(0);
+    same(r.commit, "Haus ", "a touched German word gets its space");
+    type(s, f, U"haus");
+    same(s.choose(0).commit, "Haus ", "a clicked German word gets its space");
+    type(s, f, U"nihao");
+    same(s.chooseAny(0).commit, "你好", "Chinese words get no space");
+    type(s, f, U"haus ");
+    check(!press(s, f, Key::Char, U'.').handled, "without smart space the application types the full stop");
+  }
+  {
+    Session s(f);
+    s.setSmartSpace(true);
+    type(s, f, U"haus ");
+    KeyResult r = press(s, f, Key::Char, U'.');
+    check(r.handled && r.deleteBefore == 1 && r.commit == ".", "the full stop replaces the space");
+    check(!press(s, f, Key::Char, U'.').handled, "only right after the space");
+    type(s, f, U"haus");
+    s.chooseAny(0);
+    r = press(s, f, Key::Char, U',');
+    check(r.handled && r.deleteBefore == 1 && r.commit == ",", "also after a touch");
+    for (char32_t c : std::u32string(U"?!:;)")) {
+      type(s, f, U"haus ");
+      r = press(s, f, Key::Char, c);
+      check(r.handled && r.deleteBefore == 1, "mark " + std::to_string(static_cast<unsigned>(c)));
+    }
+    type(s, f, U"haus ");
+    check(!press(s, f, Key::Char, U'-').handled, "other characters keep the space");
+    type(s, f, U"haus ");
+    press(s, f, Key::Backspace);
+    check(!press(s, f, Key::Char, U'.').handled, "a backspace ends it");
+    type(s, f, U"haus ");
+    s.reset();
+    check(!press(s, f, Key::Char, U'.').handled, "a reset ends it");
+    type(s, f, U"haus ");
+    same(type(s, f, U"ich "), "ich ", "the next word as usual");
+    r = press(s, f, Key::Char, U'.');
+    check(r.handled && r.deleteBefore == 1, "after the next word");
+    type(s, f, U"nihao ");
+    r = press(s, f, Key::Char, U'.');
+    check(r.deleteBefore == 0 && r.commit == "\xE3\x80\x82", "Chinese words have no space to replace");
+  }
+  {
+    Session s(f);
+    s.setEnglishPunct(true);
+    type(s, f, U"nihao ");
+    check(!press(s, f, Key::Char, U',').handled, "English punctuation: typed as it is after Chinese");
+    same(type(s, f, U"nihao,"), "你好,", "and when it ends a composition");
+    same(type(s, f, U"nihao3)"), "你好)", "also after a partial choice");
+    s.setEnglishPunct(false);
+    type(s, f, U"nihao ");
+    same(type(s, f, U","), "，", "off again");
+  }
+}
+
 void touch() {
   Fake f;
   f.answers["nihao"] = {zh("你好", 5), zh("你", 2), zh("泥", 2), zh("尼", 2), zh("拟", 2), zh("逆", 2), zh("腻", 2)};
@@ -287,6 +347,7 @@ void touch() {
 
 int main() {
   touch();
+  autoSpaceAndPunct();
   typing();
   contextPassing();
   editing();
