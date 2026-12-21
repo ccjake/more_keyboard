@@ -11,6 +11,12 @@ import android.widget.LinearLayout
 /** Letter-row preview used by the settings screen. */
 internal class KeyboardPreview(context: Context) : LinearLayout(context) {
     var onLetterClick: ((Char) -> Unit)? = null
+    /** False on the height page: plain keys, no modifier functions. */
+    var showActions = true
+        set(value) {
+            field = value
+            refreshKeys()
+        }
 
     private val keys = ArrayList<PreviewKey>()
     private var qwertz = false
@@ -96,6 +102,7 @@ internal class KeyboardPreview(context: Context) : LinearLayout(context) {
         key.owner = this
         key.layoutParams = LayoutParams(0, height, weight)
         key.setOnClickListener { onLetterClick?.invoke(letter) }
+        key.isClickable = onLetterClick != null
         row.addView(key)
         keys.add(key)
     }
@@ -132,7 +139,7 @@ internal class KeyboardPreview(context: Context) : LinearLayout(context) {
 
     private fun refreshKeys() {
         for (key in keys) {
-            val action = actions[key.letter]
+            val action = if (showActions) actions[key.letter] else null
             key.actionText = actionLabel(action)
             val shown = key.letter.uppercaseChar().toString()
             val actionName = key.actionText.ifEmpty { context.getString(R.string.settings_unset) }

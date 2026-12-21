@@ -60,8 +60,8 @@ Windows 和安卓输入法：界面简洁，中文和德语不切换就能混输
 | `KeyboardView.kt` | 键盘和候选栏，不知道输入内容 |
 | `KeyboardPrefs.kt` | 键盘设置：布局、高度、每个字母的修饰键操作、最近表情 |
 | `EmojiData.kt` | 表情页的表情列表 |
-| `SettingsActivity.kt` | 设置界面：键盘预览、布局、设备组入口 |
-| `KeyboardPreview.kt` | 设置里的键盘预览：拖动调高度、点键设修饰键功能 |
+| `SettingsActivity.kt` | 设置界面：主页（布局、设备组入口）和两个二级页「键盘高度」「修饰键功能」，由 `page` 参数决定 |
+| `KeyboardPreview.kt` | 两个二级页里的键盘预览：高度页拖动上边缘调高度，修饰键页点键设功能 |
 | `MoreKeyboardService.kt` | 输入法服务：按键规则、写入编辑框 |
 | `SetupActivity.kt` | 启用、选择输入法和键盘布局 |
 | `cpp/jni_sync.cpp`、`NativeSync.kt` | `mk::sync` 的桥，和 Windows 使用同一份协议代码 |
@@ -73,7 +73,7 @@ Windows 和安卓输入法：界面简洁，中文和德语不切换就能混输
 
 - 支持安卓 8.0（API 26）起的 64 位设备。词库和 Windows 相同，直接打包 `data/dict/`。
 - 长按 `a o u s` 得到 `ä ö ü ß`，长按空格切换输入法。
-- 密码、邮箱、网址、数字等输入框不组词，按键直接写入。
+- 只有密码框和数字类输入框不组词，按键直接写入。网址、邮箱和标了「不要建议」的输入框（浏览器地址栏、网页搜索框）照常显示候选；网址和邮箱里打点、斜杠、@ 时，前面的字母按原样上屏。
 - 输入内容不写日志，也不保存。权限只有网络访问和网络状态（安卓 13 及更早还有组播），只用于剪贴板同步。
 
 构建需要 Android SDK 36.1、NDK 30.0.16248370、CMake 3.22 或更新和 Ninja：在 `android/` 里运行 `./gradlew assembleDebug`。`./gradlew connectedDebugAndroidTest` 会在连接的设备上打字，并把本输入法设为当前输入法。模拟器带有实体键盘时，要先打开“显示屏幕键盘”（`adb shell settings put secure show_ime_with_hard_keyboard 1`）。

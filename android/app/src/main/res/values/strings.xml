@@ -38,7 +38,11 @@
     <string name="setup_todo">未完成</string>
     <string name="setup_try">在此试用</string>
     <string name="settings_keyboard">键盘</string>
-    <string name="settings_keyboard_note">拖动上边缘调节高度，点按键设置按住 ⌘ 时的功能</string>
+    <string name="settings_height_title">键盘高度</string>
+    <string name="settings_height_entry">键盘高度：%1$d%%</string>
+    <string name="settings_height_note">拖动键盘上边缘，往上变高，往下变矮，松手保存</string>
+    <string name="settings_modifier_title">修饰键功能</string>
+    <string name="settings_modifier_page_note">点一个键，设置按住 ⌘ 再按它时做什么：全选、复制、粘贴等，或者打出一个表情</string>
     <string name="settings_key_height_value">键盘高度 %1$d%%</string>
     <string name="settings_height_handle">拖动调节键盘高度</string>
     <string name="settings_preview_key">%1$s：%2$s</string>

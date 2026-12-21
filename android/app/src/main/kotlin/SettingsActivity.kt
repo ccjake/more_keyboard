@@ -27,57 +27,35 @@ class SettingsActivity : Activity() {
     private var dragStartPercent = 100
     private var dragStartY = 0f
 
+    private var page = PAGE_MAIN
+    private var heightEntry: LinearLayout? = null
+    private var previewReady = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        page = intent.getStringExtra(EXTRA_PAGE) ?: PAGE_MAIN
         val pad = pad()
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setPadding(pad, pad, pad, pad)
+        when (page) {
+            PAGE_HEIGHT -> buildHeightPage(root)
+            PAGE_MODIFIER -> buildModifierPage(root)
+            else -> buildMainPage(root)
+        }
+        val scroll = ScrollView(this)
+        scroll.fitsSystemWindows = true
+        scroll.addView(root)
+        refreshFromPrefs()
+        setContentView(scroll)
+    }
 
+    private fun buildMainPage(root: LinearLayout) {
         root.addView(heading(R.string.settings_keyboard, first = true))
-        val note = TextView(this)
-        note.text = getString(R.string.settings_keyboard_note)
-        note.setPadding(0, 0, 0, pad / 2)
-        root.addView(note)
-
-        val heightRow = LinearLayout(this)
-        heightRow.orientation = LinearLayout.HORIZONTAL
-        heightRow.gravity = Gravity.CENTER_VERTICAL
-        heightLabel = TextView(this)
-        heightLabel.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        val resetHeight = Button(this)
-        resetHeight.text = getString(R.string.settings_reset)
-        resetHeight.setOnClickListener {
-            KeyboardPrefs.setKeyHeightPercent(this, 100)
-            applyHeight(100)
-        }
-        heightRow.addView(heightLabel)
-        heightRow.addView(resetHeight)
-        root.addView(heightRow)
-
-        val handle = HeightHandle(this)
-        handle.contentDescription = getString(R.string.settings_height_handle)
-        handle.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            (28 * resources.displayMetrics.density).toInt(),
-        )
-        root.addView(handle)
-
-        preview = KeyboardPreview(this)
-        preview.onLetterClick = { pickAction(it) }
-        preview.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        )
-        root.addView(preview)
-
-        val resetActions = Button(this)
-        resetActions.text = getString(R.string.settings_reset)
-        resetActions.setOnClickListener {
-            KeyboardPrefs.resetModifierActions(this)
-            preview.setActions(KeyboardPrefs.modifierActions(this))
-        }
-        root.addView(resetActions)
+        val height = entry(getString(R.string.settings_height_title), PAGE_HEIGHT)
+        heightEntry = height
+        root.addView(height)
+        root.addView(entry(getString(R.string.settings_modifier_title), PAGE_MODIFIER))
 
         root.addView(heading(R.string.setup_layout))
         val stored = KeyboardPrefs.prefs(this)
@@ -100,7 +78,6 @@ class SettingsActivity : Activity() {
                 KeyboardPrefs.LAYOUT_QWERTY
             }
             stored.edit().putString(KeyboardPrefs.KEY_LAYOUT, value).apply()
-            preview.setQwertz(checkedId == ID_QWERTZ)
         }
         root.addView(group)
 
@@ -109,22 +86,109 @@ class SettingsActivity : Activity() {
         sync.text = getString(R.string.settings_group_open)
         sync.setOnClickListener { startActivity(Intent(this, SyncActivity::class.java)) }
         root.addView(sync)
+    }
 
-        val scroll = ScrollView(this)
-        scroll.fitsSystemWindows = true
-        scroll.addView(root)
-        refreshFromPrefs()
-        setContentView(scroll)
+    /** A row of the main page that opens one of the keyboard pages: its label, then an arrow. */
+    private fun entry(label: String, target: String): LinearLayout {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        val pad = pad()
+        row.setPadding(0, pad * 3 / 4, 0, pad * 3 / 4)
+        row.isClickable = true
+        row.isFocusable = true
+        val ripple = TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
+        row.setBackgroundResource(ripple.resourceId)
+        val color = TypedValue()
+        theme.resolveAttribute(android.R.attr.textColorPrimary, color, true)
+        val text = TextView(this)
+        text.text = label
+        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        if (color.resourceId != 0) text.setTextColor(getColorStateList(color.resourceId)) else text.setTextColor(color.data)
+        text.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        val arrow = TextView(this)
+        arrow.text = "›"
+        arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+        arrow.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        row.addView(text)
+        row.addView(arrow)
+        row.setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java).putExtra(EXTRA_PAGE, target))
+        }
+        return row
+    }
+
+    private fun buildHeightPage(root: LinearLayout) {
+        title = getString(R.string.settings_height_title)
+        root.addView(note(R.string.settings_height_note))
+        val heightRow = LinearLayout(this)
+        heightRow.orientation = LinearLayout.HORIZONTAL
+        heightRow.gravity = Gravity.CENTER_VERTICAL
+        heightLabel = TextView(this)
+        heightLabel.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        val resetHeight = Button(this)
+        resetHeight.text = getString(R.string.settings_reset)
+        resetHeight.setOnClickListener {
+            KeyboardPrefs.setKeyHeightPercent(this, 100)
+            applyHeight(100)
+        }
+        heightRow.addView(heightLabel)
+        heightRow.addView(resetHeight)
+        root.addView(heightRow)
+
+        val handle = HeightHandle(this)
+        handle.contentDescription = getString(R.string.settings_height_handle)
+        handle.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            (28 * resources.displayMetrics.density).toInt(),
+        )
+        root.addView(handle)
+        addPreview(root, clickable = false)
+    }
+
+    private fun buildModifierPage(root: LinearLayout) {
+        title = getString(R.string.settings_modifier_title)
+        root.addView(note(R.string.settings_modifier_page_note))
+        addPreview(root, clickable = true)
+        val resetActions = Button(this)
+        resetActions.text = getString(R.string.settings_reset)
+        resetActions.setOnClickListener {
+            KeyboardPrefs.resetModifierActions(this)
+            preview.setActions(KeyboardPrefs.modifierActions(this))
+        }
+        root.addView(resetActions)
+    }
+
+    private fun addPreview(root: LinearLayout, clickable: Boolean) {
+        preview = KeyboardPreview(this)
+        preview.showActions = clickable
+        if (clickable) preview.onLetterClick = { pickAction(it) }
+        preview.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        root.addView(preview)
+        previewReady = true
+    }
+
+    private fun note(text: Int): TextView {
+        val view = TextView(this)
+        view.text = getString(text)
+        view.setPadding(0, 0, 0, pad() / 2)
+        return view
     }
 
     override fun onResume() {
         super.onResume()
-        if (::preview.isInitialized) refreshFromPrefs()
+        refreshFromPrefs()
     }
 
     private fun refreshFromPrefs() {
         heightPercent = KeyboardPrefs.keyHeightPercent(this)
-        applyHeight(heightPercent)
+        (heightEntry?.getChildAt(0) as? TextView)?.text = getString(R.string.settings_height_entry, heightPercent)
+        if (!previewReady) return
+        if (::heightLabel.isInitialized) applyHeight(heightPercent) else preview.setKeyHeightPercent(heightPercent)
         preview.setQwertz(
             KeyboardPrefs.prefs(this).getString(KeyboardPrefs.KEY_LAYOUT, KeyboardPrefs.LAYOUT_QWERTY) ==
                 KeyboardPrefs.LAYOUT_QWERTZ,
@@ -283,9 +347,13 @@ class SettingsActivity : Activity() {
         }
     }
 
-    private companion object {
-        const val ID_QWERTY = 1
-        const val ID_QWERTZ = 2
-        const val HEIGHT_STEP = 5
+    companion object {
+        const val EXTRA_PAGE = "page"
+        const val PAGE_MAIN = "main"
+        const val PAGE_HEIGHT = "height"
+        const val PAGE_MODIFIER = "modifier"
+        private const val ID_QWERTY = 1
+        private const val ID_QWERTZ = 2
+        private const val HEIGHT_STEP = 5
     }
 }

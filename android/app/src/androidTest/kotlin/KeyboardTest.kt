@@ -388,6 +388,28 @@ class KeyboardTest {
         expect("nihao")
     }
 
+    @Test
+    fun browserFieldsShowCandidates() {
+        // Browsers mark the address bar as URI and search boxes as "no suggestions".
+        useField(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        type("nihao")
+        find("你好")
+        type(" ")
+        expect("你好")
+        // A dot keeps the letters as typed: baidu.com, not 百度.com.
+        set("")
+        type("baidu")
+        swipeUp(",")
+        expect("baidu.")
+
+        useField(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        set("")
+        type("nihao")
+        find("你好")
+        type(" ")
+        expect("你好")
+    }
+
     /** Holds the modifier (the shift key) while tapping [key]; the shift key is not released in between. */
     private fun withModifier(key: String, before: () -> Unit = {}) {
         // Touch the top edge: the bottom of the screen is the system's gesture area, which

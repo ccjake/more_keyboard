@@ -15,6 +15,8 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     private var session: TypingSession? = null
     private var keyboard: KeyboardView? = null
     private var direct = false
+    // Web addresses and email: a dot, slash or @ keeps the letters as typed (no "百度.com").
+    private var literalPunct = false
     private var typeNull = false
     private var composingActive = false
     private var lastComposing = ""
@@ -113,6 +115,10 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             return
         }
         val current = session ?: return
+        if (literalPunct && current.isComposing() && !isLetter(codePoint)) {
+            commitRaw(current.enter(), codePoint)
+            return
+        }
         if (isLetter(codePoint) || (codePoint == '\''.code && current.isComposing()) || isSessionPunct(codePoint)) {
             applySessionResult(current.character(codePoint), codePoint)
             return
@@ -398,6 +404,8 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         val type = info?.inputType ?: InputType.TYPE_NULL
         typeNull = type == InputType.TYPE_NULL
         direct = typeNull || isDirectType(type)
+        literalPunct = (type and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT &&
+            (type and InputType.TYPE_MASK_VARIATION) in LITERAL_VARIATIONS
         if (direct) {
             session?.reset()
             composingActive = false
@@ -410,14 +418,13 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         val cls = type and InputType.TYPE_MASK_CLASS
         val variation = type and InputType.TYPE_MASK_VARIATION
         if (cls == InputType.TYPE_CLASS_TEXT) {
-            if (type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0) return true
+            // Only password fields type letters straight away. Browsers mark their address bar
+            // as URI and many web search boxes as "no suggestions", but pinyin still needs the
+            // candidate row there to type Chinese at all.
             when (variation) {
                 InputType.TYPE_TEXT_VARIATION_PASSWORD,
                 InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
                 InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
-                InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
-                InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
-                InputType.TYPE_TEXT_VARIATION_URI,
                 -> return true
             }
         }
@@ -447,6 +454,12 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
                 codePoint == 0x00DF || codePoint == 0x00C4 || codePoint == 0x00D6 ||
                 codePoint == 0x00DC
         }
+
+        val LITERAL_VARIATIONS = setOf(
+            InputType.TYPE_TEXT_VARIATION_URI,
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
+        )
 
         fun isSessionPunct(codePoint: Int): Boolean {
             return codePoint == ','.code || codePoint == '.'.code || codePoint == '?'.code ||
