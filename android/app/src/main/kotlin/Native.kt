@@ -10,7 +10,11 @@ internal object Native {
     }
 
     /** Contents of pinyin.tsv and german.tsv. Slow. 0 if one of them is not valid. */
-    external fun createEngine(pinyin: ByteArray, german: ByteArray): Long
+    fun createEngine(pinyin: ByteArray, german: ByteArray): Long =
+        createEngine(pinyin, german, ByteArray(0))
+
+    /** [bigram] may be empty: then there are no bigrams. A bad bigram file is ignored. */
+    external fun createEngine(pinyin: ByteArray, german: ByteArray, bigram: ByteArray): Long
 
     /** The engine is kept as long as the process lives, so there is no function to free it. */
     external fun createSession(): Long

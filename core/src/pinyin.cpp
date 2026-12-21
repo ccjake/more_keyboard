@@ -159,6 +159,51 @@ std::uint64_t extendHash(std::uint64_t hash, std::string_view text) {
 
 }  // namespace
 
+std::string_view PinyinDict::textOf(int entry) const {
+  if (entry < 0 || static_cast<std::size_t>(entry) >= entries_.size()) return {};
+  const Entry& e = entries_[static_cast<std::size_t>(entry)];
+  if (e.textLen == 0 || e.textOff > texts_.size() ||
+      e.textLen > texts_.size() - e.textOff) {
+    return {};
+  }
+  return std::string_view(texts_.data() + e.textOff, e.textLen);
+}
+
+void PinyinDict::buildTextIndex() {
+  textIndex_.clear();
+  if (entries_.empty()) return;
+  std::vector<std::uint32_t> order(entries_.size());
+  for (std::uint32_t i = 0; i < entries_.size(); ++i) order[i] = i;
+  std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) {
+    const std::string_view ta = textOf(static_cast<int>(a));
+    const std::string_view tb = textOf(static_cast<int>(b));
+    if (ta != tb) return ta < tb;
+    return a < b;
+  });
+  textIndex_.reserve(order.size());
+  for (std::uint32_t idx : order) {
+    if (textIndex_.empty() || textOf(static_cast<int>(textIndex_.back())) != textOf(static_cast<int>(idx))) {
+      textIndex_.push_back(idx);
+    }
+  }
+  std::vector<std::uint32_t>().swap(order);
+  textIndex_.shrink_to_fit();
+}
+
+int PinyinDict::wordId(std::string_view text) const {
+  std::size_t lo = 0;
+  std::size_t hi = textIndex_.size();
+  while (lo < hi) {
+    const std::size_t mid = lo + (hi - lo) / 2;
+    if (textOf(static_cast<int>(textIndex_[mid])) < text) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo >= textIndex_.size()) return -1;
+  const int id = static_cast<int>(textIndex_[lo]);
+  if (textOf(id) != text) return -1;
+  return id;
+}
+
 std::string PinyinDict::codeOf(int entry) const {
   if (entry < 0 || static_cast<std::size_t>(entry) >= entries_.size()) return {};
   const Entry& e = entries_[static_cast<std::size_t>(entry)];
@@ -175,7 +220,7 @@ void PinyinDict::collectKeys(std::vector<std::string>& keys) const {
   keys.clear();
   keys.reserve(entries_.size());
   for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
-    keys.push_back(codeOf(i) + '\t' + entries_[static_cast<std::size_t>(i)].text);
+    keys.push_back(codeOf(i) + '\t' + std::string(textOf(i)));
   }
 }
 
@@ -195,80 +240,40 @@ bool PinyinDict::parseSyllables(std::string_view field, std::vector<std::string>
   return !out.empty();
 }
 
-void PinyinDict::ingest(std::vector<Incoming> extra) {
-  std::unordered_map<std::string, std::uint16_t> sylIds;
-  sylIds.reserve(syllables_.size() + 64);
-  for (std::size_t i = 0; i < syllables_.size(); ++i) {
-    sylIds.emplace(syllables_[i], static_cast<std::uint16_t>(i));
+void PinyinDict::add(std::string_view text, const std::vector<std::string>& syllables, std::uint64_t count) {
+  Entry e;
+  e.textOff = static_cast<std::uint32_t>(texts_.size());
+  e.textLen = static_cast<std::uint16_t>(std::min<std::size_t>(text.size(), 65535));
+  texts_.append(text.data(), e.textLen);
+  e.sylOff = static_cast<std::uint32_t>(entrySyls_.size());
+  e.sylCount = static_cast<std::uint16_t>(syllables.size());
+  e.count = static_cast<std::uint32_t>(std::min<std::uint64_t>(count, UINT32_MAX));
+  for (const std::string& syl : syllables) {
+    const auto it = sylIds_.emplace(syl, static_cast<std::uint16_t>(syllables_.size()));
+    if (it.second) syllables_.push_back(syl);
+    entrySyls_.push_back(it.first->second);
   }
+  entries_.push_back(e);
+  if (total_ > UINT64_MAX - count) total_ = UINT64_MAX;
+  else total_ += count;
+}
 
-  auto makeKey = [&](const std::string& text, const std::vector<std::uint16_t>& ids) {
-    std::string key = text;
-    key.push_back('\t');
-    for (std::uint16_t id : ids) {
-      key.append(syllables_[id]);
-      key.push_back(' ');
-    }
-    return key;
-  };
-
-  std::unordered_map<std::string, int> index;
-  index.reserve(entries_.size() + extra.size());
-  for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
-    const Entry& e = entries_[static_cast<std::size_t>(i)];
-    std::vector<std::uint16_t> ids;
-    ids.reserve(e.sylCount);
-    for (std::uint16_t s = 0; s < e.sylCount; ++s) ids.push_back(entrySyls_[e.sylOff + s]);
-    index.emplace(makeKey(e.text, ids), i);
-  }
-
-  for (Incoming& in : extra) {
-    std::vector<std::uint16_t> ids;
-    ids.reserve(in.syllables.size());
-    for (const std::string& syl : in.syllables) {
-      auto it = sylIds.find(syl);
-      if (it == sylIds.end()) {
-        std::uint16_t id = static_cast<std::uint16_t>(syllables_.size());
-        sylIds.emplace(syl, id);
-        syllables_.push_back(syl);
-        ids.push_back(id);
-      } else {
-        ids.push_back(it->second);
-      }
-    }
-    std::string key = makeKey(in.text, ids);
-    auto found = index.find(key);
-    if (found != index.end()) {
-      Entry& dst = entries_[static_cast<std::size_t>(found->second)];
-      if (dst.count > UINT64_MAX - in.count) dst.count = UINT64_MAX;
-      else dst.count += in.count;
-    } else {
-      Entry e;
-      e.text = std::move(in.text);
-      e.sylOff = static_cast<std::uint32_t>(entrySyls_.size());
-      e.sylCount = static_cast<std::uint16_t>(ids.size());
-      e.count = in.count;
-      entrySyls_.insert(entrySyls_.end(), ids.begin(), ids.end());
-      index.emplace(std::move(key), static_cast<int>(entries_.size()));
-      entries_.push_back(std::move(e));
-    }
-    if (total_ > UINT64_MAX - in.count) total_ = UINT64_MAX;
-    else total_ += in.count;
-  }
+void PinyinDict::ingest(const std::vector<Incoming>& extra) {
+  for (const Incoming& in : extra) add(in.text, in.syllables, in.count);
 }
 
 int PinyinDict::childOf(int node, std::uint16_t syl) const {
-  const Node& n = nodes_[static_cast<std::size_t>(node)];
+  const Node n = nodeAt(static_cast<std::size_t>(node));
   int lo = 0;
   int hi = static_cast<int>(n.edgeCount);
   while (lo < hi) {
     int mid = (lo + hi) / 2;
-    const Edge& e = edges_[n.edgeOff + static_cast<std::uint32_t>(mid)];
+    const Edge e = edgeAt(n.edgeOff + static_cast<std::uint32_t>(mid));
     if (e.syl < syl) lo = mid + 1;
     else hi = mid;
   }
   if (lo < static_cast<int>(n.edgeCount)) {
-    const Edge& e = edges_[n.edgeOff + static_cast<std::uint32_t>(lo)];
+    const Edge e = edgeAt(n.edgeOff + static_cast<std::uint32_t>(lo));
     if (e.syl == syl) return static_cast<int>(e.child);
   }
   return -1;
@@ -290,7 +295,10 @@ void PinyinDict::rebuild() {
     sylLetters_.insert(sylLetters_.end(), packed.begin(), packed.end());
   }
 
-  if (entries_.empty()) return;
+  if (entries_.empty()) {
+    textIndex_.clear();
+    return;
+  }
 
   std::vector<int> order(entries_.size());
   for (int i = 0; i < static_cast<int>(entries_.size()); ++i) order[static_cast<std::size_t>(i)] = i;
@@ -304,9 +312,43 @@ void PinyinDict::rebuild() {
       if (sa != sb) return sa < sb;
     }
     if (ea.sylCount != eb.sylCount) return ea.sylCount < eb.sylCount;
+    const std::string_view ta = textOf(a);
+    const std::string_view tb = textOf(b);
+    if (ta != tb) return ta < tb;
     return a < b;
   };
   std::sort(order.begin(), order.end(), keyLess);
+
+  // The same word given twice counts once, with both counts.
+  std::size_t kept = 0;
+  for (std::size_t i = 0; i < order.size(); ++i) {
+    if (kept > 0) {
+      Entry& last = entries_[static_cast<std::size_t>(order[kept - 1])];
+      Entry& e = entries_[static_cast<std::size_t>(order[i])];
+      if (last.sylCount == e.sylCount && textOf(order[kept - 1]) == textOf(order[i]) &&
+          std::equal(entrySyls_.begin() + last.sylOff, entrySyls_.begin() + last.sylOff + last.sylCount,
+                     entrySyls_.begin() + e.sylOff)) {
+        const std::uint64_t sum = static_cast<std::uint64_t>(last.count) + e.count;
+        last.count = static_cast<std::uint32_t>(std::min<std::uint64_t>(sum, UINT32_MAX));
+        e.count = 0;  // dropped below
+        e.sylCount = 0;
+        continue;
+      }
+    }
+    order[kept++] = order[i];
+  }
+  if (kept < order.size()) {
+    order.resize(kept);
+    std::vector<int> moved(entries_.size(), -1);
+    std::size_t to = 0;
+    for (std::size_t i = 0; i < entries_.size(); ++i) {
+      if (entries_[i].sylCount == 0) continue;
+      moved[i] = static_cast<int>(to);
+      entries_[to++] = entries_[i];
+    }
+    entries_.resize(to);
+    for (int& i : order) i = moved[static_cast<std::size_t>(i)];
+  }
 
   struct Frame {
     int node;
@@ -314,7 +356,7 @@ void PinyinDict::rebuild() {
     int end;
     int depth;
   };
-  nodes_.push_back(Node{});
+  nodes_.push_back(NodeStart{});
   std::vector<Frame> queue;
   queue.push_back(Frame{0, 0, static_cast<int>(order.size()), 0});
 
@@ -339,8 +381,8 @@ void PinyinDict::rebuild() {
         ++j;
       }
       int child = static_cast<int>(nodes_.size());
-      nodes_.push_back(Node{});
-      edges_.push_back(Edge{syl, static_cast<std::uint32_t>(child)});
+      nodes_.push_back(NodeStart{});
+      edges_.push_back(syl);
       queue.push_back(Frame{child, i, j, fr.depth + 1});
       i = j;
     }
@@ -349,14 +391,21 @@ void PinyinDict::rebuild() {
                 const Entry& ea = entries_[static_cast<std::size_t>(a)];
                 const Entry& eb = entries_[static_cast<std::size_t>(b)];
                 if (ea.count != eb.count) return ea.count > eb.count;
-                return ea.text < eb.text;
+                return textOf(a) < textOf(b);
               });
-    Node& node = nodes_[static_cast<std::size_t>(fr.node)];
-    node.edgeOff = edgeOff;
-    node.wordOff = wordOff;
-    node.edgeCount = static_cast<std::uint32_t>(edges_.size()) - edgeOff;
-    node.wordCount = static_cast<std::uint32_t>(words_.size()) - wordOff;
+    nodes_[static_cast<std::size_t>(fr.node)] = NodeStart{edgeOff, wordOff};
   }
+  nodes_.push_back(NodeStart{static_cast<std::uint32_t>(edges_.size()), static_cast<std::uint32_t>(words_.size())});
+
+  std::vector<int>().swap(order);
+  std::vector<Frame>().swap(queue);
+  nodes_.shrink_to_fit();
+  edges_.shrink_to_fit();
+  words_.shrink_to_fit();
+  entries_.shrink_to_fit();
+  texts_.shrink_to_fit();
+  entrySyls_.shrink_to_fit();
+  buildTextIndex();
 }
 
 void PinyinDict::collectFrom(const std::vector<Unit>& units, std::size_t start, bool allowIncomplete,
@@ -402,7 +451,7 @@ void PinyinDict::collectFrom(const std::vector<Unit>& units, std::size_t start, 
   };
 
   auto emitWords = [&](int node, std::size_t endUnit, bool incomplete, int nInit, int nSwap) {
-    const Node& nd = nodes_[static_cast<std::size_t>(node)];
+    const Node nd = nodeAt(static_cast<std::size_t>(node));
     // Words of a node are sorted by count. A guess only needs the common ones;
     // all of them would make queries of initials slow.
     const std::uint32_t words = (nInit > 0 || nSwap > 0) ? std::min(nd.wordCount, kFuzzyWords) : nd.wordCount;
@@ -447,13 +496,13 @@ void PinyinDict::collectFrom(const std::vector<Unit>& units, std::size_t start, 
     for (const SylMatch& m : complete[st.pos]) follow(m, 0, 0);
     for (const SylMatch& m : swapped[st.pos]) follow(m, 0, 1);
 
-    const Node& node = nodes_[static_cast<std::size_t>(st.node)];
+    const Node node = nodeAt(static_cast<std::size_t>(st.node));
     if (units[st.pos].kind == UnitKind::Letter) {
       const char lead = units[st.pos].letter;
       const bool twoInit = (lead == 'z' || lead == 'c' || lead == 's') && st.pos + 1 < units.size() &&
                            units[st.pos + 1].kind == UnitKind::Letter && units[st.pos + 1].letter == 'h';
       for (std::uint32_t ei = 0; ei < node.edgeCount; ++ei) {
-        const Edge& edge = edges_[node.edgeOff + ei];
+        const Edge edge = edgeAt(node.edgeOff + ei);
         const std::uint8_t len = sylLen_[edge.syl];
         const std::uint8_t* letters = sylLetters_.data() + sylOff_[edge.syl];
         if (syllableInitial1(letters, len, lead)) {
@@ -468,7 +517,7 @@ void PinyinDict::collectFrom(const std::vector<Unit>& units, std::size_t start, 
     }
 
     for (std::uint32_t ei = 0; ei < node.edgeCount; ++ei) {
-      const Edge& ea = edges_[node.edgeOff + ei];
+      const Edge ea = edgeAt(node.edgeOff + ei);
       const std::uint8_t lenA = sylLen_[ea.syl];
       const std::uint32_t offA = sylOff_[ea.syl];
       if (lenA == 0) continue;
@@ -484,9 +533,9 @@ void PinyinDict::collectFrom(const std::vector<Unit>& units, std::size_t start, 
         }
         if (!prefixOk) continue;
       }
-      const Node& mid = nodes_[ea.child];
+      const Node mid = nodeAt(ea.child);
       for (std::uint32_t ej = 0; ej < mid.edgeCount; ++ej) {
-        const Edge& eb = edges_[mid.edgeOff + ej];
+        const Edge eb = edgeAt(mid.edgeOff + ej);
         const std::uint8_t lenB = sylLen_[eb.syl];
         const std::uint32_t offB = sylOff_[eb.syl];
         if (lenB == 0) continue;
@@ -528,7 +577,8 @@ std::size_t PinyinDict::consumedBytes(const std::vector<Unit>& units, std::size_
 }
 
 void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, std::size_t limit,
-                       std::vector<ChineseHit>& out) const {
+                       std::vector<ChineseHit>& out, const Bigrams* bigrams,
+                       int previousWord) const {
   out.clear();
   if (entries_.empty() || units.empty() || !chineseUnitsOk(units) || nodes_.empty()) return;
 
@@ -580,7 +630,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
   for (const Match& m : matches) {
     const Entry& e = entries_[static_cast<std::size_t>(m.entry)];
     ChineseHit hit;
-    hit.text = e.text;
+    hit.text = std::string(textOf(m.entry));
     hit.code = codeOf(m.entry);
     hit.count = e.count;
     hit.consumed = inputSize;
@@ -642,13 +692,13 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
             std::log(static_cast<double>(eb.count) / total) + fuzzyPenalty(b.initials, b.swaps);
         if (sa != sb) return sa > sb;
         if (ea.count != eb.count) return ea.count > eb.count;
-        return ea.text < eb.text;
+        return textOf(a.entry) < textOf(b.entry);
       });
       std::unordered_set<std::string> seenText;
       std::size_t taken = 0;
       for (const Match& m : group) {
         const Entry& e = entries_[static_cast<std::size_t>(m.entry)];
-        if (!seenText.insert(e.text).second) continue;
+        if (!seenText.insert(std::string(textOf(m.entry))).second) continue;
         dst.push_back(DpMatch{m.entry, m.endUnit,
                               std::log(static_cast<double>(e.count) / total) + fuzzyPenalty(m.initials, m.swaps),
                               e.sylCount == 1 && (m.initials > 0 || m.swaps > 0)});
@@ -687,6 +737,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
   struct Hyp {
     double score = 0.0;
     int entry = -1;
+    int word = -1;  // PinyinDict::wordId of the entry, for the pair with the next one
     int prevPos = -1;
     int prevIndex = -1;
     int entries = 0;
@@ -723,7 +774,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
     const std::vector<int> ids = walkIds(h);
     std::string text;
     for (int i = static_cast<int>(ids.size()) - 1; i >= 0; --i) {
-      text += entries_[static_cast<std::size_t>(ids[static_cast<std::size_t>(i)])].text;
+      text += textOf(ids[static_cast<std::size_t>(i)]);
     }
     return text;
   };
@@ -786,18 +837,25 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
       if (j > n || !canReach[j]) continue;
       const Entry& e = entries_[static_cast<std::size_t>(m.entry)];
       const std::size_t hypCount = hyps[i].size();
+      const int word = bigrams != nullptr ? wordId(textOf(m.entry)) : -1;
       for (std::size_t hi = 0; hi < hypCount; ++hi) {
         const Hyp prev = hyps[i][hi];
         Hyp nh;
-        nh.score = prev.score + m.logp;
+        double add = m.logp;
+        if (bigrams != nullptr) {
+          const int before = prev.entries == 0 ? previousWord : prev.word;
+          add += std::log(bigrams->factor(before, word));
+        }
+        nh.score = prev.score + add;
         nh.entry = m.entry;
+        nh.word = word;
         nh.prevPos = static_cast<int>(i);
         nh.prevIndex = static_cast<int>(hi);
         nh.entries = prev.entries + 1;
         nh.guessedSingles = prev.guessedSingles + (m.guessedSingle ? 1 : 0);
         nh.longWords = prev.longWords + (e.sylCount >= 2 ? 1 : 0);
-        nh.textLen = prev.textLen + static_cast<std::uint32_t>(e.text.size());
-        nh.hash = extendHash(prev.hash, e.text);
+        nh.textLen = prev.textLen + static_cast<std::uint32_t>(e.textLen);
+        nh.hash = extendHash(prev.hash, textOf(m.entry));
         addHyp(j, nh);
       }
     }

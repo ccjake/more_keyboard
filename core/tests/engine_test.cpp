@@ -289,6 +289,59 @@ void threads(const Engine& e) {
   check(std::count(bad.begin(), bad.end(), 0) == 4, "parallel queries give the same result");
 }
 
+void bigrams() {
+  const std::string words =
+      "给出\tgei chu\t1000\n给处\tgei chu\t900\n给\tgei\t500\n出\tchu\t400\n处\tchu\t300\n"
+      "问题\twen ti\t5000\n衣服\tyi fu\t5000\n今天\tjin tian\t2000\n天其\ttian qi\t1100\n"
+      "天气\ttian qi\t1000\n";
+  Engine e;
+  std::istringstream in(words);
+  check(e.loadPinyin(in), "bigrams: words load");
+  const mk::Context none{Lang::None, ""};
+  const mk::Context afterClothes{Lang::Chinese, "衣服"};
+  const mk::Context afterQuestion{Lang::Chinese, "问题"};
+  const mk::Context afterToday{Lang::Chinese, "今天"};
+  const mk::Context unknown{Lang::Chinese, "火星"};
+
+  // Without bigrams the previous word changes nothing.
+  const std::string plain = show(e.query("geichu"));
+  check(show(e.query("geichu", 9, afterClothes)) == plain, "no bigrams: same result", e.query("geichu", 9, afterClothes));
+  check(show(e.query("geichu", 9, none)) == plain, "no bigrams: empty context is the old query");
+  check(rank(e.query("tianqi"), "天其") == 0, "no bigrams: unigram order", e.query("tianqi"));
+  check(rank(e.query("jintiantianqi"), "今天天其") == 0, "no bigrams: sentence by unigrams", e.query("jintiantianqi"));
+
+  // Malformed files change nothing.
+  std::string error;
+  std::istringstream bad1("问题\t给出\n");
+  check(!e.loadBigrams(bad1, &error) && error.find("line 1") != std::string::npos, "bigrams: missing count");
+  std::istringstream bad2("问题\t给出\t5\n衣服\t给处\t0\n");
+  check(!e.loadBigrams(bad2, &error) && error.find("line 2") != std::string::npos, "bigrams: zero count");
+  std::istringstream bad3("问题\t给出\tfive\n");
+  check(!e.loadBigrams(bad3, &error), "bigrams: count not a number");
+  check(show(e.query("geichu", 9, afterClothes)) == plain, "bigrams: failed load leaves the engine as it was");
+
+  std::istringstream good(
+      "# pairs\n"
+      "衣服\t给处\t80\r\n"
+      "问题\t给出\t50\n"
+      "\n"
+      "今天\t天气\t100\n"
+      "问题\t火星\t7\n");  // 火星 is not a word: skipped
+  check(e.loadBigrams(good, &error), "bigrams load: " + error);
+
+  check(rank(e.query("geichu", 9, afterClothes), "给处") == 0, "after 衣服: 给处 first", e.query("geichu", 9, afterClothes));
+  check(rank(e.query("geichu", 9, afterQuestion), "给出") == 0, "after 问题: 给出 first", e.query("geichu", 9, afterQuestion));
+  check(show(e.query("geichu", 9, none)) == plain, "no previous word: as before", e.query("geichu", 9, none));
+  check(show(e.query("geichu", 9, unknown)) == plain, "unknown previous word: as before", e.query("geichu", 9, unknown));
+  check(show(e.query("geichu")) == plain, "old query: as before", e.query("geichu"));
+  check(rank(e.query("gei", 9, afterClothes), "给") == 0, "tiers stay: the whole match 给 first", e.query("gei", 9, afterClothes));
+  check(rank(e.query("tianqi", 9, afterToday), "天气") == 0, "after 今天: 天气 first", e.query("tianqi", 9, afterToday));
+  check(rank(e.query("tianqi", 9, none), "天其") == 0, "without context: 天其 first", e.query("tianqi", 9, none));
+  check(rank(e.query("jintiantianqi", 9, none), "今天天气") == 0, "sentence uses the pair inside it",
+        e.query("jintiantianqi", 9, none));
+  check(rank(e.query("danke", 9, afterToday), "danke") == rank(e.query("danke"), "danke"), "German unchanged");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -315,6 +368,7 @@ int main(int argc, char** argv) {
   loading();
   robustness(e);
   homophones();
+  bigrams();
   threads(e);
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures == 0 ? 0 : 1;

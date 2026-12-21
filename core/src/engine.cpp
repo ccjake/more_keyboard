@@ -1,5 +1,6 @@
 #include "mk/engine.h"
 
+#include "bigrams.h"
 #include "german.h"
 #include "mk/user_words.h"
 #include "pinyin.h"
@@ -161,6 +162,7 @@ void keepLangBest(std::vector<Hit>& hits, Lang lang, Lang other, std::size_t kee
 struct Engine::Impl {
   detail::GermanDict german;
   detail::PinyinDict pinyin;
+  detail::Bigrams bigrams;
   std::atomic<Lang> lastLang{Lang::None};
   mutable std::mutex usersMutex;
   std::shared_ptr<const UserIndex> users;
@@ -183,7 +185,7 @@ struct Engine::Impl {
     next->removed = removedKeys;
 
     std::vector<detail::PinyinDict::Incoming> zhExtra;
-    std::vector<detail::GermanDict::Entry> deExtra;
+    std::vector<detail::GermanDict::Incoming> deExtra;
     for (LearnedWord& w : learnedWords) {
       if (w.key.lang == Lang::Chinese) {
         std::vector<std::string> syllables;
@@ -192,13 +194,13 @@ struct Engine::Impl {
           zhExtra.push_back(detail::PinyinDict::Incoming{w.key.text, std::move(syllables), count});
         }
       } else if (w.key.lang == Lang::German) {
-        deExtra.push_back(detail::GermanDict::Entry{w.key.text, w.weight == 0 ? 1 : w.weight});
+        deExtra.push_back(detail::GermanDict::Incoming{w.key.text, w.weight == 0 ? 1 : w.weight});
       }
       next->learned.emplace(keyId(w.key), w);
     }
     if (!zhExtra.empty()) {
       // Only the learned words: copying the dictionary would make every learned word slow.
-      next->chinese.ingest(std::move(zhExtra));
+      next->chinese.ingest(zhExtra);
       next->chinese.rebuild();
       next->hasChinese = true;
     }
@@ -218,7 +220,7 @@ Engine::Engine(Engine&&) noexcept = default;
 Engine& Engine::operator=(Engine&&) noexcept = default;
 
 bool Engine::loadPinyin(std::istream& in, std::string* error) {
-  std::vector<detail::PinyinDict::Incoming> extra;
+  detail::PinyinDict next = impl_->pinyin;  // replaces it only if the whole file is good
   std::string line;
   int lineNo = 0;
   std::vector<std::string_view> fields;
@@ -245,17 +247,18 @@ bool Engine::loadPinyin(std::istream& in, std::string* error) {
       setError(error, lineNo, "malformed count");
       return false;
     }
-    extra.push_back(detail::PinyinDict::Incoming{std::string(fields[0]), std::move(syllables), count});
+    next.add(fields[0], syllables, count);
   }
 
-  impl_->pinyin.ingest(std::move(extra));
-  impl_->pinyin.rebuild();
+  next.rebuild();
+  impl_->pinyin = std::move(next);
+  impl_->bigrams = detail::Bigrams();  // its word ids belong to the old dictionary
   impl_->rebuildUsers();
   return true;
 }
 
 bool Engine::loadGerman(std::istream& in, std::string* error) {
-  std::vector<detail::GermanDict::Entry> extra;
+  std::vector<detail::GermanDict::Incoming> extra;
   std::string line;
   int lineNo = 0;
   std::vector<std::string_view> fields;
@@ -277,12 +280,64 @@ bool Engine::loadGerman(std::istream& in, std::string* error) {
       setError(error, lineNo, "malformed count");
       return false;
     }
-    extra.push_back(detail::GermanDict::Entry{std::string(fields[0]), count});
+    extra.push_back(detail::GermanDict::Incoming{std::string(fields[0]), count});
   }
 
   impl_->german.ingest(std::move(extra));
+  std::vector<detail::GermanDict::Incoming>().swap(extra);
   impl_->german.rebuild();
   impl_->rebuildUsers();
+  return true;
+}
+
+bool Engine::loadBigrams(std::istream& in, std::string* error) {
+  std::vector<std::pair<std::uint64_t, std::uint16_t>> pairs;
+  std::string line;
+  int lineNo = 0;
+  std::vector<std::string_view> fields;
+  std::string first;  // the file is grouped by the first word: look it up once
+  int firstId = -1;
+  while (readLogicalLine(in, line)) {
+    ++lineNo;
+    std::string_view view = line;
+    if (view.empty() || view.front() == '#') continue;
+    detail::splitTabs(view, fields);
+    if (fields.size() != 3) {
+      setError(error, lineNo, "expected first word, second word, weight");
+      return false;
+    }
+    if (fields[0].empty() || fields[1].empty()) {
+      setError(error, lineNo, "empty text");
+      return false;
+    }
+    std::uint64_t weight = 0;
+    if (!detail::parsePositiveCount(fields[2], weight)) {
+      setError(error, lineNo, "malformed weight");
+      return false;
+    }
+    if (fields[0] != first) {
+      first = std::string(fields[0]);
+      firstId = impl_->pinyin.wordId(first);
+    }
+    const int secondId = firstId < 0 ? -1 : impl_->pinyin.wordId(fields[1]);
+    if (secondId < 0) continue;
+    pairs.emplace_back(detail::Bigrams::keyOf(firstId, secondId),
+                       static_cast<std::uint16_t>(std::min<std::uint64_t>(weight, 65535)));
+  }
+  std::sort(pairs.begin(), pairs.end());
+  std::vector<std::uint64_t> keys;
+  std::vector<std::uint16_t> weights;
+  keys.reserve(pairs.size());
+  weights.reserve(pairs.size());
+  for (const auto& pair : pairs) {
+    if (!keys.empty() && keys.back() == pair.first) {
+      weights.back() = pair.second;  // given twice: the larger weight
+    } else {
+      keys.push_back(pair.first);
+      weights.push_back(pair.second);
+    }
+  }
+  impl_->bigrams.assign(std::move(keys), std::move(weights));
   return true;
 }
 
@@ -307,13 +362,21 @@ void Engine::setUserWords(const UserWords& words) {
 }
 
 std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit) const {
+  Context context;
+  context.last = impl_->lastLang.load(std::memory_order_relaxed);
+  return query(input, limit, context);
+}
+
+std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, const Context& context) const {
   std::vector<Candidate> result;
   if (input.empty() || limit == 0) return result;
 
   const std::shared_ptr<const UserIndex> users = impl_->snapshot();
   const bool useUsers = users && users->active;
   const std::vector<Unit> units = detail::tokenize(input);
-  const Lang last = impl_->lastLang.load(std::memory_order_relaxed);
+  const Lang last = context.last;
+  const int prevId =
+      (!impl_->bigrams.empty() && !context.previous.empty()) ? impl_->pinyin.wordId(context.previous) : -1;
   const detail::PinyinDict& zhDict = impl_->pinyin;
   const double gTotal = impl_->german.total() > 0 ? static_cast<double>(impl_->german.total()) : 1.0;
   const double zTotal = zhDict.total() > 0 ? static_cast<double>(zhDict.total()) : 1.0;
@@ -349,7 +412,12 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit) 
   }
 
   std::vector<ChineseHit> zhHits;
-  zhDict.query(units, input.size(), limit, zhHits);
+  zhDict.query(units, input.size(), limit, zhHits, impl_->bigrams.empty() ? nullptr : &impl_->bigrams, prevId);
+
+  auto mixed = [&](double unigram, std::string_view text) {
+    if (prevId < 0) return unigram;
+    return unigram * impl_->bigrams.factor(prevId, impl_->pinyin.wordId(text));
+  };
   // Keys the dictionary itself offers for this input; a learned word among them
   // is a dictionary word, the others exist only because they were learned.
   std::unordered_set<std::string> dictKeys;
@@ -380,7 +448,8 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit) 
     h.zhKind = z.kind;
     if (z.kind == ZhKind::Exact) {
       h.tier = Tier::Exact;
-      double prob = static_cast<double>(z.count) / zTotal;
+      // The pair is mixed with the word's own probability; the language bonus comes after.
+      double prob = mixed(static_cast<double>(z.count) / zTotal, z.text);
       if (last == Lang::Chinese) prob *= 50.0;
       h.logProb = std::log(prob);
     } else if (z.kind == ZhKind::Sentence) {
@@ -392,17 +461,17 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit) 
         // comes before the rare 中古. A last syllable of only consonants ("geh")
         // stays a guess.
         h.tier = Tier::Exact;
-        h.logProb = std::log(0.05 * static_cast<double>(z.count) / zTotal);
+        h.logProb = std::log(mixed(0.05 * static_cast<double>(z.count) / zTotal, z.text));
       } else {
         h.tier = Tier::Mixed;
-        h.logProb = std::log(0.5 * static_cast<double>(z.count) / zTotal);
+        h.logProb = std::log(mixed(0.5 * static_cast<double>(z.count) / zTotal, z.text));
       }
     } else if (z.kind == ZhKind::Fuzzy) {
       h.tier = Tier::Mixed;
       h.logProb = z.pathScore;
     } else {
       h.tier = Tier::Partial;
-      h.logProb = std::log(static_cast<double>(z.count) / zTotal);
+      h.logProb = std::log(mixed(static_cast<double>(z.count) / zTotal, z.text));
     }
     h.cand.score = scoreFor(h.tier, h.logProb, h.cand.consumed);
     hits.push_back(std::move(h));

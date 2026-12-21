@@ -196,7 +196,10 @@ void Session::refresh() {
   candidates_.clear();
   if (input_.empty() || source_ == nullptr) return;
 
-  std::vector<Candidate> incoming = source_->query(input_, kQueryLimit, last_);
+  Context context;
+  context.last = last_;
+  context.previous = previous_;
+  std::vector<Candidate> incoming = source_->query(input_, kQueryLimit, context);
   std::vector<Candidate> kept;
   kept.reserve(incoming.size() + 1);
   for (Candidate& cand : incoming) {
@@ -285,8 +288,10 @@ std::string Session::take(std::size_t index) {
   input_.erase(0, chosen.consumed);
   if (chosen.lang == Lang::Chinese) {
     last_ = Lang::Chinese;
+    previous_ = chosen.text;
   } else {
     last_ = Lang::German;
+    previous_.clear();
   }
   afterDigit_ = false;
   selected_ = 0;
@@ -318,6 +323,7 @@ void Session::reset() {
   candidates_.clear();
   selected_ = 0;
   last_ = Lang::None;
+  previous_.clear();
   afterDigit_ = false;
   autoSpace_ = false;
   clearParts();
@@ -430,6 +436,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
         result.learned = std::move(done.learned);
       }
       result.commit += mapPunct(ch, last_, englishPunct_);
+      previous_.clear();
       return result;
     }
 
@@ -453,6 +460,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
         candidates_.clear();
         selected_ = 0;
         last_ = Lang::German;
+        previous_.clear();
         clearParts();
         return result;
       case Key::Backspace:
@@ -508,6 +516,9 @@ KeyResult Session::onKey(Key key, char32_t ch) {
     refresh();
     return result;
   }
+
+  // Any other key while not composing ends the previous Chinese word.
+  previous_.clear();
 
   if (key == Key::Char && smartSpace_ && afterSpace && isSpaceEatingPunct(ch)) {
     result.handled = true;

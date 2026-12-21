@@ -142,12 +142,12 @@ bool otherLetterMatches(std::uint32_t letter, const Unit& u) {
 struct RankedWord {
   int id = 0;
   std::uint64_t count = 0;
-  const std::string* text = nullptr;
+  std::string_view text;
 };
 
 bool betterWord(const RankedWord& a, const RankedWord& b) {
   if (a.count != b.count) return a.count > b.count;
-  return *a.text < *b.text;
+  return a.text < b.text;
 }
 
 }  // namespace
@@ -205,34 +205,47 @@ std::string germanLower(std::string_view word) {
   return out;
 }
 
+std::string_view GermanDict::wordAt(const Entry& e) const {
+  if (e.textLen == 0 || e.textOff > texts_.size() || e.textLen > texts_.size() - e.textOff) return {};
+  return std::string_view(texts_.data() + e.textOff, e.textLen);
+}
+
 void GermanDict::collectKeys(std::vector<std::string>& keys) const {
   keys.clear();
   keys.reserve(entries_.size());
   for (const Entry& e : entries_) {
-    keys.push_back(germanLower(e.word) + '\t' + e.word);
+    const std::string_view word = wordAt(e);
+    keys.push_back(germanLower(word) + '\t' + std::string(word));
   }
 }
 
-void GermanDict::ingest(std::vector<Entry> extra) {
+void GermanDict::ingest(std::vector<Incoming> extra) {
   std::unordered_map<std::string, int> index;
   index.reserve(entries_.size() + extra.size());
   for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
-    index.emplace(entries_[static_cast<std::size_t>(i)].word, i);
+    index.emplace(std::string(wordAt(entries_[static_cast<std::size_t>(i)])), i);
   }
-  for (Entry& e : extra) {
+  for (Incoming& e : extra) {
     const std::uint64_t count = e.count;
     auto it = index.find(e.word);
     if (it != index.end()) {
       Entry& dst = entries_[static_cast<std::size_t>(it->second)];
-      if (dst.count > UINT64_MAX - count) dst.count = UINT64_MAX;
-      else dst.count += count;
+      const std::uint64_t sum = static_cast<std::uint64_t>(dst.count) + count;
+      dst.count = sum > UINT32_MAX ? UINT32_MAX : static_cast<std::uint32_t>(sum);
     } else {
+      Entry stored;
+      stored.textOff = static_cast<std::uint32_t>(texts_.size());
+      const std::size_t len = e.word.size() > 65535 ? 65535 : e.word.size();
+      stored.textLen = static_cast<std::uint16_t>(len);
+      texts_.append(e.word.data(), len);
+      stored.count = count > UINT32_MAX ? UINT32_MAX : static_cast<std::uint32_t>(count);
       index.emplace(e.word, static_cast<int>(entries_.size()));
-      entries_.push_back(std::move(e));
+      entries_.push_back(stored);
     }
     if (total_ > UINT64_MAX - count) total_ = UINT64_MAX;
     else total_ += count;
   }
+  std::unordered_map<std::string, int>().swap(index);
 }
 
 void GermanDict::rebuild() {
@@ -247,7 +260,7 @@ void GermanDict::rebuild() {
   order.reserve(entries_.size());
   std::vector<std::uint32_t> letters;
   for (int id = 0; id < static_cast<int>(entries_.size()); ++id) {
-    if (!parseGermanWord(entries_[static_cast<std::size_t>(id)].word, letters)) {
+    if (!parseGermanWord(wordAt(entries_[static_cast<std::size_t>(id)]), letters)) {
       off[static_cast<std::size_t>(id) + 1] = static_cast<std::uint32_t>(flat.size());
       continue;
     }
@@ -276,7 +289,7 @@ void GermanDict::rebuild() {
     int end;
     int depth;
   };
-  nodes_.push_back(Node{});
+  nodes_.push_back(NodeStart{});
   std::vector<Frame> queue;
   queue.push_back(Frame{0, 0, static_cast<int>(order.size()), 0});
 
@@ -305,29 +318,34 @@ void GermanDict::rebuild() {
         ++j;
       }
       int child = static_cast<int>(nodes_.size());
-      nodes_.push_back(Node{});
-      edges_.push_back(Edge{letter, static_cast<std::uint32_t>(child)});
+      nodes_.push_back(NodeStart{});
+      edges_.push_back(letter);
       queue.push_back(Frame{child, i, j, fr.depth + 1});
       i = j;
     }
-    Node& node = nodes_[static_cast<std::size_t>(fr.node)];
-    node.edgeOff = edgeOff;
-    node.wordOff = wordOff;
-    node.edgeCount = static_cast<std::uint32_t>(edges_.size()) - edgeOff;
-    node.wordCount = static_cast<std::uint32_t>(words_.size()) - wordOff;
+    nodes_[static_cast<std::size_t>(fr.node)] = NodeStart{edgeOff, wordOff, 0};
   }
+  nodes_.push_back(NodeStart{static_cast<std::uint32_t>(edges_.size()), static_cast<std::uint32_t>(words_.size()), 0});
 
-  for (int n = static_cast<int>(nodes_.size()) - 1; n >= 0; --n) {
-    Node& node = nodes_[static_cast<std::size_t>(n)];
-    std::uint64_t mx = 0;
+  for (int n = static_cast<int>(nodes_.size()) - 2; n >= 0; --n) {
+    const Node node = nodeAt(static_cast<std::size_t>(n));
+    std::uint32_t mx = 0;
     for (std::uint32_t w = 0; w < node.wordCount; ++w) {
       mx = std::max(mx, entries_[static_cast<std::size_t>(words_[node.wordOff + w])].count);
     }
-    for (std::uint32_t e = 0; e < node.edgeCount; ++e) {
-      mx = std::max(mx, nodes_[edges_[node.edgeOff + e].child].maxCount);
-    }
-    node.maxCount = mx;
+    for (std::uint32_t e = 0; e < node.edgeCount; ++e) mx = std::max(mx, nodes_[node.edgeOff + e + 1].maxCount);
+    nodes_[static_cast<std::size_t>(n)].maxCount = mx;
   }
+
+  std::vector<std::uint32_t>().swap(flat);
+  std::vector<std::uint32_t>().swap(off);
+  std::vector<int>().swap(order);
+  std::vector<Frame>().swap(queue);
+  nodes_.shrink_to_fit();
+  edges_.shrink_to_fit();
+  words_.shrink_to_fit();
+  entries_.shrink_to_fit();
+  texts_.shrink_to_fit();
 }
 
 void GermanDict::topWords(int node, std::size_t k, std::vector<int>& out) const {
@@ -346,7 +364,7 @@ void GermanDict::topWords(int node, std::size_t k, std::vector<int>& out) const 
 
   auto consider = [&](int id) {
     const Entry& e = entries_[static_cast<std::size_t>(id)];
-    RankedWord word{id, e.count, &e.word};
+    RankedWord word{id, e.count, wordAt(e)};
     if (best.size() < k) {
       best.push(word);
       return;
@@ -361,7 +379,7 @@ void GermanDict::topWords(int node, std::size_t k, std::vector<int>& out) const 
     Item cur = pq.top();
     if (best.size() >= k && cur.maxCount < best.top().count) break;
     pq.pop();
-    const Node& n = nodes_[static_cast<std::size_t>(cur.node)];
+    const Node n = nodeAt(static_cast<std::size_t>(cur.node));
     for (std::uint32_t w = 0; w < n.wordCount; ++w) {
       int id = words_[n.wordOff + w];
       if (best.size() >= k && entries_[static_cast<std::size_t>(id)].count < best.top().count) {
@@ -370,7 +388,7 @@ void GermanDict::topWords(int node, std::size_t k, std::vector<int>& out) const 
       consider(id);
     }
     for (std::uint32_t e = 0; e < n.edgeCount; ++e) {
-      int ch = static_cast<int>(edges_[n.edgeOff + e].child);
+      int ch = static_cast<int>(edgeAt(n.edgeOff + e).child);
       std::uint64_t mx = nodes_[static_cast<std::size_t>(ch)].maxCount;
       if (best.size() >= k && mx < best.top().count) continue;
       pq.push(Item{mx, ch});
@@ -415,12 +433,12 @@ void GermanDict::query(const std::vector<Unit>& units, std::size_t limit,
     State st = queue[qi];
     if (st.pos == units.size()) {
       completeNodes.push_back(st.node);
-      if (nodes_[static_cast<std::size_t>(st.node)].wordCount != 0) exactNodes.push_back(st.node);
+      if (nodeAt(static_cast<std::size_t>(st.node)).wordCount != 0) exactNodes.push_back(st.node);
       continue;
     }
-    const Node& node = nodes_[static_cast<std::size_t>(st.node)];
+    const Node node = nodeAt(static_cast<std::size_t>(st.node));
     for (std::uint32_t ei = 0; ei < node.edgeCount; ++ei) {
-      const Edge& edge = edges_[node.edgeOff + ei];
+      const Edge edge = edgeAt(node.edgeOff + ei);
       int child = static_cast<int>(edge.child);
       int full1 = 0, full2 = 0;
       bool partial = false;
@@ -444,9 +462,10 @@ void GermanDict::query(const std::vector<Unit>& units, std::size_t limit,
   std::unordered_map<std::string, GermanHit> best;
   auto consider = [&](int id, bool exact) {
     const Entry& e = entries_[static_cast<std::size_t>(id)];
-    auto it = best.find(e.word);
+    const std::string word(wordAt(e));
+    auto it = best.find(word);
     if (it == best.end()) {
-      best.emplace(e.word, GermanHit{e.word, germanLower(e.word), e.count, exact});
+      best.emplace(word, GermanHit{word, germanLower(word), e.count, exact});
     } else {
       if (exact && !it->second.exact) it->second.exact = true;
       if (e.count > it->second.count) it->second.count = e.count;
@@ -454,7 +473,7 @@ void GermanDict::query(const std::vector<Unit>& units, std::size_t limit,
   };
 
   for (int n : exactNodes) {
-    const Node& node = nodes_[static_cast<std::size_t>(n)];
+    const Node node = nodeAt(static_cast<std::size_t>(n));
     for (std::uint32_t w = 0; w < node.wordCount; ++w) {
       consider(words_[node.wordOff + w], true);
     }
@@ -465,7 +484,7 @@ void GermanDict::query(const std::vector<Unit>& units, std::size_t limit,
   std::vector<int> top;
   auto takeTop = [&](int n, bool fromPartial) {
     topWords(n, need, top);
-    const Node& node = nodes_[static_cast<std::size_t>(n)];
+    const Node node = nodeAt(static_cast<std::size_t>(n));
     for (int id : top) {
       bool exact = false;
       if (!fromPartial) {

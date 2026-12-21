@@ -232,12 +232,17 @@ PipeSource::PipeSource(std::wstring pipeName, std::uint32_t timeoutMs)
 PipeSource::~PipeSource() = default;
 
 std::vector<Candidate> PipeSource::query(std::string_view input, std::size_t limit, Lang last) {
+  return query(input, limit, Context{last, std::string()});
+}
+
+std::vector<Candidate> PipeSource::query(std::string_view input, std::size_t limit, const Context& context) {
   try {
     if (!impl_) return {};
     std::lock_guard<std::mutex> lock(impl_->mu);
     const auto deadline = Clock::now() + std::chrono::milliseconds(impl_->timeoutMs);
     Request req;
-    req.last = last;
+    req.last = context.last;
+    req.previous = context.previous;
     req.limit = limit > 100 ? 100u : static_cast<std::uint32_t>(limit);
     if (!input.empty()) req.input.assign(input.data(), input.size());
     if (req.input.size() > 1024) return {};

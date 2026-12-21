@@ -6,9 +6,10 @@
 
 #include <climits>
 #include <cstdint>
+#include <istream>
 #include <memory>
 #include <mutex>
-#include <sstream>
+#include <streambuf>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -25,11 +26,14 @@ struct EngineSource final : mk::CandidateSource {
   EngineHolder* engine = nullptr;
 
   std::vector<mk::Candidate> query(std::string_view input, std::size_t limit, mk::Lang last) override {
+    return query(input, limit, mk::Context{last, std::string()});
+  }
+
+  std::vector<mk::Candidate> query(std::string_view input, std::size_t limit, const mk::Context& context) override {
     if (engine == nullptr) return {};
     try {
       std::lock_guard<std::mutex> lock(engine->mutex);
-      engine->engine.setLastLang(last);
-      return engine->engine.query(input, limit);
+      return engine->engine.query(input, limit, context);
     } catch (...) {
       return {};
     }
@@ -162,24 +166,38 @@ void rememberLearned(SessionHolder* holder, const mk::KeyResult& result) {
   holder->lastLearned = result.learned;
 }
 
+// Reads a text in place; std::istringstream would copy it.
+class TextStream : private std::streambuf, public std::istream {
+ public:
+  explicit TextStream(std::string& text) : std::istream(static_cast<std::streambuf*>(this)) {
+    setg(text.data(), text.data(), text.data() + text.size());
+  }
+};
+
 }  // namespace
 
 extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_Native_createEngine(
-    JNIEnv* env, jclass, jbyteArray pinyin, jbyteArray german) {
+    JNIEnv* env, jclass, jbyteArray pinyin, jbyteArray german, jbyteArray bigram) {
   try {
-    std::string pinyinText;
-    std::string germanText;
-    if (!copyBytes(env, pinyin, &pinyinText) || !copyBytes(env, german, &germanText)) return 0;
-
     auto holder = std::make_unique<EngineHolder>();
     std::string error;
     {
-      std::istringstream in(pinyinText);
+      std::string text;
+      if (!copyBytes(env, pinyin, &text)) return 0;
+      TextStream in(text);
       if (!holder->engine.loadPinyin(in, &error)) return 0;
     }
     {
-      std::istringstream in(germanText);
+      std::string text;
+      if (!copyBytes(env, german, &text)) return 0;
+      TextStream in(text);
       if (!holder->engine.loadGerman(in, &error)) return 0;
+    }
+    if (bigram != nullptr) {
+      std::string text;
+      if (!copyBytes(env, bigram, &text)) return 0;
+      TextStream in(text);
+      holder->engine.loadBigrams(in, &error);
     }
 
     std::lock_guard<std::mutex> lock(g_mutex);

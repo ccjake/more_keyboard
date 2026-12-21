@@ -19,12 +19,18 @@ struct GermanHit {
 
 class GermanDict {
  public:
-  struct Entry {
+  struct Incoming {
     std::string word;
     std::uint64_t count = 0;
   };
 
-  void ingest(std::vector<Entry> extra);
+  struct Entry {
+    std::uint32_t textOff = 0;
+    std::uint32_t count = 0;
+    std::uint16_t textLen = 0;
+  };
+
+  void ingest(std::vector<Incoming> extra);
   void rebuild();
   std::uint64_t total() const { return total_; }
   bool empty() const { return entries_.empty(); }
@@ -36,10 +42,18 @@ class GermanDict {
   void collectKeys(std::vector<std::string>& keys) const;
 
  private:
+  // Breadth first, like PinyinDict: a node ends where the next one starts, and
+  // edge i leads to node i + 1.
+  struct NodeStart {
+    std::uint32_t edgeOff = 0;
+    std::uint32_t wordOff = 0;
+    std::uint32_t maxCount = 0;
+  };
+
   struct Node {
     std::uint32_t edgeOff = 0;
     std::uint32_t wordOff = 0;
-    std::uint64_t maxCount = 0;
+    std::uint32_t maxCount = 0;
     std::uint32_t edgeCount = 0;
     std::uint32_t wordCount = 0;
   };
@@ -49,11 +63,20 @@ class GermanDict {
     std::uint32_t child = 0;
   };
 
+  Node nodeAt(std::size_t i) const {
+    const NodeStart& a = nodes_[i];
+    const NodeStart& b = nodes_[i + 1];
+    return Node{a.edgeOff, a.wordOff, a.maxCount, b.edgeOff - a.edgeOff, b.wordOff - a.wordOff};
+  }
+  Edge edgeAt(std::uint32_t i) const { return Edge{edges_[i], i + 1}; }
+
   void topWords(int node, std::size_t k, std::vector<int>& out) const;
+  std::string_view wordAt(const Entry& e) const;
 
   std::vector<Entry> entries_;
-  std::vector<Node> nodes_;
-  std::vector<Edge> edges_;
+  std::string texts_;
+  std::vector<NodeStart> nodes_;  // one more than there are nodes
+  std::vector<std::uint32_t> edges_;  // letters
   std::vector<int> words_;
   std::uint64_t total_ = 0;
 };

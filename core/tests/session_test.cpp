@@ -343,6 +343,93 @@ void touch() {
   same(s.finish().commit, "你好", "finish begins with the selected one");
 }
 
+void previousWord() {
+  struct Ctx : CandidateSource {
+    std::map<std::string, std::vector<Candidate>> answers;
+    Context seen;
+    int contextCalls = 0;
+    std::vector<Candidate> query(std::string_view, std::size_t, Lang) override { return {}; }
+    std::vector<Candidate> query(std::string_view input, std::size_t, const Context& c) override {
+      ++contextCalls;
+      seen = c;
+      auto it = answers.find(std::string(input));
+      return it == answers.end() ? std::vector<Candidate>{} : it->second;
+    }
+  };
+  Ctx f;
+  f.answers["wenti"] = {zh("问题", 5)};
+  f.answers["geichu"] = {zh("给出", 6), zh("给处", 6)};
+  f.answers["g"] = {zh("个", 1)};
+  f.answers["nihao"] = {zh("你", 2)};
+  f.answers["hao"] = {zh("好", 3)};
+  f.answers["haus"] = {de("Haus", 4)};
+  f.answers["jintiantianqi"] = {zh("今天天气", 13)};
+  Session s(f);
+  auto key = [&](Key k, char32_t ch = 0) {
+    bool would = s.wouldHandle(k, ch);
+    KeyResult r = s.onKey(k, ch);
+    check(would == r.handled, "previous word: wouldHandle agrees");
+    return r;
+  };
+  auto type = [&](const std::u32string& text) {
+    for (char32_t c : text) key(c == U' ' ? Key::Space : Key::Char, c == U' ' ? 0 : c);
+  };
+  auto previousForG = [&]() {
+    type(U"g");
+    std::string p = f.seen.previous;
+    key(Key::Escape);
+    return p;
+  };
+
+  type(U"g");
+  check(f.contextCalls > 0, "the session asks with the context");
+  same(f.seen.previous, "", "nothing before the first word");
+  key(Key::Escape);
+
+  type(U"wenti ");
+  type(U"g");
+  same(f.seen.previous, "问题", "the word just taken is passed on");
+  check(f.seen.last == Lang::Chinese, "the language is passed on too");
+  key(Key::Escape);
+  same(previousForG(), "问题", "escape takes nothing, the word stays");
+
+  type(U"geichu");
+  key(Key::Char, U'2');
+  same(previousForG(), "给处", "a word taken with a digit");
+
+  type(U"nihao ");
+  same(f.seen.previous, "你", "the rest of the input is asked after the part taken");
+  key(Key::Escape);
+
+  type(U"jintiantianqi ");
+  same(previousForG(), "今天天气", "a sentence is passed as a whole");
+
+  type(U"wenti ");
+  key(Key::Char, U',');
+  same(previousForG(), "", "punctuation ends it");
+
+  type(U"wenti ");
+  type(U"haus ");
+  same(previousForG(), "", "a German word ends it");
+  check(f.seen.last == Lang::German, "German was last");
+
+  type(U"wenti ");
+  key(Key::Space);
+  same(previousForG(), "", "a space typed after it ends it");
+
+  type(U"wenti ");
+  key(Key::Enter);
+  same(previousForG(), "", "enter ends it");
+
+  type(U"wenti ");
+  key(Key::Backspace);
+  same(previousForG(), "", "backspace ends it");
+
+  type(U"wenti ");
+  s.reset();
+  same(previousForG(), "", "reset ends it");
+}
+
 }  // namespace
 
 int main() {
@@ -355,6 +442,7 @@ int main() {
   punctuation();
   badSource();
   realEngine();
+  previousWord();
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures == 0 ? 0 : 1;
 }

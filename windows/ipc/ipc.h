@@ -23,11 +23,13 @@ struct Request {
   Lang last = Lang::None;
   std::uint32_t limit = 0;
   std::string input;
+  std::string previous;
 };
 
 // Little endian, starts with a magic number and a version. The decoders accept
 // exactly what the encoders produce and reject everything else.
 Bytes encodeRequest(const Request& request);
+Bytes encodeOldRequest(const Request& request);
 bool decodeRequest(const Bytes& data, Request& out);
 Bytes encodeResponse(const std::vector<Candidate>& candidates);
 bool decodeResponse(const Bytes& data, std::vector<Candidate>& out);
@@ -69,6 +71,7 @@ class PipeSource : public CandidateSource {
   explicit PipeSource(std::wstring pipeName = defaultPipeName(), std::uint32_t timeoutMs = 100);
   ~PipeSource() override;
   std::vector<Candidate> query(std::string_view input, std::size_t limit, Lang last) override;
+  std::vector<Candidate> query(std::string_view input, std::size_t limit, const Context& context) override;
   void learn(const std::vector<WordKey>& keys);
   bool remove(const WordKey& key);
   bool openSettings();

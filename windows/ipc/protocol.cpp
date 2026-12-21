@@ -18,6 +18,7 @@ constexpr std::uint8_t kKindWordsResult = 4;
 constexpr std::uint8_t kKindSettings = 5;
 constexpr std::uint8_t kKindPrefsRequest = 6;
 constexpr std::uint8_t kKindPrefs = 7;
+constexpr std::uint8_t kKindRequestContext = 8;
 constexpr std::uint32_t kMaxInput = 1024;
 constexpr std::uint32_t kMaxLimit = 100;
 constexpr std::uint32_t kMaxCandidates = 100;
@@ -188,31 +189,54 @@ void putWordKey(Bytes& out, const WordKey& key) {
 
 }  // namespace
 
-Bytes encodeRequest(const Request& request) {
-  Bytes out;
+void putInput(Bytes& out, const std::string& input) {
   const std::uint32_t inputLen =
-      request.input.size() > (std::numeric_limits<std::uint32_t>::max)()
+      input.size() > (std::numeric_limits<std::uint32_t>::max)()
           ? (std::numeric_limits<std::uint32_t>::max)()
-          : static_cast<std::uint32_t>(request.input.size());
-  out.reserve(kRequestHeader + inputLen);
+          : static_cast<std::uint32_t>(input.size());
+  putU32(out, inputLen);
+  if (inputLen == input.size()) {
+    putBytes(out, input);
+  } else {
+    out.insert(out.end(), input.begin(), input.begin() + inputLen);
+  }
+}
+
+std::string usablePrevious(const std::string& previous) {
+  if (previous.size() > 64 || !validUtf8(previous)) return {};
+  return previous;
+}
+
+Bytes encodeRequestKind(const Request& request, std::uint8_t kind, bool withPrevious) {
+  Bytes out;
+  out.reserve(kRequestHeader + request.input.size() + request.previous.size() + 8);
   putU32(out, kMagic);
   putU16(out, kVersion);
-  putU8(out, kKindRequest);
+  putU8(out, kind);
   putU8(out, static_cast<std::uint8_t>(request.last));
   putU32(out, request.limit);
-  putU32(out, inputLen);
-  if (inputLen == request.input.size()) {
-    putBytes(out, request.input);
-  } else {
-    out.insert(out.end(), request.input.begin(), request.input.begin() + inputLen);
-  }
+  putInput(out, request.input);
+  if (withPrevious) putInput(out, usablePrevious(request.previous));
   return out;
+}
+
+Bytes encodeRequest(const Request& request) {
+  return encodeRequestKind(request, kKindRequestContext, true);
+}
+
+Bytes encodeOldRequest(const Request& request) {
+  return encodeRequestKind(request, kKindRequest, false);
 }
 
 bool decodeRequest(const Bytes& data, Request& out) {
   if (data.size() > kMaxMessage) return false;
   Reader r{data.data(), data.size(), 0};
-  if (!readHeader(r, kKindRequest)) return false;
+  std::uint32_t magic = 0;
+  std::uint16_t version = 0;
+  std::uint8_t kind = 0;
+  if (!r.getU32(magic) || !r.getU16(version) || !r.getU8(kind)) return false;
+  if (magic != kMagic || version != kVersion) return false;
+  if (kind != kKindRequest && kind != kKindRequestContext) return false;
   std::uint8_t last = 0;
   std::uint32_t limit = 0;
   std::uint32_t inputLen = 0;
@@ -225,6 +249,11 @@ bool decodeRequest(const Bytes& data, Request& out) {
   parsed.last = lang;
   parsed.limit = limit;
   if (!r.getString(inputLen, parsed.input)) return false;
+  if (kind == kKindRequestContext) {
+    std::uint32_t prevLen = 0;
+    if (!r.getU32(prevLen)) return false;
+    if (!r.getString(prevLen, parsed.previous)) return false;
+  }
   if (!r.done()) return false;
   out = std::move(parsed);
   return true;

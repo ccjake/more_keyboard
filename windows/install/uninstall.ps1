@@ -26,7 +26,7 @@ if ([Threading.EventWaitHandle]::TryOpenExisting('Local\more_keyboard.stop', [re
 
 # Only files that install.ps1 put there.
 $left = @()
-$known = 'dict\pinyin.tsv', 'dict\german.tsv', 'dict\README.md', 'mk_server.exe', 'more_keyboard.dll'
+$known = 'dict\pinyin.tsv', 'dict\german.tsv', 'dict\bigram.tsv', 'dict\README.md', 'mk_server.exe', 'more_keyboard.dll'
 $paths = @($known | ForEach-Object { Join-Path $target $_ }) +
          @(Get-ChildItem -LiteralPath $target -Filter 'more_keyboard.dll.*.old' | ForEach-Object FullName)
 foreach ($path in $paths) {

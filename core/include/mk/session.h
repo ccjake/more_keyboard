@@ -16,6 +16,10 @@ class CandidateSource {
   virtual ~CandidateSource() = default;
   // An empty result means "not available"; it must not throw.
   virtual std::vector<Candidate> query(std::string_view input, std::size_t limit, Lang last) = 0;
+  // Default: the older query, with the language from the context.
+  virtual std::vector<Candidate> query(std::string_view input, std::size_t limit, const Context& context) {
+    return query(input, limit, context.last);
+  }
 };
 
 enum class Key {
@@ -105,6 +109,7 @@ class Session {
   std::vector<Candidate> candidates_;
   std::size_t selected_ = 0;  // in candidates_
   Lang last_ = Lang::None;
+  std::string previous_;  // last committed Chinese candidate, or empty
   bool afterDigit_ = false;
   bool pageKeys_ = false;
   bool englishPunct_ = false;

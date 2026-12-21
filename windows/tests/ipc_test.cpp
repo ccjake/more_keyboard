@@ -265,6 +265,48 @@ void prefsThroughThePipe() {
   check(!none.prefs(got), "no server: false");
 }
 
+void previousWordThroughThePipe() {
+  Request q{Lang::Chinese, 9, "geichu", "问题"};
+  Bytes data = encodeRequest(q);
+  Request back;
+  check(decodeRequest(data, back) && back.previous == "问题" && back.input == "geichu" &&
+            back.last == Lang::Chinese && back.limit == 9,
+        "previous word round trip");
+  bool cut = false;
+  for (std::size_t n = 0; n < data.size(); ++n) cut |= decodeRequest(Bytes(data.begin(), data.begin() + n), back);
+  check(!cut, "truncated request with a previous word");
+  Bytes longer = data;
+  longer.push_back(0);
+  check(!decodeRequest(longer, back), "extra byte after the previous word");
+  q.previous = std::string(65, 'x');
+  check(decodeRequest(encodeRequest(q), back) && back.previous.empty(), "a previous word over 64 bytes is dropped");
+
+  // Input methods still running with the old DLL send the old request.
+  Request old{Lang::German, 7, "haus", "ignored"};
+  back = Request{};
+  check(decodeRequest(encodeOldRequest(old), back) && back.input == "haus" && back.limit == 7 &&
+            back.last == Lang::German && back.previous.empty(),
+        "the old request still decodes, without a previous word");
+
+  const std::wstring name = testName(L"previous");
+  Engine e, reference;
+  for (Engine* x : {&e, &reference}) {
+    std::istringstream zh("给出\tgei chu\t100\n给处\tgei chu\t90\n问题\twen ti\t100\n衣服\tyi fu\t100\n");
+    std::istringstream bi("衣服\t给处\t50\n");
+    check(x->loadPinyin(zh) && x->loadBigrams(bi), "engine with bigrams loads");
+  }
+  PipeServer server(e, name);
+  check(server.start(), "server starts");
+  PipeSource client(name, 2000);
+  const Context after{Lang::Chinese, "衣服"};
+  auto r = client.query("geichu", 9, after);
+  check(!r.empty() && r[0].text == "给处", "the previous word reaches the engine");
+  check(equal(r, reference.query("geichu", 9, after)), "same answer as the engine itself");
+  r = client.query("geichu", 9, Lang::Chinese);
+  check(!r.empty() && r[0].text == "给出", "without a previous word as before");
+  server.stop();
+}
+
 void roundTrip() {
   const std::wstring name = testName(L"a");
   Engine e, reference;
@@ -394,6 +436,7 @@ int main() {
   wordsThroughThePipe();
   settingsThroughThePipe();
   prefsThroughThePipe();
+  previousWordThroughThePipe();
   check(defaultPipeName().rfind(L"\\\\.\\pipe\\more_keyboard.", 0) == 0, "default name");
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures == 0 ? 0 : 1;

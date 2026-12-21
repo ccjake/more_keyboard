@@ -12,6 +12,12 @@ namespace mk {
 
 enum class Lang { None, Chinese, German, Raw };
 
+// The text committed before the input, for ranking. Empty: no context.
+struct Context {
+  Lang last = Lang::None;
+  std::string previous;  // the last committed Chinese word, or empty
+};
+
 // A word as the user dictionary knows it.
 struct WordKey {
   Lang lang = Lang::None;  // Chinese or German (a word typed as it is counts as German)
@@ -55,6 +61,12 @@ class Engine {
   // One entry per line: word <TAB> count. Same rules as loadPinyin.
   bool loadGerman(std::istream& in, std::string* error = nullptr);
 
+  // One pair per line: first <TAB> second <TAB> weight. The weight is how many times
+  // more often than chance the words are neighbours, in tenths. Same rules as
+  // loadPinyin. A pair whose words are not in the pinyin dictionary is skipped.
+  // Call it after loadPinyin, which drops the pairs loaded before.
+  bool loadBigrams(std::istream& in, std::string* error = nullptr);
+
   // Language of the text committed last. It shifts the order of candidates
   // when the input is a good match in both languages.
   void setLastLang(Lang lang);
@@ -65,7 +77,9 @@ class Engine {
   void setUserWords(const UserWords& words);
 
   // Best candidates first, at most `limit`, with no duplicate texts.
+  // The old query means Context{last set by setLastLang, ""}.
   std::vector<Candidate> query(std::string_view input, std::size_t limit = 9) const;
+  std::vector<Candidate> query(std::string_view input, std::size_t limit, const Context& context) const;
 
  private:
   struct Impl;

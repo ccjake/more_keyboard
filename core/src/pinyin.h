@@ -1,10 +1,13 @@
 #pragma once
 
+#include "bigrams.h"
 #include "utf8.h"
 
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace mk {
@@ -29,25 +32,40 @@ class PinyinDict {
     std::uint64_t count = 0;
   };
 
-  void ingest(std::vector<Incoming> extra);
+  // Adds one word; rebuild() merges the same word given twice.
+  void add(std::string_view text, const std::vector<std::string>& syllables, std::uint64_t count);
+  void ingest(const std::vector<Incoming>& extra);
   void rebuild();
   std::uint64_t total() const { return total_; }
   bool empty() const { return entries_.empty(); }
 
   void query(const std::vector<Unit>& units, std::size_t inputSize, std::size_t limit,
-             std::vector<ChineseHit>& out) const;
+             std::vector<ChineseHit>& out, const Bigrams* bigrams = nullptr,
+             int previousWord = -1) const;
 
   static bool parseSyllables(std::string_view field, std::vector<std::string>& out);
 
   std::string codeOf(int entry) const;
   void collectKeys(std::vector<std::string>& keys) const;
+  // Representative entry index of this text, or -1. Same text shares one id.
+  int wordId(std::string_view text) const;
+  std::size_t entryCount() const { return entries_.size(); }
+  std::string_view textOf(int entry) const;
 
  private:
   struct Entry {
-    std::string text;
+    std::uint32_t textOff = 0;
+    std::uint32_t count = 0;
     std::uint32_t sylOff = 0;
-    std::uint64_t count = 0;
     std::uint16_t sylCount = 0;
+    std::uint16_t textLen = 0;
+  };
+
+  // Nodes are stored breadth first, so the edges and words of a node end where
+  // those of the next node start, and edge i leads to node i + 1.
+  struct NodeStart {
+    std::uint32_t edgeOff = 0;
+    std::uint32_t wordOff = 0;
   };
 
   struct Node {
@@ -61,6 +79,13 @@ class PinyinDict {
     std::uint16_t syl = 0;
     std::uint32_t child = 0;
   };
+
+  Node nodeAt(std::size_t i) const {
+    const NodeStart& a = nodes_[i];
+    const NodeStart& b = nodes_[i + 1];
+    return Node{a.edgeOff, a.wordOff, b.edgeOff - a.edgeOff, b.wordOff - a.wordOff};
+  }
+  Edge edgeAt(std::uint32_t i) const { return Edge{edges_[i], i + 1}; }
 
   struct SylMatch {
     std::uint16_t id = 0;
@@ -76,6 +101,7 @@ class PinyinDict {
   };
 
   int childOf(int node, std::uint16_t syl) const;
+  void buildTextIndex();
   void collectFrom(const std::vector<Unit>& units, std::size_t start, bool allowIncomplete,
                    const std::vector<std::vector<SylMatch>>& complete,
                    const std::vector<std::vector<SylMatch>>& swapped,
@@ -84,13 +110,16 @@ class PinyinDict {
   std::size_t consumedBytes(const std::vector<Unit>& units, std::size_t endUnit,
                             std::size_t inputSize) const;
   std::vector<Entry> entries_;
+  std::string texts_;
+  std::vector<std::uint32_t> textIndex_;  // one entry per distinct text, sorted by text
   std::vector<std::uint16_t> entrySyls_;
   std::vector<std::string> syllables_;
+  std::unordered_map<std::string, std::uint16_t> sylIds_;
   std::vector<std::uint8_t> sylLetters_;
   std::vector<std::uint8_t> sylLen_;
   std::vector<std::uint32_t> sylOff_;
-  std::vector<Node> nodes_;
-  std::vector<Edge> edges_;
+  std::vector<NodeStart> nodes_;  // one more than there are nodes
+  std::vector<std::uint16_t> edges_;  // syllable ids
   std::vector<int> words_;
   std::uint64_t total_ = 0;
 };

@@ -66,6 +66,16 @@ bool loadDictionaries(mk::Engine& engine, const std::wstring& folder) {
     std::ifstream in(joinPath(folder, L"german.tsv").c_str(), std::ios::binary);
     if (!in || !engine.loadGerman(in, nullptr)) return false;
   }
+  {
+    std::ifstream in(joinPath(folder, L"bigram.tsv").c_str(), std::ios::binary);
+    if (in) {
+      std::string error;
+      if (!engine.loadBigrams(in, &error)) {
+        const std::string msg = "bigram.tsv: " + error + "\n";
+        OutputDebugStringA(msg.c_str());
+      }
+    }
+  }
   return true;
 }
 

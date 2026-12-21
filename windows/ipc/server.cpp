@@ -311,8 +311,8 @@ struct PipeServer::Impl {
     conn->in.resize(bytes);
     Request req;
     if (decodeRequest(conn->in, req)) {
-      engine.setLastLang(req.last);
-      const std::vector<Candidate> cands = engine.query(req.input, req.limit);
+      const std::vector<Candidate> cands =
+          engine.query(req.input, req.limit, Context{req.last, req.previous});
       conn->out = encodeResponse(cands);
       if (conn->out.empty() || conn->out.size() > kMaxMessage || !startWrite(conn)) drop(conn);
       return;
