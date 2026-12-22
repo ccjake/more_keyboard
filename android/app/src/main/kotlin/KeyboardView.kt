@@ -1392,6 +1392,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         val before = touched
         touched = key
         if (key.special == Special.Modifier) beginModifierHold()
+        key.withModifier = modifierHold && key.special != Special.Modifier
         if (modifierHold && isSelectKey(key)) {
             selectKey = key
             selectMoved = false
@@ -1514,12 +1515,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     internal fun actionFor(letter: Char): ModifierAction? = actionsByLetter[letter]
 
     internal fun onKeyTap(key: KeyView) {
-        if (modifierHold) {
+        if (key.withModifier) {
             if (key.kind == Kind.Letter) {
                 when (val action = actionsByLetter[key.letter]) {
                     ModifierAction.Command(Shortcut.Select) -> {
                         // A tap latches selecting; holding it while moving needs no latch.
-                        if (!selectMoved) selectLatched = !selectLatched
+                        if (modifierHold && !selectMoved) selectLatched = !selectLatched
                         selectMoved = false
                         refreshKeyLooks(this)
                     }
@@ -1566,13 +1567,13 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     }
 
     internal fun onKeySymbol(key: KeyView) {
-        if (modifierHold) return
+        if (key.withModifier) return
         if (key.symbol.isEmpty()) return
         listener?.onCodePoint(key.symbol.codePointAt(0))
     }
 
     internal fun onKeyLongPress(key: KeyView): Boolean {
-        if (modifierHold) return false
+        if (key.withModifier) return false
         if (key.kind == Kind.Letter) {
             val extra = longPressLetter(key.letter)
             if (extra != null) {
@@ -1675,6 +1676,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         var wideRight = false
         var numberPad = false
 
+        /**
+         * Pressed while the modifier was held: until its release this key is a function key, whichever
+         * of the two is let go first. A letter typed after a selection would replace it.
+         */
+        var withModifier = false
+
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -1690,7 +1697,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
         private val longPress = Runnable {
             val owner = owner ?: return@Runnable
-            if (!pressedInside || swipeArmed || owner.isModifierHold()) return@Runnable
+            if (!pressedInside || swipeArmed || withModifier) return@Runnable
             if (special == Special.Backspace) {
                 repeating = true
                 longFired = true
@@ -1705,7 +1712,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         private val repeatBackspace = object : Runnable {
             override fun run() {
                 val owner = owner ?: return
-                if (!repeating || !pressedInside || swipeArmed || owner.isModifierHold()) return
+                if (!repeating || !pressedInside || swipeArmed || withModifier) return
                 owner.listener?.onBackspace()
                 keyHandler.postDelayed(this, BACKSPACE_REPEAT_MS)
             }
@@ -1890,7 +1897,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     }
                     if (armed) {
                         if (special == Special.Backspace) {
-                            if (owner?.isModifierHold() != true) owner?.listener?.onDeleteBefore()
+                            if (!withModifier) owner?.listener?.onDeleteBefore()
                         } else {
                             owner?.onKeySymbol(this)
                         }

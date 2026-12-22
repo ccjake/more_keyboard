@@ -828,6 +828,69 @@ class KeyboardTest {
         assertNotNull("letters again", key("p"))
     }
 
+    /** Modifier and [name] go down in this order; the modifier is let go first, [name] after [hold] ms. */
+    private fun modifierLetGoFirst(name: String, hold: Long) {
+        val shift = find("修饰键").let { Rect(it.left, it.top + 4, it.right, it.top + 4) }
+        val down = SystemClock.uptimeMillis()
+        touch(down, MotionEvent.ACTION_DOWN, shift)
+        SystemClock.sleep(400)
+        val other = find(name)
+        touch(down, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), shift, other)
+        SystemClock.sleep(50)
+        touch(down, MotionEvent.ACTION_POINTER_UP, shift, other)
+        SystemClock.sleep(hold)
+        // What is left is the finger with id 1.
+        val properties = arrayOf(MotionEvent.PointerProperties().apply { id = 1; toolType = MotionEvent.TOOL_TYPE_FINGER })
+        val coords = arrayOf(
+            MotionEvent.PointerCoords().apply { x = other.exactCenterX(); y = other.exactCenterY(); pressure = 1f; size = 1f },
+        )
+        val up = MotionEvent.obtain(
+            down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, 1, properties, coords, 0, 0, 1f, 1f, 0, 0,
+            InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
+        assertTrue(automation.injectInputEvent(up, true))
+        up.recycle()
+        SystemClock.sleep(400)
+    }
+
+    @Test
+    fun selectKeyLetGoAfterTheModifierTypesNothing() {
+        set("hallo welt")
+        instrumentation.runOnMainSync { first.setSelection(0, 5) }
+        SystemClock.sleep(300)
+        modifierLetGoFirst("选择", 100)
+        assertEquals("hallo welt", text(first))
+        assertEquals(0 to 5, selection())
+        modifierLetGoFirst("选择", 900)  // long enough for a long press
+        assertEquals("hallo welt", text(first))
+        assertEquals(0 to 5, selection())
+    }
+
+    @Test
+    fun shortcutLetGoAfterTheModifierStillWorks() {
+        copy("ab")
+        set("x")
+        modifierLetGoFirst("粘贴", 100)
+        expect("xab")
+    }
+
+    @Test
+    fun letterPressedBeforeTheModifierIsTyped() {
+        set("")
+        val letter = find("v")
+        val shift = find("修饰键")
+        val down = SystemClock.uptimeMillis()
+        touch(down, MotionEvent.ACTION_DOWN, letter)
+        SystemClock.sleep(50)
+        touch(down, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), letter, shift)
+        SystemClock.sleep(50)
+        touch(down, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), letter, shift)
+        SystemClock.sleep(50)
+        touch(down, MotionEvent.ACTION_UP, letter)
+        SystemClock.sleep(300)
+        assertEquals("v", text(first).lowercase())
+    }
+
     @Test
     fun modifierCursorStaysInTheField() {
         // Arrow keys on the last line would move the focus to the field below.
