@@ -1,6 +1,7 @@
 // A device for tests with Android: mk_sync_peer <folder> [port]. Listens on
 // 127.0.0.1, accepts every pairing and answers every text. Learned words: it
-// starts with "Windowswort", and answers the word 躺平 with "Zurück". Not a test itself.
+// starts with "Windowswort", and answers the word 躺平 with "Zurück". Every line of its
+// input is copied. Not a test itself.
 #include "crypto_cng.h"
 #include "device_store.h"
 #include "sync_node.h"
@@ -14,6 +15,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <thread>
 
 int wmain(int argc, wchar_t** argv) {
   if (argc < 2) return 2;
@@ -41,6 +43,9 @@ int wmain(int argc, wchar_t** argv) {
   words.setListener([&] { node->wordsChanged(); });
   if (!node->start("127.0.0.1", static_cast<std::uint16_t>(argc > 2 ? _wtoi(argv[2]) : 0))) return 1;
   std::cout << "port " << node->port() << std::endl;
+  std::thread([&] {
+    for (std::string line; std::getline(std::cin, line);) node->localText(line, false);
+  }).detach();
   bool answered = false;
   for (int i = 0;; ++i) {
     if (i % 300 == 0) node->allowPairing(true);  // ends by itself after two minutes

@@ -923,11 +923,13 @@ bool ClipboardGate::onLocal(std::string_view text, bool sensitive, std::vector<s
   try {
     if (sensitive) {
       current_.clear();
+      local_ = false;
       missed_.clear();
       return false;
     }
     if (!usableText(text) || text == current_) return false;
     current_.assign(text.begin(), text.end());
+    local_ = true;
     missed_ = std::move(missed);
     return true;
   } catch (...) {
@@ -940,6 +942,7 @@ bool ClipboardGate::onRemote(std::string_view text) {
   try {
     if (!usableText(text) || text == current_) return false;
     current_.assign(text.begin(), text.end());
+    local_ = false;
     missed_.clear();
     return true;
   } catch (...) {
@@ -957,6 +960,17 @@ std::string ClipboardGate::catchUp(const std::string& peer) {
   } catch (...) {
   }
   return {};
+}
+
+void ClipboardGate::lost(const std::string& peer) {
+  try {
+    if (!local_ || current_.empty() || peer.empty()) return;
+    for (const auto& id : missed_) {
+      if (id == peer) return;
+    }
+    missed_.push_back(peer);
+  } catch (...) {
+  }
 }
 
 }  // namespace mk::sync

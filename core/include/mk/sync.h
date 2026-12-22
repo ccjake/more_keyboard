@@ -132,9 +132,13 @@ class ClipboardGate {
   // `peer` was away, still the newest; send it. Only once, and only for the newest copy:
   // a newer copy here, a sensitive one or a text from another device cancels it.
   std::string catchUp(const std::string& peer);
+  // A connection ended so soon after a text went to `peer` that nobody knows whether it
+  // arrived. If the newest text is a local copy, catchUp gives it to `peer` again.
+  void lost(const std::string& peer);
 
  private:
   std::string current_;  // what both clipboards hold, as far as known
+  bool local_ = false;   // current_ was copied here
   std::vector<std::string> missed_;  // members that have not got current_, a local copy
 };
 

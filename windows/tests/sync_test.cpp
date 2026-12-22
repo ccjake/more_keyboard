@@ -457,6 +457,19 @@ void gate() {
         "a sensitive copy is never caught up, nor the one before it");
   check(c.onLocal("drei", false, {"p"}) && !c.onRemote("drei") && c.catchUp("p") == "drei",
         "the same text back from another device keeps it");
+
+  // The connection ended just after the text was sent: nobody knows whether it arrived.
+  c.onLocal("vier", false, {});
+  check(c.catchUp("p").empty(), "p was connected");
+  c.lost("p");
+  c.lost("p");
+  check(c.catchUp("p") == "vier" && c.catchUp("p").empty(), "it is sent once more");
+  check(c.onRemote("fremd"), "a text from another device");
+  c.lost("p");
+  check(c.catchUp("p").empty(), "a text from another device is not sent back");
+  c.onLocal("geheim", true, {});
+  c.lost("p");
+  check(c.catchUp("p").empty(), "nor anything after a sensitive copy");
 }
 
 std::string id(int n) {

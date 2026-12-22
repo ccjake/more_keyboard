@@ -59,7 +59,10 @@ object ClipboardSync {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            main.post { requestRefresh(false) }
+            main.post {
+                node?.networkChanged()
+                requestRefresh(false)
+            }
         }
 
         override fun onLost(network: Network) {

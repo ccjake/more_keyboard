@@ -4,16 +4,23 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.os.PersistableBundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -405,14 +412,109 @@ class SyncTest {
         assertEquals("once", listOf("vorher", "verpasst"), b.texts.toList())
         assertTrue("nothing comes back", a.texts.isEmpty())
 
+        // Sent less than a minute before the loss: it goes out again, for it may not have arrived.
+        // b took it because its node is a new one; a node that kept running ignores it.
         away { }
-        SystemClock.sleep(300)
-        assertEquals("nothing again without a new copy", 2, b.texts.size)
+        waitFor("the unsure copy") { b.texts.size == 3 }
+        assertEquals("verpasst", b.texts.last())
 
         away { a.node.localText("geheim", true) }
         SystemClock.sleep(300)
-        assertEquals("nothing sensitive", 2, b.texts.size)
+        assertEquals("nothing sensitive", 3, b.texts.size)
         b.node.stop()
+    }
+
+    /** With mk_sync_peer on the computer of the virtual phone. A script copies there when wlan_off appears. */
+    @Test
+    fun wlanOffAndOn() {
+        val port = InstrumentationRegistry.getArguments().getString("wlanPeerPort")?.toInt() ?: 0
+        assumeTrue("no peer", port != 0)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        fun shell(command: String) =
+            ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+                .use { it.readBytes() }
+        val a = Side("a")
+        assertTrue(a.node.start("0.0.0.0", 0))
+        val manager = instrumentation.targetContext.getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = a.node.networkChanged()
+        }
+        manager.registerDefaultNetworkCallback(callback)
+        try {
+            shell("svc data disable")
+            SystemClock.sleep(3000)
+            val pairing = a.node.pair("10.0.2.2", port)
+            waitFor("code") { a.codes.containsKey(pairing) }
+            a.node.answer(pairing, true)
+            waitFor("connection") { a.node.connected().size == 1 }
+            shell("svc wifi disable")
+            waitFor("loss") { a.node.connected().isEmpty() }
+            SystemClock.sleep(500)
+            a.texts.clear()
+            File(folder.parentFile, "wlan_off").writeText("")  // the script copies on the other side now
+            SystemClock.sleep(6000)
+            assertTrue("nothing arrives without a network", a.texts.isEmpty())
+            shell("svc wifi enable")
+            waitFor("the copy made meanwhile", 40000) { a.texts.isNotEmpty() }
+            SystemClock.sleep(500)
+            assertEquals(listOf("offline kopiert"), a.texts.toList())
+        } finally {
+            manager.unregisterNetworkCallback(callback)
+            shell("svc wifi enable")
+            shell("svc data enable")
+            File(folder.parentFile, "wlan_off").delete()
+        }
+    }
+
+    /** The network goes dead and nobody is told: the copy sent then is sent again later. */
+    @Test
+    fun copyIntoADeadNetwork() {
+        val a = Side("a").start()
+        val b = Side("b").start()
+        pair(a, b)
+        waitConnected(a, b)
+        b.node.stop()
+        waitFor("loss") { a.node.connected().isEmpty() }
+        b.start()
+        val dead = AtomicBoolean(false)
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val ends = CopyOnWriteArrayList<Socket>()
+            fun pump(from: Socket, to: Socket) = thread {
+                runCatching {
+                    val buffer = ByteArray(4096)
+                    while (true) {
+                        val n = from.getInputStream().read(buffer)
+                        if (n < 0) break
+                        if (dead.get()) continue
+                        to.getOutputStream().write(buffer, 0, n)
+                    }
+                }
+            }
+            thread {
+                runCatching {
+                    val one = server.accept()
+                    val two = Socket("127.0.0.1", b.node.port)
+                    ends += listOf(one, two)
+                    pump(one, two)
+                    pump(two, one)
+                }
+            }
+            a.node.deviceFound(FoundDevice(b.store.self, "127.0.0.1", server.localPort))
+            waitConnected(a, b)
+            SystemClock.sleep(200)
+            dead.set(true)
+            a.node.localText("ins Leere", false)
+            SystemClock.sleep(300)
+            assertTrue("a believes b is still there", b.id in a.node.connected() && b.texts.isEmpty())
+            ends[1].close()  // only b notices
+            waitFor("b alone") { b.node.connected().isEmpty() }
+            b.node.deviceFound(a.found())
+            b.node.networkChanged()
+            waitFor("the lost copy") { b.texts.toList() == listOf("ins Leere") }
+            SystemClock.sleep(200)
+            assertEquals("only once", 1, b.texts.size)
+            ends.forEach { it.close() }
+        }
     }
 
     @Test

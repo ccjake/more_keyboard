@@ -33,6 +33,11 @@ constexpr ULONGLONG kAllowPairingMs = 120000;
 constexpr ULONGLONG kLargerIdWaitMs = 3000;
 constexpr DWORD kKeepAliveMs = 30000;
 constexpr DWORD kKeepAliveIntervalMs = 5000;
+// An unanswered text ends the connection after kUnansweredSec. One sent within kUnsureMs of
+// the end may not have arrived (the phone left the WLAN) and is sent again. A proper
+// close proves nothing either: it can come from something in between.
+constexpr DWORD kUnansweredSec = 30;
+constexpr ULONGLONG kUnsureMs = 60000;
 constexpr int kBackoffSec[] = {2, 5, 15, 60};
 constexpr ULONGLONG kCloseWaitMs = 5000;
 constexpr std::size_t kMaxFound = 64;
@@ -75,6 +80,8 @@ void setNoDelayAndKeepAlive(SOCKET s) {
   alive.keepaliveinterval = kKeepAliveIntervalMs;
   DWORD bytes = 0;
   WSAIoctl(s, SIO_KEEPALIVE_VALS, &alive, sizeof(alive), nullptr, 0, &bytes, nullptr, nullptr);
+  DWORD unanswered = kUnansweredSec;
+  setsockopt(s, IPPROTO_TCP, TCP_MAXRT, reinterpret_cast<const char*>(&unanswered), sizeof(unanswered));
 }
 
 std::string ipv4ToString(const in_addr& addr) {
@@ -115,6 +122,7 @@ struct SyncNode::Impl {
     mk::sync::Bytes out;
     std::size_t outAt = 0;
     ULONGLONG deadline = 0;
+    ULONGLONG textAt = 0;  // when the last clipboard text was sent
     bool closing = false;
     bool closeLost = false;
     int protocol = mk::sync::kProtocolWords;
@@ -340,8 +348,14 @@ struct SyncNode::Impl {
     }
   }
 
+  void sendClip(Conn& conn, const std::string& text) {
+    conn.textAt = nowMs();
+    handleOutput(conn, conn.channel->sendText(text));
+  }
+
   void dropConn(Conn& conn, bool lost) {
     if (conn.closed) return;
+    if (conn.textAt != 0 && nowMs() - conn.textAt < kUnsureMs && isMember(conn.peerId)) gate.lost(conn.peerId);
     const bool wasReady = conn.ready;
     const std::string peerId = conn.peerId;
     const std::uint64_t pairingId = conn.pairingId;
@@ -568,7 +582,7 @@ struct SyncNode::Impl {
           if (!conn.closed && conn.channel) {  // what was copied here while it was away
             std::string missed = gate.catchUp(conn.peerId);
             if (!missed.empty()) {
-              handleOutput(conn, conn.channel->sendText(missed));
+              sendClip(conn, missed);
               wipeString(missed);
             }
           }
@@ -935,7 +949,7 @@ struct SyncNode::Impl {
         if (gate.onLocal(cmd.a, cmd.flag, std::move(missed))) {
           for (auto& slot : conns) {
             if (!slot || slot->closed || !slot->ready || !slot->channel) continue;
-            handleOutput(*slot, slot->channel->sendText(cmd.a));
+            sendClip(*slot, cmd.a);
           }
         }
         wipeString(cmd.a);

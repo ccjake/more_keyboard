@@ -53,5 +53,7 @@ internal object NativeSync {
     external fun onRemote(gate: Long, text: ByteArray): Boolean
     /** Empty, or the text copied here that [peer] missed while it was away. */
     external fun catchUp(gate: Long, peer: ByteArray): ByteArray
+    /** A connection to [peer] ended just after a text was sent: [catchUp] gives the text again. */
+    external fun lost(gate: Long, peer: ByteArray)
     external fun destroyGate(gate: Long)
 }

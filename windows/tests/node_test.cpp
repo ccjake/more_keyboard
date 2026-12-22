@@ -12,6 +12,7 @@
 #include "word_store.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <fstream>
 #include <functional>
@@ -21,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace mk::win;
@@ -215,6 +217,63 @@ SOCKET rawClient(std::uint16_t port) {
   return s;
 }
 
+// The way to a node through a network that can go dead: nothing arrives any more, and
+// neither side is told, as when a phone leaves the WLAN. For one connection.
+class DeadEnd {
+ public:
+  explicit DeadEnd(std::uint16_t to) : to_(to) {
+    listen_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in at{};
+    at.sin_family = AF_INET;
+    inet_pton(AF_INET, "127.0.0.1", &at.sin_addr);
+    int len = sizeof(at);
+    bind(listen_, reinterpret_cast<sockaddr*>(&at), sizeof(at));
+    listen(listen_, 1);
+    getsockname(listen_, reinterpret_cast<sockaddr*>(&at), &len);
+    port = ntohs(at.sin_port);
+    thread_ = std::thread([this] { run(); });
+  }
+  ~DeadEnd() {
+    end_ = true;
+    thread_.join();
+    closesocket(listen_);
+  }
+  std::uint16_t port = 0;
+  std::atomic<bool> dead{false};
+
+ private:
+  static bool readable(SOCKET s) {
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(s, &set);
+    timeval wait{0, 5000};
+    return select(0, &set, nullptr, nullptr, &wait) == 1;
+  }
+  void run() {
+    while (!end_ && !readable(listen_)) {
+    }
+    if (end_) return;
+    SOCKET ends[2] = {accept(listen_, nullptr, nullptr), rawClient(to_)};
+    bool open = true;
+    while (!end_) {
+      for (int i = 0; i < 2; ++i) {
+        if (!open || dead || !readable(ends[i])) continue;
+        char buf[4096];
+        const int n = recv(ends[i], buf, sizeof(buf), 0);
+        if (dead) break;  // it went dead while we waited
+        if (n > 0) send(ends[1 - i], buf, n, 0);
+        else open = false;
+      }
+      if (!open || dead) Sleep(5);
+    }
+    for (SOCKET s : ends) closesocket(s);
+  }
+  std::uint16_t to_;
+  SOCKET listen_ = INVALID_SOCKET;
+  std::atomic<bool> end_{false};
+  std::thread thread_;
+};
+
 // A file as it was written before there were groups.
 void writeOld(const std::wstring& path, char self, const std::vector<std::pair<char, int>>& peers) {
   std::string plain = std::string(1, 32) + std::string(32, self) + std::string("\x03\0Alt", 5) +
@@ -341,6 +400,28 @@ void nodes(mk::sync::Crypto& c) {
   check(waitFor([&] { return b.lastText() == "wieder da"; }), "text after the new connection");
   Sleep(100);
   check(b.textCount() == 1, "text arrives once");
+
+  // The network of b goes dead and a does not know yet. The copy goes nowhere.
+  b.node->stop();
+  waitFor([&] { return a.node->connected().empty(); });
+  check(b.start(), "node starts once more");
+  {
+    DeadEnd way(b.node->port());
+    a.node->deviceFound(b.id(), "127.0.0.1", way.port);
+    check(waitFor([&] { return a.connectedTo(b) && b.connectedTo(a); }, 8000), "connected through the other way");
+    Sleep(200);
+    b.forget();
+    way.dead = true;
+    a.node->localText("ins Leere", false);
+    Sleep(300);
+    check(a.connectedTo(b) && b.textCount() == 0, "a believes b is still there");
+    b.node->stop();
+    check(b.start(), "b is back");
+    b.node->deviceFound(a.id(), "127.0.0.1", a.node->port());
+    check(waitFor([&] { return b.lastText() == "ins Leere"; }, 8000), "the lost copy is sent again");
+    Sleep(200);
+    check(b.textCount() == 1 && a.connectedTo(b), "and only once");
+  }
   a.node->deviceFound(std::string(32, 'c'), "127.0.0.1", b.node->port());
   a.node->deviceFound("x", "nonsense", 0);
 

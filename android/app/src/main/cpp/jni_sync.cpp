@@ -472,6 +472,18 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Nativ
   }
 }
 
+extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_lost(JNIEnv* env, jclass,
+                                                                                    jlong gate, jbyteArray peer) {
+  try {
+    std::string id;
+    if (!fromJavaBytes(env, peer, id)) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    mk::sync::ClipboardGate* holder = findGate(gate);
+    if (holder != nullptr) holder->lost(id);
+  } catch (...) {
+  }
+}
+
 extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_destroyGate(JNIEnv*, jclass,
                                                                                           jlong gate) {
   try {

@@ -152,6 +152,11 @@ class SyncNode(
         post(Command.Found(found.device.id, found.address, found.port))
     }
 
+    /** Another network, or the same one again: attempts from before lead nowhere. */
+    fun networkChanged() {
+        post(Command.Network)
+    }
+
     fun remove(id: String) {
         post(Command.Remove(id))
     }
@@ -270,6 +275,7 @@ class SyncNode(
         class Found(val id: String, val address: String, val port: Int) : Command()
         class Remove(val id: String) : Command()
         object Leave : Command()
+        object Network : Command()
         class Local(val text: String, val sensitive: Boolean) : Command()
         object WordsChanged : Command()
         class SyncWords(val enabled: Boolean) : Command()
@@ -303,6 +309,7 @@ class SyncNode(
         var closed = false
         var pairedSaved = false
         var deadline = 0L
+        var textAt = 0L  // when the last clipboard text was sent
         var pending: ByteBuffer? = null
     }
 
@@ -415,12 +422,15 @@ class SyncNode(
 
         fun dropConn(conn: Conn, lost: Boolean) {
             if (conn.closed) return
+            val unsure = conn.textAt != 0L && now() - conn.textAt < UNSURE_MS
+            if (unsure && gate != 0L && isMember(conn.peerId)) NativeSync.lost(gate, utf8(conn.peerId))
             val wasReady = conn.ready
             val peerId = conn.peerId
             val pairingId = conn.pairingId
             val saved = conn.pairedSaved
             val silent = conn.native != 0L && NativeSync.silent(conn.native)
-            val outgoing = !conn.incoming
+            // Without a connection the silence says nothing about the other side.
+            val outgoing = !conn.incoming && conn.started
             val pairing = conn.pairing
             val protocol = conn.protocol
             conn.closed = true
@@ -530,8 +540,13 @@ class SyncNode(
             if (gate == 0L || conn.closed || !conn.ready || conn.native == 0L || conn.peerId.isEmpty()) return
             val text = NativeSync.catchUp(gate, utf8(conn.peerId))
             if (text.isEmpty()) return
-            handleOutput(conn, NativeSync.sendText(conn.native, text))
+            sendClip(conn, text)
             wipe(text)
+        }
+
+        fun sendClip(conn: Conn, text: ByteArray) {
+            conn.textAt = now()
+            handleOutput(conn, NativeSync.sendText(conn.native, text))
         }
 
         fun sendPendingToReady(except: Conn?) {
@@ -742,6 +757,7 @@ class SyncNode(
                     Os.setsockoptInt(it.fileDescriptor, OsConstants.IPPROTO_TCP, 4, 120)  // TCP_KEEPIDLE
                     Os.setsockoptInt(it.fileDescriptor, OsConstants.IPPROTO_TCP, 5, 10)  // TCP_KEEPINTVL
                     Os.setsockoptInt(it.fileDescriptor, OsConstants.IPPROTO_TCP, 6, 3)  // TCP_KEEPCNT
+                    Os.setsockoptInt(it.fileDescriptor, OsConstants.IPPROTO_TCP, 18, UNANSWERED_MS)  // TCP_USER_TIMEOUT
                 }
             } catch (_: Exception) {
             }
@@ -948,6 +964,15 @@ class SyncNode(
                         rememberStranger(command.id)
                     }
                 }
+                Command.Network -> {
+                    for (conn in conns.toList()) {
+                        if (!conn.closed && !conn.incoming && !conn.ready && !conn.pairing) dropConn(conn, false)
+                    }
+                    for (peer in peers) {
+                        peer.backoff = 0
+                        tryConnectPeer(sel, peer, true)
+                    }
+                }
                 is Command.Remove -> {
                     if (!store.remove(command.id)) return
                     words?.forget(command.id)
@@ -990,7 +1015,7 @@ class SyncNode(
                     if (gate != 0L && NativeSync.onLocal(gate, bytes, command.sensitive, utf8(missed))) {
                         for (conn in conns) {
                             if (conn.closed || !conn.ready || conn.native == 0L) continue
-                            handleOutput(conn, NativeSync.sendText(conn.native, bytes))
+                            sendClip(conn, bytes)
                         }
                     }
                     wipe(bytes)
@@ -1088,6 +1113,13 @@ class SyncNode(
         private const val PAIR_HANDSHAKE_MS = 10000L
         private const val CODE_WAIT_MS = 120000L
         private const val ALLOW_PAIRING_MS = 120000L
+        /**
+         * An unanswered text ends the connection after [UNANSWERED_MS]. One sent within
+         * [UNSURE_MS] of the end may not have arrived and is sent again. A proper
+         * close proves nothing either: it can come from something in between.
+         */
+        private const val UNANSWERED_MS = 30000
+        private const val UNSURE_MS = 60000L
         private const val LARGER_ID_WAIT_MS = 3000L
         private val BACKOFF = intArrayOf(2, 5, 15, 60)
 
