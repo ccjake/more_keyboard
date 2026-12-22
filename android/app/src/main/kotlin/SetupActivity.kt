@@ -6,46 +6,53 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.TextView
 
 class SetupActivity : Activity() {
-    private lateinit var enableStatus: TextView
-    private lateinit var chooseStatus: TextView
+    private lateinit var enableRow: LinearLayout
+    private lateinit var chooseRow: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        val root = LinearLayout(this)
-        root.orientation = LinearLayout.VERTICAL
-        root.setPadding(pad, pad, pad, pad)
-
-        enableStatus = statusView()
-        chooseStatus = statusView()
-        root.addView(stepButton(R.string.setup_enable) {
+        val ui = SettingsUi(this)
+        val root = ui.page()
+        root.addView(ui.section(getString(R.string.setup_steps)))
+        val steps = ui.card()
+        enableRow = ui.row(getString(R.string.setup_enable), null) {
             startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
-        })
-        root.addView(enableStatus)
-        root.addView(stepButton(R.string.setup_choose) {
+        }
+        chooseRow = ui.row(getString(R.string.setup_choose), null) {
             val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
             imm.showInputMethodPicker()
-        })
-        root.addView(chooseStatus)
+        }
+        ui.addRows(steps, enableRow, chooseRow)
+        root.addView(steps)
 
+        root.addView(ui.section(getString(R.string.setup_try_title)))
+        val tryCard = ui.card()
         val tryField = EditText(this)
         tryField.hint = getString(R.string.setup_try)
+        tryField.background = null
+        tryField.minHeight = ui.dp(56)
+        tryField.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8))
         tryField.layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
         )
-        root.addView(tryField)
+        tryCard.addView(tryField)
+        root.addView(tryCard)
 
-        root.addView(stepButton(R.string.setup_settings) {
-            startActivity(Intent(this, SettingsActivity::class.java))
-        })
+        root.addView(ui.section(""))
+        val more = ui.card()
+        ui.addRows(
+            more,
+            ui.row(getString(R.string.setup_settings), null) {
+                startActivity(Intent(this, SettingsActivity::class.java))
+            },
+        )
+        root.addView(more)
 
         val scroll = ScrollView(this)
         scroll.fitsSystemWindows = true  // edge to edge since Android 15
@@ -65,9 +72,10 @@ class SetupActivity : Activity() {
     }
 
     private fun refreshStatus() {
-        if (!::enableStatus.isInitialized) return
-        enableStatus.text = getString(if (isEnabled()) R.string.setup_done else R.string.setup_todo)
-        chooseStatus.text = getString(if (isChosen()) R.string.setup_done else R.string.setup_todo)
+        if (!::enableRow.isInitialized) return
+        val ui = SettingsUi(this)
+        ui.setValue(enableRow, getString(if (isEnabled()) R.string.setup_done else R.string.setup_todo))
+        ui.setValue(chooseRow, getString(if (isChosen()) R.string.setup_done else R.string.setup_todo))
     }
 
     private fun isEnabled(): Boolean {
@@ -84,19 +92,5 @@ class SetupActivity : Activity() {
     private fun isChosen(): Boolean {
         val current = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
         return current != null && current.startsWith("$packageName/")
-    }
-
-    private fun stepButton(label: Int, click: () -> Unit): Button {
-        val button = Button(this)
-        button.text = getString(label)
-        button.setOnClickListener { click() }
-        return button
-    }
-
-    private fun statusView(): TextView {
-        val view = TextView(this)
-        val pad = (8 * resources.displayMetrics.density).toInt()
-        view.setPadding(0, 0, 0, pad)
-        return view
     }
 }

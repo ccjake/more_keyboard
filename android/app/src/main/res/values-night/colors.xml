@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="page">#1F1F1F</color>
+    <color name="surface">#2B2B2B</color>
+    <color name="text">#F2F2F2</color>
+    <color name="secondary">#9A9A9A</color>
+    <color name="border">#454545</color>
+    <color name="control">#3A3A3A</color>
+    <color name="control_pressed">#484848</color>
+</resources>

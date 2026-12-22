@@ -176,6 +176,8 @@ class SettingsTest {
         KeyboardPrefs.setLanguage(context, CandidateLanguage.German, true)
         KeyboardPrefs.setLanguage(context, CandidateLanguage.English, false)
         openPage(SettingsActivity.PAGE_MAIN)
+        waitView("中文、德语")
+        openPage(SettingsActivity.PAGE_LANGUAGES)
         fun box(text: String) = waitView(text) as android.widget.CheckBox
         fun click(text: String) {
             val b = box(text)
@@ -198,7 +200,33 @@ class SettingsTest {
             Dictionaries.applyLanguages(context)
         }
         val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        openPage(SettingsActivity.PAGE_MAIN)
         waitView("版本 $version")
+        waitView("检查更新")
+    }
+
+    @Test
+    fun layoutPage() {
+        val stored = KeyboardPrefs.prefs(context)
+        stored.edit().putString(KeyboardPrefs.KEY_LAYOUT, KeyboardPrefs.LAYOUT_QWERTY).commit()
+        try {
+            openPage(SettingsActivity.PAGE_MAIN)
+            waitView("QWERTY")
+            val monitor = instrumentation.addMonitor(SettingsActivity::class.java.name, null, false)
+            val entry = waitView("键盘布局")
+            instrumentation.runOnMainSync { (entry.parent as View).performClick() }
+            val page = instrumentation.waitForMonitorWithTimeout(monitor, 5000) as SettingsActivity
+            instrumentation.removeMonitor(monitor)
+            assertEquals(SettingsActivity.PAGE_LAYOUT, page.intent.getStringExtra(SettingsActivity.EXTRA_PAGE))
+            instrumentation.runOnMainSync { page.finish() }
+            openPage(SettingsActivity.PAGE_LAYOUT)
+            val qwertz = waitView("QWERTZ")
+            instrumentation.runOnMainSync { qwertz.performClick() }
+            instrumentation.waitForIdleSync()
+            assertEquals(KeyboardPrefs.LAYOUT_QWERTZ, stored.getString(KeyboardPrefs.KEY_LAYOUT, null))
+        } finally {
+            stored.edit().putString(KeyboardPrefs.KEY_LAYOUT, KeyboardPrefs.LAYOUT_QWERTY).commit()
+        }
     }
 
     @Test
@@ -214,7 +242,8 @@ class SettingsTest {
         instrumentation.waitForIdleSync()
         instrumentation.removeMonitor(monitor)
         val second = instrumentation.addMonitor(SettingsActivity::class.java.name, null, false)
-        val entry = waitView("键盘高度：100%")
+        waitView("100%")
+        val entry = waitView("键盘高度")
         instrumentation.runOnMainSync { (entry.parent as View).performClick() }
         val height = instrumentation.waitForMonitorWithTimeout(second, 5000) as SettingsActivity
         assertEquals(SettingsActivity.PAGE_HEIGHT, height.intent.getStringExtra(SettingsActivity.EXTRA_PAGE))

@@ -52,8 +52,11 @@ class SettingsActivity : Activity() {
             setContentView(frame)
             return
         }
+        root.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(24))
         when (page) {
             PAGE_MODIFIER -> buildModifierPage(root)
+            PAGE_LANGUAGES -> buildLanguagePage(root)
+            PAGE_LAYOUT -> buildLayoutPage(root)
             else -> buildMainPage(root)
         }
         val scroll = ScrollView(this)
@@ -63,115 +66,108 @@ class SettingsActivity : Activity() {
         setContentView(scroll)
     }
 
-    private fun buildMainPage(root: LinearLayout) {
-        root.addView(heading(R.string.settings_keyboard, first = true))
-        val height = entry(getString(R.string.settings_height_title), PAGE_HEIGHT)
-        heightEntry = height
-        root.addView(height)
-        root.addView(entry(getString(R.string.settings_modifier_title), PAGE_MODIFIER))
-        root.addView(englishPunctRow())
-        root.addView(languageBlock())
+    private val ui by lazy { SettingsUi(this) }
+    private var layoutEntry: LinearLayout? = null
+    private var languageEntry: LinearLayout? = null
 
-        root.addView(heading(R.string.setup_layout))
+    private fun buildMainPage(root: LinearLayout) {
+        root.addView(ui.section(getString(R.string.settings_keyboard)))
+        val keyboard = ui.card()
+        val height = ui.row(getString(R.string.settings_height_title), null) { open(PAGE_HEIGHT) }
+        heightEntry = height
+        val layout = ui.row(getString(R.string.setup_layout), null) { open(PAGE_LAYOUT) }
+        layoutEntry = layout
+        ui.addRows(
+            keyboard,
+            height,
+            layout,
+            ui.row(getString(R.string.settings_modifier_title), null) { open(PAGE_MODIFIER) },
+        )
+        root.addView(keyboard)
+
+        root.addView(ui.section(getString(R.string.settings_typing)))
+        val typing = ui.card()
+        val languages = ui.row(getString(R.string.settings_candidate_languages), null) { open(PAGE_LANGUAGES) }
+        languageEntry = languages
+        val toggle = Switch(this)
+        toggle.isChecked = KeyboardPrefs.englishPunct(this)
+        englishPunctSwitch = toggle
+        val punct = ui.switchRow(
+            getString(R.string.settings_english_punct),
+            getString(R.string.settings_english_punct_note),
+            toggle,
+        ) {
+            val on = !KeyboardPrefs.englishPunct(this)
+            KeyboardPrefs.setEnglishPunct(this, on)
+            toggle.isChecked = on
+        }
+        ui.addRows(typing, languages, punct)
+        root.addView(typing)
+
+        root.addView(ui.section(getString(R.string.settings_group)))
+        val group = ui.card()
+        ui.addRows(
+            group,
+            ui.row(getString(R.string.settings_group_open), null) {
+                startActivity(Intent(this, SyncActivity::class.java))
+            },
+        )
+        root.addView(group)
+
+        root.addView(ui.section(getString(R.string.settings_about)))
+        @Suppress("DEPRECATION")
+        val versionName = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        val about = ui.card()
+        val version = ui.row(getString(R.string.settings_version, versionName), getString(R.string.update_check)) {
+            checkForUpdate(versionName)
+        }
+        val line = ui.note(getString(R.string.settings_about_line))
+        line.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+        ui.addRows(about, version, line)
+        root.addView(about)
+    }
+
+    private fun open(target: String) {
+        startActivity(Intent(this, SettingsActivity::class.java).putExtra(EXTRA_PAGE, target))
+    }
+
+    /** Candidate languages: three boxes in a card, and a note. */
+    private fun buildLanguagePage(root: LinearLayout) {
+        title = getString(R.string.settings_candidate_languages)
+        root.addView(ui.section(getString(R.string.settings_candidate_languages_note)))
+        val card = ui.card()
+        langZh = languageBox(R.string.settings_lang_zh, CandidateLanguage.Chinese)
+        langDe = languageBox(R.string.settings_lang_de, CandidateLanguage.German)
+        langEn = languageBox(R.string.settings_lang_en, CandidateLanguage.English)
+        ui.addRows(card, langZh!!, langDe!!, langEn!!)
+        root.addView(card)
+        refreshLanguageBoxes()
+    }
+
+    private fun buildLayoutPage(root: LinearLayout) {
+        title = getString(R.string.setup_layout)
+        root.addView(ui.section(getString(R.string.settings_layout_note)))
         val stored = KeyboardPrefs.prefs(this)
         val group = RadioGroup(this)
-        val qwerty = RadioButton(this)
+        group.background = ui.card().background
+        val qwerty = ui.choice(RadioButton(this), getString(R.string.setup_qwerty))
         qwerty.id = ID_QWERTY
-        qwerty.text = getString(R.string.setup_qwerty)
-        val qwertz = RadioButton(this)
+        val qwertz = ui.choice(RadioButton(this), getString(R.string.setup_qwertz))
         qwertz.id = ID_QWERTZ
-        qwertz.text = getString(R.string.setup_qwertz)
         group.addView(qwerty)
         group.addView(qwertz)
         val qwertzOn = stored.getString(KeyboardPrefs.KEY_LAYOUT, KeyboardPrefs.LAYOUT_QWERTY) ==
             KeyboardPrefs.LAYOUT_QWERTZ
         if (qwertzOn) qwertz.isChecked = true else qwerty.isChecked = true
         group.setOnCheckedChangeListener { _, checkedId ->
-            val value = if (checkedId == ID_QWERTZ) {
-                KeyboardPrefs.LAYOUT_QWERTZ
-            } else {
-                KeyboardPrefs.LAYOUT_QWERTY
-            }
+            val value = if (checkedId == ID_QWERTZ) KeyboardPrefs.LAYOUT_QWERTZ else KeyboardPrefs.LAYOUT_QWERTY
             stored.edit().putString(KeyboardPrefs.KEY_LAYOUT, value).apply()
         }
         root.addView(group)
-
-        root.addView(heading(R.string.settings_group))
-        val sync = Button(this)
-        sync.text = getString(R.string.settings_group_open)
-        sync.setOnClickListener { startActivity(Intent(this, SyncActivity::class.java)) }
-        root.addView(sync)
-
-        root.addView(heading(R.string.settings_about))
-        @Suppress("DEPRECATION")
-        val versionName = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
-        val version = TextView(this)
-        version.text = getString(R.string.settings_version, versionName)
-        version.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        val versionColor = TypedValue()
-        theme.resolveAttribute(android.R.attr.textColorPrimary, versionColor, true)
-        if (versionColor.resourceId != 0) {
-            version.setTextColor(getColorStateList(versionColor.resourceId))
-        } else {
-            version.setTextColor(versionColor.data)
-        }
-        root.addView(version)
-        val about = TextView(this)
-        about.text = getString(R.string.settings_about_line)
-        about.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        val aboutColor = TypedValue()
-        theme.resolveAttribute(android.R.attr.textColorSecondary, aboutColor, true)
-        if (aboutColor.resourceId != 0) {
-            about.setTextColor(getColorStateList(aboutColor.resourceId))
-        } else {
-            about.setTextColor(aboutColor.data)
-        }
-        root.addView(about)
-    }
-
-    /** Candidate languages: a heading-like label, three boxes, and a note. */
-    private fun languageBlock(): LinearLayout {
-        val block = LinearLayout(this)
-        block.orientation = LinearLayout.VERTICAL
-        val pad = pad()
-        val label = TextView(this)
-        label.text = getString(R.string.settings_candidate_languages)
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        label.paint.isFakeBoldText = true
-        label.setPadding(0, pad / 2, 0, pad / 4)
-        val labelColor = TypedValue()
-        theme.resolveAttribute(android.R.attr.textColorPrimary, labelColor, true)
-        if (labelColor.resourceId != 0) {
-            label.setTextColor(getColorStateList(labelColor.resourceId))
-        } else {
-            label.setTextColor(labelColor.data)
-        }
-        block.addView(label)
-        langZh = languageBox(R.string.settings_lang_zh, CandidateLanguage.Chinese)
-        langDe = languageBox(R.string.settings_lang_de, CandidateLanguage.German)
-        langEn = languageBox(R.string.settings_lang_en, CandidateLanguage.English)
-        block.addView(langZh)
-        block.addView(langDe)
-        block.addView(langEn)
-        val hint = TextView(this)
-        hint.text = getString(R.string.settings_candidate_languages_note)
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        hint.setPadding(0, 0, 0, pad * 3 / 4)
-        val hintColor = TypedValue()
-        theme.resolveAttribute(android.R.attr.textColorSecondary, hintColor, true)
-        if (hintColor.resourceId != 0) {
-            hint.setTextColor(getColorStateList(hintColor.resourceId))
-        } else {
-            hint.setTextColor(hintColor.data)
-        }
-        block.addView(hint)
-        refreshLanguageBoxes()
-        return block
     }
 
     private fun languageBox(label: Int, language: CandidateLanguage): CheckBox {
-        val box = CheckBox(this)
-        box.text = getString(label)
+        val box = ui.choice(CheckBox(this), getString(label))
         box.setOnCheckedChangeListener { _, on ->
             if (refreshingLangs) return@setOnCheckedChangeListener
             if (!KeyboardPrefs.setLanguage(this, language, on)) {
@@ -195,84 +191,82 @@ class SettingsActivity : Activity() {
         refreshingLangs = false
     }
 
-    /** A row of the main page that opens one of the keyboard pages: its label, then an arrow. */
-    private fun entry(label: String, target: String): LinearLayout {
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = Gravity.CENTER_VERTICAL
-        val pad = pad()
-        row.setPadding(0, pad * 3 / 4, 0, pad * 3 / 4)
-        row.isClickable = true
-        row.isFocusable = true
-        val ripple = TypedValue()
-        theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
-        row.setBackgroundResource(ripple.resourceId)
-        val color = TypedValue()
-        theme.resolveAttribute(android.R.attr.textColorPrimary, color, true)
-        val text = TextView(this)
-        text.text = label
-        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        if (color.resourceId != 0) text.setTextColor(getColorStateList(color.resourceId)) else text.setTextColor(color.data)
-        text.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        val arrow = TextView(this)
-        arrow.text = "›"
-        arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-        arrow.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        row.addView(text)
-        row.addView(arrow)
-        row.setOnClickListener {
-            startActivity(Intent(this, SettingsActivity::class.java).putExtra(EXTRA_PAGE, target))
-        }
-        return row
+    private fun languageSummary(): String {
+        val langs = KeyboardPrefs.languages(this)
+        val names = ArrayList<String>()
+        if (CandidateLanguage.Chinese in langs) names.add(getString(R.string.settings_lang_zh))
+        if (CandidateLanguage.German in langs) names.add(getString(R.string.settings_lang_de))
+        if (CandidateLanguage.English in langs) names.add(getString(R.string.settings_lang_en))
+        return names.joinToString("、")
     }
 
-    /** A switch row: the label's parent is the clickable row, as the settings test expects. */
-    private fun englishPunctRow(): LinearLayout {
-        val block = LinearLayout(this)
-        block.orientation = LinearLayout.VERTICAL
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = Gravity.CENTER_VERTICAL
-        val pad = pad()
-        row.setPadding(0, pad * 3 / 4, 0, pad / 4)
-        row.isClickable = true
-        row.isFocusable = true
-        val ripple = TypedValue()
-        theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
-        row.setBackgroundResource(ripple.resourceId)
-        val color = TypedValue()
-        theme.resolveAttribute(android.R.attr.textColorPrimary, color, true)
-        val text = TextView(this)
-        text.text = getString(R.string.settings_english_punct)
-        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        if (color.resourceId != 0) text.setTextColor(getColorStateList(color.resourceId)) else text.setTextColor(color.data)
-        text.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        val toggle = Switch(this)
-        toggle.isClickable = false
-        toggle.isFocusable = false
-        toggle.isChecked = KeyboardPrefs.englishPunct(this)
-        englishPunctSwitch = toggle
-        row.addView(text)
-        row.addView(toggle)
-        row.setOnClickListener {
-            val on = !KeyboardPrefs.englishPunct(this)
-            KeyboardPrefs.setEnglishPunct(this, on)
-            toggle.isChecked = on
-        }
-        val hint = TextView(this)
-        hint.text = getString(R.string.settings_english_punct_note)
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        hint.setPadding(0, 0, 0, pad * 3 / 4)
-        val hintColor = TypedValue()
-        theme.resolveAttribute(android.R.attr.textColorSecondary, hintColor, true)
-        if (hintColor.resourceId != 0) {
-            hint.setTextColor(getColorStateList(hintColor.resourceId))
+    private fun layoutSummary(): String =
+        if (KeyboardPrefs.prefs(this).getString(KeyboardPrefs.KEY_LAYOUT, KeyboardPrefs.LAYOUT_QWERTY) ==
+            KeyboardPrefs.LAYOUT_QWERTZ
+        ) {
+            getString(R.string.setup_qwertz)
         } else {
-            hint.setTextColor(hintColor.data)
+            getString(R.string.setup_qwerty)
         }
-        block.addView(row)
-        block.addView(hint)
-        return block
+
+    private fun checkForUpdate(current: String) {
+        val waiting = AlertDialog.Builder(this).setMessage(R.string.update_checking).setCancelable(true).show()
+        Thread {
+            val result = runCatching { Updater.fetchLatest() }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                waiting.dismiss()
+                val release = result.getOrNull()
+                when {
+                    result.isFailure -> Toast.makeText(this, R.string.update_failed, Toast.LENGTH_LONG).show()
+                    release == null || !Updater.isNewer(release.version, current) ->
+                        Toast.makeText(this, R.string.update_latest, Toast.LENGTH_LONG).show()
+                    else -> offerUpdate(release)
+                }
+            }
+        }.start()
+    }
+
+    private fun offerUpdate(release: Updater.Release) {
+        val size = String.format(java.util.Locale.ROOT, "%.1f", release.size / 1048576.0)
+        val notes = release.notes.lines().filter { it.isNotBlank() }.take(8).joinToString("\n")
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.update_found, release.version, size))
+            .setMessage(notes)
+            .setPositiveButton(R.string.update_download) { _, _ -> downloadUpdate(release) }
+            .setNegativeButton(R.string.update_later, null)
+            .show()
+    }
+
+    private fun downloadUpdate(release: Updater.Release) {
+        val progress = AlertDialog.Builder(this)
+            .setMessage(getString(R.string.update_downloading, 0))
+            .setCancelable(false)
+            .show()
+        val folder = java.io.File(cacheDir, "update")
+        folder.listFiles()?.forEach { it.delete() }  // an older download
+        val target = java.io.File(folder, "more_keyboard-${release.version}.apk")
+        Thread {
+            var shown = -1
+            val result = runCatching {
+                Updater.download(release, target) { share ->
+                    val percent = (share * 100).toInt()
+                    if (percent != shown) {
+                        shown = percent
+                        runOnUiThread { progress.setMessage(getString(R.string.update_downloading, percent)) }
+                    }
+                }
+                Updater.install(this, target) { message ->
+                    runOnUiThread {
+                        Toast.makeText(this, getString(R.string.update_install_failed, message), Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            runOnUiThread {
+                if (!isDestroyed) progress.dismiss()
+                if (result.isFailure) Toast.makeText(this, R.string.update_failed, Toast.LENGTH_LONG).show()
+            }
+        }.start()
     }
 
     private var heightField: EditText? = null
@@ -365,7 +359,9 @@ class SettingsActivity : Activity() {
 
     private fun refreshFromPrefs() {
         heightPercent = KeyboardPrefs.keyHeightPercent(this)
-        (heightEntry?.getChildAt(0) as? TextView)?.text = getString(R.string.settings_height_entry, heightPercent)
+        heightEntry?.let { ui.setValue(it, "$heightPercent%") }
+        layoutEntry?.let { ui.setValue(it, layoutSummary()) }
+        languageEntry?.let { ui.setValue(it, languageSummary()) }
         englishPunctSwitch?.isChecked = KeyboardPrefs.englishPunct(this)
         refreshLanguageBoxes()
         if (::heightLabel.isInitialized) {
@@ -391,6 +387,7 @@ class SettingsActivity : Activity() {
             getString(R.string.shortcut_cut),
             getString(R.string.shortcut_undo),
             getString(R.string.shortcut_redo),
+            getString(R.string.shortcut_select),
             getString(R.string.settings_emoji),
         )
         AlertDialog.Builder(this)
@@ -403,9 +400,10 @@ class SettingsActivity : Activity() {
                     4 -> KeyboardPrefs.setModifierAction(this, letter, ModifierAction.Command(Shortcut.Cut))
                     5 -> KeyboardPrefs.setModifierAction(this, letter, ModifierAction.Command(Shortcut.Undo))
                     6 -> KeyboardPrefs.setModifierAction(this, letter, ModifierAction.Command(Shortcut.Redo))
-                    7 -> pickEmoji(letter)
+                    7 -> KeyboardPrefs.setModifierAction(this, letter, ModifierAction.Command(Shortcut.Select))
+                    8 -> pickEmoji(letter)
                 }
-                if (which != 7) preview.setActions(KeyboardPrefs.modifierActions(this))
+                if (which != 8) preview.setActions(KeyboardPrefs.modifierActions(this))
             }
             .show()
     }
@@ -454,16 +452,6 @@ class SettingsActivity : Activity() {
         dialog.show()
     }
 
-    private fun heading(label: Int, first: Boolean = false): TextView {
-        val view = TextView(this)
-        view.text = getString(label)
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        view.paint.isFakeBoldText = true
-        val pad = pad()
-        view.setPadding(0, if (first) 0 else pad, 0, pad / 2)
-        return view
-    }
-
     private fun pad(): Int = (16 * resources.displayMetrics.density).toInt()
 
     companion object {
@@ -471,6 +459,8 @@ class SettingsActivity : Activity() {
         const val PAGE_MAIN = "main"
         const val PAGE_HEIGHT = "height"
         const val PAGE_MODIFIER = "modifier"
+        const val PAGE_LANGUAGES = "languages"
+        const val PAGE_LAYOUT = "layout"
         private const val ID_QWERTY = 1
         private const val ID_QWERTZ = 2
     }

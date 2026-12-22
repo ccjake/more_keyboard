@@ -39,6 +39,7 @@ class PrefsTest {
                 'p' to ModifierAction.Command(Shortcut.SelectAll),
                 'j' to ModifierAction.Command(Shortcut.Copy),
                 'k' to ModifierAction.Command(Shortcut.Paste),
+                'l' to ModifierAction.Command(Shortcut.Select),
             ),
             KeyboardPrefs.modifierActions(context),
         )
@@ -63,9 +64,24 @@ class PrefsTest {
                 'c' to ModifierAction.Command(Shortcut.Copy),
                 'j' to ModifierAction.Command(Shortcut.Copy),
                 'k' to ModifierAction.Command(Shortcut.Paste),
+                'l' to ModifierAction.Command(Shortcut.Select),
             ),
             KeyboardPrefs.modifierActions(context),
         )
+    }
+
+    @Test
+    fun ownActionsGetTheSelectKeyOnce() {
+        // Actions set before the select key existed: it goes on L if L is free, only once.
+        val stored = KeyboardPrefs.prefs(context)
+        stored.edit().clear().putBoolean("modifier_actions_set", true).putString("modifier_p", "cmd:Copy").commit()
+        assertEquals(
+            mapOf('l' to ModifierAction.Command(Shortcut.Select), 'p' to ModifierAction.Command(Shortcut.Copy)),
+            KeyboardPrefs.modifierActions(context),
+        )
+        KeyboardPrefs.setModifierAction(context, 'l', null)
+        assertEquals(mapOf('p' to ModifierAction.Command(Shortcut.Copy)), KeyboardPrefs.modifierActions(context))
+        KeyboardPrefs.resetModifierActions(context)
     }
 
     @Test

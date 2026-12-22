@@ -76,7 +76,10 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         keyboard?.setResizeMode(
             info?.packageName == packageName && info.privateImeOptions == KeyboardPrefs.RESIZE_FIELD,
         )
-        if (opensOnNumbers(info)) keyboard?.showNumbers() else keyboard?.showLetters()
+        // Some editors restart the input after a paste: a held modifier must survive that.
+        if (!(restarting && keyboard?.isModifierHold() == true)) {
+            if (opensOnNumbers(info)) keyboard?.showNumbers() else keyboard?.showLetters()
+        }
         inputViewShown = true
         refreshCandidates()
     }
@@ -227,6 +230,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onShortcut(shortcut: Shortcut) {
+        if (shortcut == Shortcut.Select) return  // the keyboard keeps that state itself
         dismissOfferIfShown()
         finishCompositionLikeEnter()
         val action = when (shortcut) {
@@ -236,6 +240,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             Shortcut.Cut -> android.R.id.cut
             Shortcut.Undo -> android.R.id.undo
             Shortcut.Redo -> android.R.id.redo
+            Shortcut.Select -> return
         }
         val handled = currentInputConnection?.performContextMenuAction(action) == true
         if (!handled && (shortcut == Shortcut.Undo || shortcut == Shortcut.Redo)) {
@@ -362,6 +367,28 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         lastComposing = ""
         learnFromLastKey()
         refreshCandidates()
+    }
+
+    override fun onMoveCursor(dx: Int, dy: Int, select: Boolean) {
+        if (typeNull) return
+        dismissOfferIfShown()
+        val current = session
+        if (current != null && (current.isComposing() || composingActive)) finishCompositionLikeEnter()
+        val ic = currentInputConnection ?: return
+        val meta = if (select) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0
+        fun press(code: Int, times: Int) {
+            repeat(times) {
+                val now = SystemClock.uptimeMillis()
+                ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta))
+                ic.sendKeyEvent(KeyEvent(now, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, code, 0, meta))
+            }
+        }
+        // Text views read a held shift from their own state, so the shift key itself goes first.
+        val shiftDown = SystemClock.uptimeMillis()
+        if (select) ic.sendKeyEvent(KeyEvent(shiftDown, shiftDown, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 0, meta))
+        if (dx < 0) press(KeyEvent.KEYCODE_DPAD_LEFT, -dx) else press(KeyEvent.KEYCODE_DPAD_RIGHT, dx)
+        if (dy < 0) press(KeyEvent.KEYCODE_DPAD_UP, -dy) else press(KeyEvent.KEYCODE_DPAD_DOWN, dy)
+        if (select) ic.sendKeyEvent(KeyEvent(shiftDown, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0, 0))
     }
 
     private fun sendUndoRedo(redo: Boolean) {

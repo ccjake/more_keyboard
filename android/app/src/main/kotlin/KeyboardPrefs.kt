@@ -3,7 +3,8 @@ package io.github.ccjake.morekeyboard
 import android.content.Context
 import android.content.SharedPreferences
 
-enum class Shortcut { SelectAll, Copy, Paste, Cut, Undo, Redo }
+/** [Select]: held or tapped while the modifier is held, moving the modifier finger selects text. */
+enum class Shortcut { SelectAll, Copy, Paste, Cut, Undo, Redo, Select }
 
 sealed interface ModifierAction {
     data class Command(val shortcut: Shortcut) : ModifierAction
@@ -32,6 +33,7 @@ object KeyboardPrefs {
     private const val KEY_COPY = "shortcut_copy"
     private const val KEY_PASTE = "shortcut_paste"
     private const val KEY_MODIFIER_SET = "modifier_actions_set"
+    private const val KEY_SELECT_OFFERED = "modifier_select_offered"
     private const val KEY_RECENT = "recent_emoji"
     private const val MAX_EMOJI_UNITS = 16
 
@@ -39,6 +41,7 @@ object KeyboardPrefs {
         'p' to ModifierAction.Command(Shortcut.SelectAll),
         'j' to ModifierAction.Command(Shortcut.Copy),
         'k' to ModifierAction.Command(Shortcut.Paste),
+        'l' to ModifierAction.Command(Shortcut.Select),
     )
 
     fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -57,6 +60,17 @@ object KeyboardPrefs {
         for (letter in 'a'..'z') {
             val action = decode(stored.getString(letterKey(letter), null)) ?: continue
             result[letter] = action
+        }
+        if (!stored.getBoolean(KEY_SELECT_OFFERED, false)) {
+            // Own actions from before the select key: it goes on L once, if L and the action are free.
+            val select = ModifierAction.Command(Shortcut.Select)
+            val editor = stored.edit().putBoolean(KEY_SELECT_OFFERED, true)
+            if ('l' !in result && select !in result.values) {
+                result['l'] = select
+                editor.putString(letterKey('l'), encode(select))
+            }
+            editor.commit()
+            return result.toSortedMap()
         }
         return result
     }
@@ -144,6 +158,7 @@ object KeyboardPrefs {
     private fun writeActions(context: Context, actions: Map<Char, ModifierAction>) {
         val editor = prefs(context).edit()
         editor.putBoolean(KEY_MODIFIER_SET, true)
+        editor.putBoolean(KEY_SELECT_OFFERED, true)
         for (letter in 'a'..'z') {
             val action = actions[letter]
             if (action == null) editor.remove(letterKey(letter))

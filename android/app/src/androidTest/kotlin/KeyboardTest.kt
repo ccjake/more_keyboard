@@ -746,6 +746,76 @@ class KeyboardTest {
     }
 
     @Test
+    fun modifierPastesAgainAfterTheEditorRestarts() {
+        // Some editors restart the input after every change; the held modifier must stay.
+        instrumentation.runOnMainSync {
+            first.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    activity.getSystemService(InputMethodManager::class.java).restartInput(first)
+                }
+            })
+        }
+        copy("ab")
+        set("")
+        val shift = find("修饰键").let { Rect(it.left, it.top + 4, it.right, it.top + 4) }
+        val down = SystemClock.uptimeMillis()
+        touch(down, MotionEvent.ACTION_DOWN, shift)
+        SystemClock.sleep(400)
+        val paste = find("粘贴")
+        repeat(3) {
+            touch(down, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), shift, paste)
+            SystemClock.sleep(50)
+            touch(down, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), shift, paste)
+            SystemClock.sleep(400)
+            assertNotNull("still held after paste ${it + 1}", key("粘贴"))
+        }
+        touch(down, MotionEvent.ACTION_UP, shift)
+        expect("ababab")
+        waitFor("released") { key("粘贴") == null }
+    }
+
+    @Test
+    fun modifierMovesTheCursorAndSelects() {
+        set("hallo welt")
+        assertEquals(10 to 10, selection())
+        val step = (12 * activity.resources.displayMetrics.density).toInt() + 2
+        val shift = find("修饰键").let { Rect(it.left + 2, it.top + 4, it.left + 2, it.top + 4) }
+        val down = SystemClock.uptimeMillis()
+        touch(down, MotionEvent.ACTION_DOWN, shift)
+        SystemClock.sleep(400)
+        // Out of the key to the left (that only starts the moving), then three steps further.
+        var x = shift.left
+        fun moveTo(nx: Int, vararg others: Rect) {
+            while (x > nx) {
+                x = maxOf(nx, x - 10)
+                touch(down, MotionEvent.ACTION_MOVE, Rect(x, shift.top, x, shift.top), *others)
+                SystemClock.sleep(10)
+            }
+        }
+        moveTo(shift.left - 20)
+        moveTo(shift.left - 20 - 3 * step)
+        waitFor("cursor moved") { selection() == 7 to 7 }
+        // The select key, tapped with another finger, makes the moving select.
+        val select = find("选择")
+        val here = Rect(x, shift.top, x, shift.top)
+        touch(down, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), here, select)
+        SystemClock.sleep(50)
+        touch(down, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), here, select)
+        SystemClock.sleep(200)
+        try {
+            moveTo(x - 2 * step)
+            waitFor("selected") { selection() == 5 to 7 || selection() == 7 to 5 }
+        } finally {
+            touch(down, MotionEvent.ACTION_UP, Rect(x, shift.top, x, shift.top))
+        }
+        SystemClock.sleep(300)
+        assertEquals("hallo welt", text(first))
+        assertNotNull("letters again", key("p"))
+    }
+
+    @Test
     fun modifierFinishesTheComposition() {
         type("ni")
         expect("ni")

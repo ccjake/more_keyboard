@@ -62,7 +62,7 @@ internal class KeyboardPreview(context: Context) : LinearLayout(context) {
     private fun rebuild() {
         night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        setBackgroundColor(if (night) 0xFF1C1C1C.toInt() else 0xFFE6E6E6.toInt())
+        setBackgroundColor(Theme.of(night).keyboard)
         removeAllViews()
         keys.clear()
         val height = keyHeight()
@@ -166,6 +166,7 @@ internal class KeyboardPreview(context: Context) : LinearLayout(context) {
         Shortcut.Cut -> R.string.shortcut_cut
         Shortcut.Undo -> R.string.shortcut_undo
         Shortcut.Redo -> R.string.shortcut_redo
+        Shortcut.Select -> R.string.shortcut_select
     }
 
     private class PreviewKey(context: Context) : View(context) {
@@ -195,18 +196,14 @@ internal class KeyboardPreview(context: Context) : LinearLayout(context) {
             rect.set(left, inset, right, height - inset)
             val night = owner.isNight()
             val hasAction = actionText.isNotEmpty()
-            fill.color = when {
-                hasAction && night -> 0xFF4A6274.toInt()
-                hasAction -> 0xFFB7C9D6.toInt()
-                night -> 0xFF3A3A3A.toInt()
-                else -> 0xFFFFFFFF.toInt()
-            }
-            canvas.drawRoundRect(rect, owner.dp(6).toFloat(), owner.dp(6).toFloat(), fill)
+            val theme = Theme.of(night)
+            fill.color = if (hasAction) theme.accentSoft else theme.surface
+            canvas.drawRoundRect(rect, owner.dp(8).toFloat(), owner.dp(8).toFloat(), fill)
             val midX = (left + right) / 2f
-            letterPaint.color = if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt()
+            letterPaint.color = theme.text
             letterPaint.textAlign = Paint.Align.CENTER
             letterPaint.textSize = owner.dp(18).toFloat()
-            actionPaint.color = if (night) 0xFFD0D0D0.toInt() else 0xFF333333.toInt()
+            actionPaint.color = if (hasAction) theme.accent else theme.secondary
             actionPaint.textAlign = Paint.Align.CENTER
             actionPaint.textSize = owner.dp(9).toFloat()
             val letterY = if (hasAction) {

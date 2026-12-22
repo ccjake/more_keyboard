@@ -37,6 +37,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         fun onEmoji(text: String)
         fun onDeleteBefore()
         fun onOpenSettings()
+        /** The modifier finger moved outside its key: move the cursor (selecting with the select key). */
+        fun onMoveCursor(dx: Int, dy: Int, select: Boolean) {}
         /** The bar above the keys was dragged; [done] once the finger lifts. */
         fun onResize(percent: Int, done: Boolean) {}
         /** The current clipboard offer, or null. The view does not log it. */
@@ -99,6 +101,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private var navRight = 0
     private var actionsByLetter: Map<Char, ModifierAction> = KeyboardPrefs.DEFAULT_ACTIONS
     private var modifierHold = false
+    private var cursorMode = false
+    private var cursorX = 0f
+    private var cursorY = 0f
+    private var selectKey: KeyView? = null
+    private var selectLatched = false
+    private var selectMoved = false
     private var modifierHighlighted = false
     private var emojiCategory = 0  // 0 = recent, 1.. = EmojiData.CATEGORIES
     private var recentEmoji: List<String> = emptyList()
@@ -202,12 +210,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         }
 
         override fun onDraw(canvas: android.graphics.Canvas) {
-            fill.color = if (night) 0xFF2A2A2A.toInt() else 0xFFD5D5D5.toInt()
+            fill.color = Theme.of(night).functionKey
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
             val w = dp(40).toFloat()
             val h = dp(4).toFloat()
             grip.set((width - w) / 2f, (height - h) / 2f, (width + w) / 2f, (height + h) / 2f)
-            fill.color = if (night) 0xFFB0B0B0.toInt() else 0xFF666666.toInt()
+            fill.color = Theme.of(night).secondary
             canvas.drawRoundRect(grip, h / 2f, h / 2f, fill)
         }
 
@@ -370,10 +378,11 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val base = if (landscape) 40 else 52
         keyHeight = dp(base) * keyHeightPercent / 100
-        setBackgroundColor(if (night) 0xFF1C1C1C.toInt() else 0xFFE6E6E6.toInt())
-        candidateScroll.setBackgroundColor(if (night) 0xFF141414.toInt() else 0xFFF4F4F4.toInt())
-        candidateBar.setBackgroundColor(if (night) 0xFF141414.toInt() else 0xFFF4F4F4.toInt())
-        insetPad.setBackgroundColor(if (night) 0xFF1C1C1C.toInt() else 0xFFE6E6E6.toInt())
+        val theme = Theme.of(night)
+        setBackgroundColor(theme.keyboard)
+        candidateScroll.setBackgroundColor(theme.keyboard)
+        candidateBar.setBackgroundColor(theme.keyboard)
+        insetPad.setBackgroundColor(theme.keyboard)
         resizeBar.invalidate()
         updateKeyHeights(letterPage)
         updateKeyHeights(symbolPage1)
@@ -493,7 +502,9 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                 listener?.onCandidate(index)
             }
             view.setOnTouchListener { _, event -> onCandidateTouch(index, event) }
-            candidateRow.addView(view, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+            val params = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+            params.setMargins(dp(2), dp(5), dp(2), dp(5))
+            candidateRow.addView(view, params)
             candidateViews.add(view)
         }
         addRemoveConfirmViews()
@@ -885,32 +896,26 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         for (i in clipChips.indices) {
             val chip = clipChips[i]
             val selected = i < clipSelected.size && clipSelected[i]
-            chip.setTextColor(if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt())
-            chip.setBackgroundColor(
-                when {
-                    selected && night -> 0xFF2C3E50.toInt()
-                    selected -> 0xFFD6E4F0.toInt()
-                    night -> 0xFF3A3A3A.toInt()
-                    else -> 0xFFFFFFFF.toInt()
-                },
-            )
+            val theme = Theme.of(night)
+            chip.setTextColor(if (selected) theme.onAccent else theme.text)
+            chip.background = theme.round(if (selected) theme.accent else theme.surface, dp(8).toFloat())
         }
     }
 
     private fun styleClipPage() {
-        val color = if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt()
-        val fill = if (night) 0xFF2A2A2A.toInt() else 0xFFD5D5D5.toInt()
-        clipBack.setTextColor(color)
-        clipSelectAll.setTextColor(color)
-        clipPaste.setTextColor(color)
-        clipBack.setBackgroundColor(fill)
-        clipSelectAll.setBackgroundColor(fill)
-        clipPaste.setBackgroundColor(fill)
+        val theme = Theme.of(night)
+        val radius = dp(8).toFloat()
+        clipBack.setTextColor(theme.text)
+        clipSelectAll.setTextColor(theme.text)
+        clipPaste.setTextColor(theme.onAccent)
+        clipBack.background = theme.round(theme.functionKey, radius)
+        clipSelectAll.background = theme.round(theme.functionKey, radius)
+        clipPaste.background = theme.round(theme.accent, radius)
         styleClipChips()
     }
 
     private fun styleClipExpandButton() {
-        clipExpandButton.setTextColor(if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt())
+        clipExpandButton.setTextColor(Theme.of(night).text)
         clipExpandButton.setBackgroundColor(0x00000000)
     }
 
@@ -1137,21 +1142,16 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     }
 
     private fun styleEmojiHeader(header: TextView) {
-        header.setTextColor(if (night) 0xFFB0B0B0.toInt() else 0xFF888888.toInt())
+        header.setTextColor(Theme.of(night).secondary)
     }
 
     private fun styleEmojiTabs() {
         for (i in emojiTabViews.indices) {
             val tab = emojiTabViews[i]
             val selected = i == emojiCategory
-            tab.setTextColor(if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt())
-            tab.setBackgroundColor(
-                if (selected) {
-                    if (night) 0xFF2C3E50.toInt() else 0xFFD6E4F0.toInt()
-                } else {
-                    0x00000000
-                },
-            )
+            val theme = Theme.of(night)
+            tab.setTextColor(theme.text)
+            if (selected) tab.background = theme.round(theme.accentSoft, dp(8).toFloat()) else tab.setBackgroundColor(0)
             tab.paint.isFakeBoldText = selected
         }
     }
@@ -1310,33 +1310,31 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         }
     }
 
+    /** The first candidate is a rounded accent box, as in the Windows candidate bar. */
     private fun styleCandidate(view: TextView, first: Boolean) {
-        view.setTextColor(if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt())
-        view.paint.isFakeBoldText = first
-        view.setBackgroundColor(if (first) {
-            if (night) 0xFF2C3E50.toInt() else 0xFFD6E4F0.toInt()
-        } else {
-            0x00000000
-        })
+        val theme = Theme.of(night)
+        view.setTextColor(if (first) theme.onAccent else theme.text)
+        view.paint.isFakeBoldText = false
+        if (first) view.background = theme.round(theme.accent, dp(8).toFloat()) else view.setBackgroundColor(0)
     }
 
     private fun styleSettingsButton() {
-        settingsButton.setTextColor(if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt())
+        settingsButton.setTextColor(Theme.of(night).secondary)
         settingsButton.setBackgroundColor(0x00000000)
     }
 
     private fun styleEmojiButton() {
-        emojiButton.setTextColor(if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt())
+        emojiButton.setTextColor(Theme.of(night).text)
         emojiButton.setBackgroundColor(0x00000000)
     }
 
     private fun styleRemoveConfirm() {
-        val color = if (night) 0xFFF2F2F2.toInt() else 0xFF1A1A1A.toInt()
-        removeAsk.setTextColor(color)
-        removeConfirm.setTextColor(color)
-        removeCancel.setTextColor(color)
+        val theme = Theme.of(night)
+        removeAsk.setTextColor(theme.text)
+        removeConfirm.setTextColor(theme.onAccent)
+        removeCancel.setTextColor(theme.text)
         removeAsk.setBackgroundColor(0x00000000)
-        removeConfirm.setBackgroundColor(if (night) 0xFF2C3E50.toInt() else 0xFFD6E4F0.toInt())
+        removeConfirm.background = theme.round(theme.accent, dp(8).toFloat())
         removeCancel.setBackgroundColor(0x00000000)
     }
 
@@ -1353,6 +1351,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             Shortcut.Cut -> R.string.shortcut_cut
             Shortcut.Undo -> R.string.shortcut_undo
             Shortcut.Redo -> R.string.shortcut_redo
+            Shortcut.Select -> R.string.shortcut_select
         },
     )
 
@@ -1388,6 +1387,11 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         val before = touched
         touched = key
         if (key.special == Special.Modifier) beginModifierHold()
+        if (modifierHold && isSelectKey(key)) {
+            selectKey = key
+            selectMoved = false
+            refreshKeyLooks(this)
+        }
         if (before !== key) {
             val holdModifier = before?.special == Special.Modifier && modifierHold
             if (!holdModifier) before?.typeNow()
@@ -1396,11 +1400,45 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     internal fun onKeyReleased(key: KeyView) {
         if (touched === key) touched = null
+        if (selectKey === key) {
+            selectKey = null
+            refreshKeyLooks(this)
+        }
     }
 
     internal fun onModifierReleased() {
         modifierHold = false
+        cursorMode = false
+        selectLatched = false
+        selectKey = null
         setModifierHighlighted(false)
+    }
+
+    private fun isSelectKey(key: KeyView): Boolean =
+        key.kind == Kind.Letter && actionsByLetter[key.letter] == ModifierAction.Command(Shortcut.Select)
+
+    /** The select key is held, or was tapped while the modifier is held. */
+    internal fun isSelecting(): Boolean = modifierHold && (selectKey != null || selectLatched)
+
+    /** The modifier finger moved; outside its key it moves the cursor, one step per few dp. */
+    internal fun onModifierMove(x: Float, y: Float, inside: Boolean) {
+        if (!modifierHold) return
+        if (!cursorMode) {
+            if (inside) return
+            cursorMode = true
+            cursorX = x
+            cursorY = y
+            return
+        }
+        val stepX = dp(CURSOR_STEP_X_DP).toFloat()
+        val stepY = dp(CURSOR_STEP_Y_DP).toFloat()
+        val dx = ((x - cursorX) / stepX).toInt()
+        val dy = ((y - cursorY) / stepY).toInt()
+        if (dx == 0 && dy == 0) return
+        cursorX += dx * stepX
+        cursorY += dy * stepY
+        if (selectKey != null) selectMoved = true
+        listener?.onMoveCursor(dx, dy, isSelecting())
     }
 
     internal fun isModifierHold(): Boolean = modifierHold
@@ -1413,6 +1451,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         if (modifierHold) {
             if (key.kind == Kind.Letter) {
                 when (val action = actionsByLetter[key.letter]) {
+                    ModifierAction.Command(Shortcut.Select) -> {
+                        // A tap latches selecting; holding it while moving needs no latch.
+                        if (!selectMoved) selectLatched = !selectLatched
+                        selectMoved = false
+                        refreshKeyLooks(this)
+                    }
                     is ModifierAction.Command -> listener?.onShortcut(action.shortcut)
                     is ModifierAction.Emoji -> insertEmoji(action.text)
                     null -> {}
@@ -1494,7 +1538,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     }
 
     private fun clearModifier() {
-        modifierHold = false
+        if (modifierHold) return  // the finger is still on the modifier: it stays held
         setModifierHighlighted(false)
     }
 
@@ -1613,30 +1657,44 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             val action = if (kind == Kind.Letter) owner.actionFor(letter) else null
             val dimmed = highlighted && kind == Kind.Letter && action == null
             val modifierOn = special == Special.Modifier && highlighted
-            fill.color = when {
+            val theme = Theme.of(night)
+            // Shifted once: a pale key with a blue arrow; caps lock: a blue key.
+            val shiftOnce = special == Special.Shift && owner.shift == Shift.Once
+            val shiftOn = special == Special.Shift && owner.shift == Shift.Locked
+            val enter = special == Special.Enter
+            val selectOn = action == ModifierAction.Command(Shortcut.Select) && owner.isSelecting()
+            val onAccent = modifierOn || shiftOn || enter || selectOn
+            val keyColor = when {
                 swipeArmed && night -> 0xFF8A3A32.toInt()
-                swipeArmed -> 0xFFE0A090.toInt()
-                modifierOn && night -> 0xFF4A6274.toInt()
-                modifierOn -> 0xFFB7C9D6.toInt()
-                pressedInside && night -> 0xFF5A5A5A.toInt()
-                pressedInside -> 0xFFD0D0D0.toInt()
-                highlighted && action != null && night -> 0xFF4A6274.toInt()
-                highlighted && action != null -> 0xFFB7C9D6.toInt()
-                special == Special.Shift && owner.shift != Shift.Off && night -> 0xFF4A6274.toInt()
-                special == Special.Shift && owner.shift != Shift.Off -> 0xFFB7C9D6.toInt()
-                dimmed && night -> 0xFF2A2A2A.toInt()
-                dimmed -> 0xFFE8E8E8.toInt()
-                specialKey && night -> 0xFF2A2A2A.toInt()
-                specialKey -> 0xFFD5D5D5.toInt()
-                night -> 0xFF3A3A3A.toInt()
-                else -> 0xFFFFFFFF.toInt()
+                swipeArmed -> 0xFFF2B8AE.toInt()
+                enter && pressedInside -> theme.accentPressed
+                onAccent -> theme.accent
+                pressedInside -> theme.pressed
+                shiftOnce -> theme.accentSoft
+                highlighted && action != null -> theme.accentSoft
+                dimmed -> theme.page
+                specialKey -> theme.functionKey
+                else -> theme.surface
             }
-            canvas.drawRoundRect(rect, owner.dp(6).toFloat(), owner.dp(6).toFloat(), fill)
+            val radius = owner.dp(8).toFloat()
+            if (!night && !dimmed) {
+                // A thin shadow under the key, as keys in the light theme stand on the page.
+                fill.color = 0x26000000
+                rect.offset(0f, owner.dp(1).toFloat())
+                canvas.drawRoundRect(rect, radius, radius, fill)
+                rect.offset(0f, -owner.dp(1).toFloat())
+            }
+            fill.color = keyColor
+            canvas.drawRoundRect(rect, radius, radius, fill)
             textPaint.color = when {
-                dimmed && night -> 0xFF6A6A6A.toInt()
-                dimmed -> 0xFFB0B0B0.toInt()
-                night -> 0xFFF2F2F2.toInt()
-                else -> 0xFF1A1A1A.toInt()
+                onAccent -> theme.onAccent
+                shiftOnce -> theme.accent
+                dimmed -> theme.dim
+                else -> theme.text
+            }
+            if (!swipeArmed && (special == Special.Shift || enter)) {
+                drawIcon(canvas, (rect.left + rect.right) / 2f, rect.centerY(), owner)
+                return
             }
             val commandLabel = highlighted && action is ModifierAction.Command
             val shown = if (swipeArmed && symbol.isNotEmpty()) symbol else label
@@ -1653,17 +1711,55 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             val midX = (left + right) / 2f
             canvas.drawText(shown, midX, textY, textPaint)
             if (hint.isNotEmpty() && !swipeArmed) {
-                hintPaint.color = if (night) 0xFFB0B0B0.toInt() else 0xFF666666.toInt()
+                hintPaint.color = Theme.of(night).secondary
                 hintPaint.textSize = owner.dp(10).toFloat()
                 hintPaint.textAlign = Paint.Align.RIGHT
                 canvas.drawText(hint, right - owner.dp(4), inset + owner.dp(12), hintPaint)
             }
             if (symbol.isNotEmpty() && !highlighted && !swipeArmed) {
-                hintPaint.color = if (night) 0xFFB0B0B0.toInt() else 0xFF666666.toInt()
+                hintPaint.color = Theme.of(night).secondary
                 hintPaint.textSize = owner.dp(10).toFloat()
                 hintPaint.textAlign = Paint.Align.CENTER
                 canvas.drawText(symbol, midX, inset + owner.dp(12), hintPaint)
             }
+        }
+
+        private val iconPath = android.graphics.Path()
+
+        /** Shift: an outlined arrow, filled once shifted, with a bar under it for caps lock. Enter: a return arrow. */
+        private fun drawIcon(canvas: Canvas, cx: Float, cy: Float, owner: KeyboardView) {
+            val u = owner.dp(1).toFloat()
+            textPaint.strokeWidth = 1.8f * u
+            textPaint.strokeJoin = Paint.Join.ROUND
+            textPaint.strokeCap = Paint.Cap.ROUND
+            iconPath.reset()
+            if (special == Special.Shift) {
+                val top = cy - 9 * u
+                iconPath.moveTo(cx, top)
+                iconPath.lineTo(cx + 8 * u, top + 8 * u)
+                iconPath.lineTo(cx + 4 * u, top + 8 * u)
+                iconPath.lineTo(cx + 4 * u, top + 15 * u)
+                iconPath.lineTo(cx - 4 * u, top + 15 * u)
+                iconPath.lineTo(cx - 4 * u, top + 8 * u)
+                iconPath.lineTo(cx - 8 * u, top + 8 * u)
+                iconPath.close()
+                textPaint.style = if (owner.shift == Shift.Off) Paint.Style.STROKE else Paint.Style.FILL_AND_STROKE
+                canvas.drawPath(iconPath, textPaint)
+                if (owner.shift == Shift.Locked) {
+                    textPaint.style = Paint.Style.FILL
+                    canvas.drawRect(cx - 5 * u, top + 17.5f * u, cx + 5 * u, top + 19.5f * u, textPaint)
+                }
+            } else {
+                iconPath.moveTo(cx + 8 * u, cy - 6 * u)
+                iconPath.lineTo(cx + 8 * u, cy + 2 * u)
+                iconPath.lineTo(cx - 8 * u, cy + 2 * u)
+                iconPath.moveTo(cx - 4 * u, cy - 2 * u)
+                iconPath.lineTo(cx - 8 * u, cy + 2 * u)
+                iconPath.lineTo(cx - 4 * u, cy + 6 * u)
+                textPaint.style = Paint.Style.STROKE
+                canvas.drawPath(iconPath, textPaint)
+            }
+            textPaint.style = Paint.Style.FILL
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -1695,7 +1791,9 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                         repeating = false
                         keyHandler.removeCallbacks(repeatBackspace)
                     }
-                    if (special == Special.Backspace) {
+                    if (special == Special.Modifier) {
+                        owner?.onModifierMove(event.x, event.y, inside)
+                    } else if (special == Special.Backspace) {
                         updateBackspaceSwipe(event.y)
                     } else if (symbol.isNotEmpty()) {
                         updateSymbolSwipe(event.y)
@@ -1802,6 +1900,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     private companion object {
         const val RESIZE_BAR_DP = 28
+        const val CURSOR_STEP_X_DP = 12
+        const val CURSOR_STEP_Y_DP = 32
         const val RESIZE_STEP = 5
         const val CANDIDATE_POOL = 48
         const val BACKSPACE_DELAY_MS = 400L

@@ -2,5 +2,15 @@
 <resources>
     <style name="Setup" parent="@android:style/Theme.DeviceDefault.DayNight">
         <item name="android:windowLightStatusBar">@bool/light_status_bar</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:colorPrimary">@color/page</item>
+        <item name="android:windowBackground">@color/page</item>
+        <item name="android:statusBarColor">@color/page</item>
+        <item name="android:navigationBarColor">@color/page</item>
+        <item name="android:textColorPrimary">@color/text</item>
+        <item name="android:textColorSecondary">@color/secondary</item>
+        <item name="android:actionBarStyle">@style/Bar</item>
+        <item name="android:buttonStyle">@style/Btn</item>
     </style>
+
 </resources>
