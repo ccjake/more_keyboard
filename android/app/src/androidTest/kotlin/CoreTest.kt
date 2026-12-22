@@ -65,6 +65,17 @@ class CoreTest {
         session.reset()
     }
 
+    @Test
+    fun languageOfTheTextBefore() {
+        for ((before, want) in listOf("Ich habe heute keine Zeit, aber " to "man", "我今天没有时间，但是" to "满")) {
+            session.reset()
+            session.setBefore(before)
+            type("man")
+            assertEquals(before, want, session.candidates.first())
+        }
+        session.reset()
+    }
+
     /** Every key asks the engine; the keyboard must not wait long even for odd input. */
     @Test
     fun oddInputStaysFast() {

@@ -57,6 +57,7 @@ class Session {
  public:
   static constexpr std::size_t kPageSize = 5;
   static constexpr std::size_t kMaxInput = 64;  // bytes
+  static constexpr std::size_t kMaxBefore = 256;  // bytes
 
   // The source must outlive the session.
   explicit Session(CandidateSource& source);
@@ -78,6 +79,12 @@ class Session {
   // The candidates may have changed (a word was removed): query them again.
   // The selection goes back to the first candidate.
   void requery();
+
+  // What stands before the cursor in the text field (UTF-8), so that the language
+  // written there goes first. Call it before the key that starts a composition, every
+  // time: it stays until the next call or reset(). Empty if the field cannot be read;
+  // then the language of the last committed word counts. Only the end is kept.
+  void setBefore(std::string_view text);
 
   // Focus moved or the application ended the composition: forget everything.
   void reset();
@@ -113,6 +120,7 @@ class Session {
   std::size_t selected_ = 0;  // in candidates_
   Lang last_ = Lang::None;
   std::string previous_;  // last committed Chinese candidate, or empty
+  std::string before_;  // see setBefore; grows with the parts of a composition
   bool afterDigit_ = false;
   bool pageKeys_ = false;
   bool englishPunct_ = false;

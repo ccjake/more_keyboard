@@ -60,6 +60,9 @@ internal object Native {
 
     external fun requery(session: Long)
 
+    /** The text before the cursor. Call it before every key that starts a composition. */
+    external fun setBefore(session: Long, text: ByteArray)
+
     external fun setSmartSpace(session: Long, on: Boolean)
 
     external fun setEnglishPunct(session: Long, on: Boolean)

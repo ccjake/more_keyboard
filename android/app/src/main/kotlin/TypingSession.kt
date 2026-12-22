@@ -20,6 +20,12 @@ class TypingSession : AutoCloseable {
 
     fun setEnglishPunct(on: Boolean) = Native.setEnglishPunct(handle, on)
 
+    /**
+     * The end of the text before the cursor: its language goes first. Call it before every
+     * letter that starts a composition; empty if the editor does not tell.
+     */
+    fun setBefore(text: String) = Native.setBefore(handle, text.toByteArray(Charsets.UTF_8))
+
     fun setSmartSpace(on: Boolean) = Native.setSmartSpace(handle, on)
 
     // These return the text to commit, or null if the editor has to handle the key itself.

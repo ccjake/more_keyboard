@@ -1,5 +1,6 @@
 #include "make_model.h"
 #include "mk/engine.h"
+#include "mk/user_words.h"
 
 #include <algorithm>
 #include <fstream>
@@ -358,6 +359,71 @@ void languageModel() {
   check(t.loadPinyin(again) && !t.query("geichu").empty(), "a new dictionary drops the model");
 }
 
+mk::Context before(const std::string& text, Lang last = Lang::None) {
+  mk::Context c;
+  c.last = last;
+  c.before = text;
+  return c;
+}
+
+void textBefore() {
+  Engine e;
+  std::istringstream zh("慢\tman\t100\n看\tkan\t100\n我\two\t100\n中\tzhong\t700\n");
+  std::istringstream de("man\t100\nkann\t100\nHaus\t100\nist\t100\ndas\t100\nhat\t100\nschön\t400\n");
+  std::istringstream en("man\t100\nthe\t100\nhouse\t100\nis\t100\nhat\t10\nkangaroo\t690\n");
+  check(e.loadPinyin(zh) && e.loadGerman(de) && e.loadEnglish(en), "text before: words load");
+  auto top = [&](const char* input, const mk::Context& c) {
+    auto r = e.query(input, 9, c);
+    return r.empty() ? Candidate{} : r[0];
+  };
+  for (bool english : {false, true}) {
+    e.setLanguages({true, true, english});
+    const std::string on = english ? ", English on" : "";
+    for (const char* text : {"我去中国", "我去中国。", "我去中国 ", "Haus。我们都去看中国的人很多", "我们今天都去看 Haus "}) {
+      check(top("man", before(text)).text == "慢", std::string("Chinese before: ") + text + on);
+    }
+    for (const char* text : {"das Haus ist ", "DAS HAUS IST", "Das ist schön. ", "我去中国。\nDas Haus ist schön, das ist "}) {
+      check(top("man", before(text)).lang == Lang::German, std::string("German before: ") + text + on);
+      check(top("kan", before(text)).text == "kann", std::string("unfinished German word first: ") + text + on);
+    }
+    // The text wins over the word committed last, which may be from somewhere else.
+    check(top("man", before("das Haus ist ", Lang::Chinese)).lang == Lang::German, "German text, last Chinese" + on);
+    check(top("man", before("我去中国", Lang::German)).text == "慢", "Chinese text, last German" + on);
+    // The other language stays close.
+    check(rank(e.query("man", 9, before("das Haus ist ")), "慢") < 3 && rank(e.query("kan", 9, before("das Haus ist ")), "看") < 3 &&
+              rank(e.query("man", 9, before("我去中国")), "man") < 3, "other languages stay in the first three" + on);
+    // Nothing to learn from: as without the text.
+    for (const char* text : {"", " ", "123, 45.", "\xF0\x9F\x98\x80", "\xff\xfe\xc3", "ひらがな"}) {
+      for (Lang last : {Lang::None, Lang::Chinese, Lang::German}) {
+        for (const char* input : {"man", "kan", "wo"}) {
+          check(show(e.query(input, 9, before(text, last))) == show(e.query(input, 9, before("", last))),
+                std::string("no words before: ") + input + on);
+        }
+      }
+    }
+  }
+  e.setLanguages({true, true, false});
+  mk::UserWords words("0123456789abcdef0123456789abcdef");
+  for (int i = 0; i < 3; ++i) {
+    words.learn({Lang::German, "man", "man"}, 1000 + i);
+    words.learn({Lang::Chinese, "kan", "看"}, 1000 + i);
+  }
+  e.setUserWords(words);
+  check(top("man", before("我去中国")).text == "慢", "a learned German word does not lead in Chinese text");
+  check(top("man", before("das Haus ist ")).text == "man", "but in German text");
+  check(top("kan", before("das Haus ist ")).text == "kann", "a learned Chinese word does not lead in German text");
+  check(top("kan", before("我去中国")).text == "看", "but in Chinese text");
+  check(top("wo", before("das Haus ist ")).text == "我", "a word of one language only stays first");
+  e.setUserWords(mk::UserWords("0123456789abcdef0123456789abcdef"));
+  e.setLanguages({true, true, true});
+  check(top("man", before("the house is ")).lang == Lang::English, "English before");
+  check(top("man", before("the hat ")).lang == Lang::English, "one word tells the languages apart");
+  check(top("kan", before("the house is ")).text == "kangaroo", "unfinished English word first");
+  check(top("man", before("man ", Lang::English)).lang == Lang::English && top("man", before("man ", Lang::German)).lang == Lang::German,
+        "a word of both languages: the last language decides");
+  check(top("ka", before("das Haus ist ")).text != "kann", "two letters are too few for an unfinished word");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -385,6 +451,7 @@ int main(int argc, char** argv) {
   robustness(e);
   homophones();
   languageModel();
+  textBefore();
   threads(e);
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures == 0 ? 0 : 1;

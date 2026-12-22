@@ -20,6 +20,7 @@ constexpr std::uint8_t kKindPrefsRequest = 6;
 constexpr std::uint8_t kKindPrefs = 7;
 constexpr std::uint8_t kKindRequestContext = 8;
 constexpr std::uint8_t kKindRequestEnglish = 9;  // same layout; the client knows Lang::English
+constexpr std::uint8_t kKindRequestBefore = 10;  // and then the text before the input
 constexpr std::uint32_t kMaxInput = 1024;
 constexpr std::uint32_t kMaxLimit = 100;
 constexpr std::uint32_t kMaxCandidates = 100;
@@ -208,9 +209,14 @@ std::string usablePrevious(const std::string& previous) {
   return previous;
 }
 
+std::string usableBefore(const std::string& before) {
+  if (before.size() > kMaxBefore || !validUtf8(before)) return {};
+  return before;
+}
+
 Bytes encodeRequestKind(const Request& request, std::uint8_t kind, bool withPrevious) {
   Bytes out;
-  out.reserve(kRequestHeader + request.input.size() + request.previous.size() + 8);
+  out.reserve(kRequestHeader + request.input.size() + request.previous.size() + request.before.size() + 8);
   putU32(out, kMagic);
   putU16(out, kVersion);
   putU8(out, kind);
@@ -218,11 +224,13 @@ Bytes encodeRequestKind(const Request& request, std::uint8_t kind, bool withPrev
   putU32(out, request.limit);
   putInput(out, request.input);
   if (withPrevious) putInput(out, usablePrevious(request.previous));
+  if (kind == kKindRequestBefore) putInput(out, usableBefore(request.before));
   return out;
 }
 
 Bytes encodeRequest(const Request& request) {
-  return encodeRequestKind(request, request.knowsEnglish ? kKindRequestEnglish : kKindRequestContext, true);
+  if (!request.knowsEnglish) return encodeRequestKind(request, kKindRequestContext, true);
+  return encodeRequestKind(request, request.before.empty() ? kKindRequestEnglish : kKindRequestBefore, true);
 }
 
 Bytes encodeOldRequest(const Request& request) {
@@ -237,25 +245,33 @@ bool decodeRequest(const Bytes& data, Request& out) {
   std::uint8_t kind = 0;
   if (!r.getU32(magic) || !r.getU16(version) || !r.getU8(kind)) return false;
   if (magic != kMagic || version != kVersion) return false;
-  if (kind != kKindRequest && kind != kKindRequestContext && kind != kKindRequestEnglish) return false;
+  if (kind != kKindRequest && kind != kKindRequestContext && kind != kKindRequestEnglish && kind != kKindRequestBefore) {
+    return false;
+  }
+  const bool english = kind == kKindRequestEnglish || kind == kKindRequestBefore;
   std::uint8_t last = 0;
   std::uint32_t limit = 0;
   std::uint32_t inputLen = 0;
   if (!r.getU8(last) || !r.getU32(limit) || !r.getU32(inputLen)) return false;
   Lang lang = Lang::None;
   if (!parseLang(last, lang)) return false;
-  if (lang == Lang::English && kind != kKindRequestEnglish) return false;
+  if (lang == Lang::English && !english) return false;
   if (limit > kMaxLimit) return false;
   if (inputLen > kMaxInput) return false;
   Request parsed;
   parsed.last = lang;
   parsed.limit = limit;
-  parsed.knowsEnglish = kind == kKindRequestEnglish;
+  parsed.knowsEnglish = english;
   if (!r.getString(inputLen, parsed.input)) return false;
-  if (kind == kKindRequestContext || kind == kKindRequestEnglish) {
+  if (kind == kKindRequestContext || english) {
     std::uint32_t prevLen = 0;
     if (!r.getU32(prevLen)) return false;
     if (!r.getString(prevLen, parsed.previous)) return false;
+  }
+  if (kind == kKindRequestBefore) {
+    std::uint32_t beforeLen = 0;
+    if (!r.getU32(beforeLen) || beforeLen > kMaxBefore) return false;
+    if (!r.getString(beforeLen, parsed.before)) return false;
   }
   if (!r.done()) return false;
   out = std::move(parsed);

@@ -237,6 +237,18 @@ class KeyboardTest {
         expect("你好schön 你好，")
     }
 
+    /** Text the keyboard did not type decides which language goes first. */
+    @Test
+    fun languageOfTheField() {
+        set("Ich habe heute keine Zeit, aber ")
+        type("man ")
+        expect("Ich habe heute keine Zeit, aber man ")
+        set("我今天没有时间，但是")
+        SystemClock.sleep(300)  // the system restarts the input after setText
+        type("man ")
+        expect("我今天没有时间，但是满")
+    }
+
     @Test
     fun partialCandidate() {
         type("nihao")

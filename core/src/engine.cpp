@@ -1,5 +1,6 @@
 #include "mk/engine.h"
 
+#include "context.h"
 #include "lm.h"
 #include "german.h"
 #include "mk/user_words.h"
@@ -189,6 +190,13 @@ void keepBest(std::vector<Hit>& hits, int windowDe, int windowZh, int windowEn) 
     moveTo(hits, idx, dest);
   }
 }
+
+// How much more likely a word is in the language that is being written.
+constexpr double kExactBoost = 50.0;
+constexpr double kGuessBoost = 10.0;  // the same for sentences and unfinished words
+// From this share on an unfinished German or English word of three letters or more is
+// ranked with the whole words, at a twentieth of its count: "kann" for "kan" before 看.
+constexpr double kWritingShare = 0.7;
 
 bool isLang(Lang lang) { return lang == Lang::Chinese || lang == Lang::German || lang == Lang::English; }
 
@@ -408,8 +416,17 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
   const std::shared_ptr<const UserIndex> users = impl_->snapshot();
   const bool useUsers = users && users->active;
   const std::vector<Unit> units = detail::tokenize(input);
-  const Lang last = context.last;
   const unsigned langMask = impl_->languages.load(std::memory_order_relaxed);
+  Lang last = context.last;
+  detail::LanguageShares shares = detail::sharesOf(last);
+  const bool fromText = !context.before.empty() &&
+                        detail::sharesOfText(context.before, impl_->german, impl_->english,
+                                             languagesFromMask(langMask), last, shares);
+  if (fromText) last = detail::mainLang(shares);
+  // Every language goes up with its share of the text before. Without the text only exact
+  // matches do: the last word alone says too little about a word that is still being typed.
+  auto boost = [&](Lang lang) { return 1.0 + (kExactBoost - 1.0) * shares.of(lang); };
+  auto guessBoost = [&](Lang lang) { return fromText ? 1.0 + (kGuessBoost - 1.0) * shares.of(lang) : 1.0; };
   const bool zhOn = (langMask & kLangZh) != 0;
   const bool deOn = (langMask & kLangDe) != 0;
   const bool enOn = (langMask & kLangEn) != 0;
@@ -429,7 +446,7 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
     return Lang::German;
   };
 
-  auto addLatin = [&](const GermanHit& g, Lang lang, double total, Lang bonusLang) {
+  auto addLatin = [&](const GermanHit& g, Lang lang, double total) {
     Hit h;
     h.cand.text = g.text;
     h.cand.code = g.code;
@@ -441,12 +458,13 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
     if (g.exact) {
       h.tier = Tier::Exact;
       double prob = static_cast<double>(g.count) / total;
-      if (last == bonusLang) prob *= 50.0;
+      prob *= boost(lang);
       if (g.skipped) prob *= 0.05;
       h.logProb = std::log(prob);
     } else {
-      h.tier = Tier::Mixed;
-      double prob = 0.5 * static_cast<double>(g.count) / total;
+      const bool writing = fromText && units.size() >= 3 && shares.of(lang) >= kWritingShare;
+      h.tier = writing ? Tier::Exact : Tier::Mixed;
+      double prob = static_cast<double>(g.count) / total * (writing ? 0.05 * boost(lang) : 0.5 * guessBoost(lang));
       if (g.skipped) prob *= 0.05;
       if (enOn && lang == Lang::German && last == Lang::English) prob *= 0.02;
       if (enOn && lang == Lang::English && last == Lang::German) prob *= 0.02;
@@ -469,12 +487,12 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
     germanHits.insert(germanHits.end(), learnedLatin.begin(), learnedLatin.end());
     learnedLatin.clear();
   }
-  for (const GermanHit& g : germanHits) addLatin(g, Lang::German, gTotal, Lang::German);
-  for (const GermanHit& g : englishHits) addLatin(g, Lang::English, eTotal, Lang::English);
+  for (const GermanHit& g : germanHits) addLatin(g, Lang::German, gTotal);
+  for (const GermanHit& g : englishHits) addLatin(g, Lang::English, eTotal);
   for (const GermanHit& g : learnedLatin) {
     const Lang lang = latinLang(g.text);
-    if (lang == Lang::English) addLatin(g, Lang::English, eTotal, Lang::English);
-    else addLatin(g, Lang::German, gTotal, Lang::German);
+    if (lang == Lang::English) addLatin(g, Lang::English, eTotal);
+    else addLatin(g, Lang::German, gTotal);
   }
 
   std::vector<ChineseHit> zhHits;
@@ -516,25 +534,25 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
     if (z.kind == ZhKind::Exact) {
       h.tier = Tier::Exact;
       double prob = z.prob;
-      if (last == Lang::Chinese) prob *= 50.0;
+      prob *= boost(Lang::Chinese);
       h.logProb = std::log(prob);
     } else if (z.kind == ZhKind::Sentence) {
       h.tier = Tier::Mixed;
-      h.logProb = z.pathScore;
+      h.logProb = z.pathScore + std::log(guessBoost(Lang::Chinese));
     } else if (z.kind == ZhKind::Completion) {
       if (endsWithVowel) {
         // Ranked with whole words, at a twentieth of its count: 中国 for "zhonggu"
         // comes before the rare 中古. A last syllable of only consonants ("geh")
         // stays a guess.
         h.tier = Tier::Exact;
-        h.logProb = std::log(0.05 * z.prob);
+        h.logProb = std::log(0.05 * z.prob * (fromText ? boost(Lang::Chinese) : 1.0));
       } else {
         h.tier = Tier::Mixed;
-        h.logProb = std::log(0.5 * z.prob);
+        h.logProb = std::log(0.5 * z.prob * guessBoost(Lang::Chinese));
       }
     } else if (z.kind == ZhKind::Fuzzy) {
       h.tier = Tier::Mixed;
-      h.logProb = z.pathScore;
+      h.logProb = z.pathScore + std::log(guessBoost(Lang::Chinese));
     } else {
       h.tier = Tier::Partial;
       h.logProb = std::log(z.prob);
@@ -620,8 +638,8 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
         p.want = 2;
       }
       if (chineseExact && h.cand.lang == Lang::Chinese && h.zhKind == ZhKind::Completion) p.want = 2;
-      // A learned word of another language yields to an Exact hit of the language just used.
-      if (p.want == 0 && enOn && isLang(last) && h.cand.lang != last && !hits.empty() &&
+      // A learned word of another language yields to an Exact hit of the language being written.
+      if (p.want == 0 && (enOn || fromText) && isLang(last) && h.cand.lang != last && !hits.empty() &&
           hits[0].tier == Tier::Exact && hits[0].cand.lang != h.cand.lang) {
         p.want = 2;
       }

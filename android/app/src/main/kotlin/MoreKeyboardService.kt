@@ -159,6 +159,9 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             commitRaw(finished, codePoint, current.lastDeleteBefore)
             return
         }
+        if (isLetter(codePoint) && !current.isComposing()) {
+            current.setBefore(currentInputConnection?.getTextBeforeCursor(CONTEXT_CHARS, 0)?.toString() ?: "")
+        }
         if (isLetter(codePoint) || (codePoint == '\''.code && current.isComposing()) || isSessionPunct(codePoint)) {
             applySessionResult(current.character(codePoint), codePoint)
             return
@@ -807,6 +810,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     private fun TypingSession.isComposing(): Boolean = input.isNotEmpty()
 
     private companion object {
+        const val CONTEXT_CHARS = 80  // enough to tell the language
         const val DELETE_BEFORE_CHUNK = 10_000
         const val DELETE_BEFORE_ROUNDS = 64
         const val OFFER_MS = 180_000L

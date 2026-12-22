@@ -18,6 +18,7 @@ namespace mk::win {
 using Bytes = std::vector<std::uint8_t>;
 
 constexpr std::size_t kMaxMessage = 64 * 1024;
+constexpr std::size_t kMaxBefore = Session::kMaxBefore;
 
 struct Request {
   Lang last = Lang::None;
@@ -25,6 +26,7 @@ struct Request {
   std::string input;
   std::string previous;
   bool knowsEnglish = false;  // the client understands Lang::English
+  std::string before;  // Context::before, only with knowsEnglish; at most kMaxBefore bytes
 };
 
 // Little endian, starts with a magic number and a version. The decoders accept

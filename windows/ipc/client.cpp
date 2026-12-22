@@ -232,7 +232,7 @@ PipeSource::PipeSource(std::wstring pipeName, std::uint32_t timeoutMs)
 PipeSource::~PipeSource() = default;
 
 std::vector<Candidate> PipeSource::query(std::string_view input, std::size_t limit, Lang last) {
-  return query(input, limit, Context{last, std::string()});
+  return query(input, limit, Context{last, std::string(), std::string()});
 }
 
 std::vector<Candidate> PipeSource::query(std::string_view input, std::size_t limit, const Context& context) {
@@ -243,13 +243,19 @@ std::vector<Candidate> PipeSource::query(std::string_view input, std::size_t lim
     Request req;
     req.last = context.last;
     req.previous = context.previous;
+    req.before = context.before;
     req.limit = limit > 100 ? 100u : static_cast<std::uint32_t>(limit);
     req.knowsEnglish = true;
     if (!input.empty()) req.input.assign(input.data(), input.size());
     if (req.input.size() > 1024) return {};
-    const Bytes encoded = encodeRequest(req);
+    Bytes encoded = encodeRequest(req);
 
     for (int attempt = 0; attempt < 2; ++attempt) {
+      if (attempt == 1 && !req.before.empty()) {
+        // A server older than this DLL hangs up on requests with the text before the input.
+        req.before.clear();
+        encoded = encodeRequest(req);
+      }
       if (!impl_->connected()) {
         if (!impl_->connect(deadline)) return {};
       }

@@ -141,7 +141,8 @@ class TextService final : public ITfTextInputProcessorEx,
   bool targetIsCurrent(const std::shared_ptr<CompositionTarget>& target) const;
   bool compartmentNonZero(IUnknown* object, REFGUID guid);
   ScopeCheck passwordScope(ITfContext* context);
-  bool contextMayLearn(ITfContext* context);
+  // Also reads the text before the cursor, UTF-8. Empty if the program does not tell.
+  bool contextMayLearn(ITfContext* context, std::string* before);
   void maybeLearn(ITfContext* context, const KeyResult& result);
   bool composingMayLearn_ = false;
   KeyDecision decideKey(ITfContext* context, WPARAM wParam, LPARAM lParam);

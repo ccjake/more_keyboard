@@ -199,6 +199,7 @@ void Session::refresh() {
   Context context;
   context.last = last_;
   context.previous = previous_;
+  context.before = before_;
   std::vector<Candidate> incoming = source_->query(input_, kQueryLimit, context);
   std::vector<Candidate> kept;
   kept.reserve(incoming.size() + 1);
@@ -304,6 +305,7 @@ std::string Session::take(std::size_t index) {
   if (input_.empty()) {
     candidates_.clear();
   } else {
+    if (!before_.empty()) setBefore(before_ + chosen.text);
     refresh();
   }
   return chosen.text;
@@ -330,6 +332,7 @@ void Session::reset() {
   selected_ = 0;
   last_ = Lang::None;
   previous_.clear();
+  before_.clear();
   afterDigit_ = false;
   swapped_ = false;
   autoSpace_ = false;
@@ -341,6 +344,12 @@ void Session::autoSpace(KeyResult& result, Lang lang) {
     result.commit.push_back(' ');
     autoSpace_ = true;
   }
+}
+
+void Session::setBefore(std::string_view text) {
+  std::size_t from = text.size() > kMaxBefore ? text.size() - kMaxBefore : 0;
+  while (from > 0 && from < text.size() && (static_cast<unsigned char>(text[from]) & 0xC0) == 0x80) ++from;
+  before_ = std::string(text.substr(from));
 }
 
 void Session::requery() {

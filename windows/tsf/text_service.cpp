@@ -25,6 +25,8 @@ struct EditData {
   ITfContextView* view = nullptr;
   bool password = false;
   bool noLearn = false;
+  bool wantBefore = false;
+  std::wstring before;  // the text before the cursor; never of a password field
   bool ran = false;  // false after a request: the session was refused
   std::shared_ptr<CompositionTarget> target;
 
@@ -55,6 +57,35 @@ std::wstring utf8ToWide(const std::string& text) {
   std::wstring wide(static_cast<std::size_t>(n), L'\0');
   MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), n);
   return wide;
+}
+
+std::string wideToUtf8(const std::wstring& text) {
+  if (text.empty()) return {};
+  const int size = static_cast<int>(text.size());
+  const int n = WideCharToMultiByte(CP_UTF8, 0, text.data(), size, nullptr, 0, nullptr, nullptr);
+  if (n <= 0) return {};
+  std::string out(static_cast<std::size_t>(n), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text.data(), size, out.data(), n, nullptr, nullptr);
+  return out;
+}
+
+constexpr LONG kBeforeUnits = 80;  // UTF-16
+
+std::wstring textBefore(ITfRange* selection, TfEditCookie cookie) {
+  ITfRange* range = nullptr;
+  if (FAILED(selection->Clone(&range)) || range == nullptr) return {};
+  std::wstring text;
+  LONG moved = 0;
+  if (SUCCEEDED(range->Collapse(cookie, TF_ANCHOR_START)) &&
+      SUCCEEDED(range->ShiftStart(cookie, -kBeforeUnits, &moved, nullptr)) && moved < 0) {
+    WCHAR buffer[kBeforeUnits];
+    ULONG got = 0;
+    if (SUCCEEDED(range->GetText(cookie, 0, buffer, kBeforeUnits, &got)) && got <= static_cast<ULONG>(kBeforeUnits)) {
+      text.assign(buffer, got);
+    }
+  }
+  range->Release();
+  return text;
 }
 
 template <typename T>
@@ -277,15 +308,17 @@ HRESULT executePayload(TextService* service, ITfContext* context, TfEditCookie c
     case EditData::Kind::Password: {
       payload->password = false;
       payload->noLearn = false;
+      payload->before.clear();
       ITfReadOnlyProperty* prop = nullptr;
-      if (FAILED(context->GetAppProperty(GUID_PROP_INPUTSCOPE, &prop)) || prop == nullptr) return S_OK;
+      if (FAILED(context->GetAppProperty(GUID_PROP_INPUTSCOPE, &prop))) prop = nullptr;
+      if (prop == nullptr && !payload->wantBefore) return S_OK;
       TF_SELECTION sel{};
       ULONG fetched = 0;
       const HRESULT hr = context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &sel, &fetched);
       if (SUCCEEDED(hr) && fetched == 1 && sel.range != nullptr) {
         VARIANT var;
         VariantInit(&var);
-        if (SUCCEEDED(prop->GetValue(cookie, sel.range, &var)) && var.vt == VT_UNKNOWN && var.punkVal != nullptr) {
+        if (prop != nullptr && SUCCEEDED(prop->GetValue(cookie, sel.range, &var)) && var.vt == VT_UNKNOWN && var.punkVal != nullptr) {
           ITfInputScope* scope = nullptr;
           if (SUCCEEDED(var.punkVal->QueryInterface(IID_ITfInputScope, reinterpret_cast<void**>(&scope))) &&
               scope != nullptr) {
@@ -309,9 +342,10 @@ HRESULT executePayload(TextService* service, ITfContext* context, TfEditCookie c
           }
         }
         VariantClear(&var);
+        if (payload->wantBefore && !payload->password) payload->before = textBefore(sel.range, cookie);
         sel.range->Release();
       }
-      prop->Release();
+      if (prop != nullptr) prop->Release();
       return S_OK;
     }
   }
@@ -775,15 +809,18 @@ TextService::ScopeCheck TextService::passwordScope(ITfContext* context) {
   return result->password ? ScopeCheck::Password : ScopeCheck::Clear;
 }
 
-bool TextService::contextMayLearn(ITfContext* context) {
+bool TextService::contextMayLearn(ITfContext* context, std::string* before) {
+  before->clear();
   if (context == nullptr || passive_) return false;
   std::shared_ptr<EditData> data = makeEditData();
   if (data == nullptr) return false;
   data->kind = EditData::Kind::Password;
+  data->wantBefore = true;
   std::shared_ptr<EditData> result = data;
   HRESULT sessionHr = S_OK;
   const HRESULT hr = requestEditSession(context, TF_ES_SYNC | TF_ES_READ, data, &sessionHr);
   if (FAILED(hr) || FAILED(sessionHr) || !result->ran) return false;
+  *before = wideToUtf8(result->before);
   return !result->password && !result->noLearn;
 }
 
@@ -874,7 +911,11 @@ void TextService::finishCurrentTarget() {
 void TextService::handleMappedKey(ITfContext* context, const MappedKey& key) {
   // Decided once per composition, on the key path where a synchronous read is
   // allowed; a candidate clicked with the mouse later uses the same answer.
-  if (!session_.composing()) composingMayLearn_ = contextMayLearn(context);
+  if (!session_.composing()) {
+    std::string before;
+    composingMayLearn_ = contextMayLearn(context, &before);
+    session_.setBefore(before);
+  }
   const KeyResult result = session_.onKey(key.key, key.ch);
   if (!result.handled) return;
   applySessionResult(context, result);

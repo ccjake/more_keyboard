@@ -347,6 +347,77 @@ void englishThroughThePipe() {
   server.stop();
 }
 
+void textBeforeThroughThePipe() {
+  Request q{Lang::English, 9, "man", "问题"};
+  q.knowsEnglish = true;
+  q.before = "das Haus 你 ";
+  const Bytes data = encodeRequest(q);
+  Request back;
+  check(decodeRequest(data, back) && back.before == q.before && back.previous == "问题" && back.input == "man" &&
+            back.knowsEnglish && back.last == Lang::English,
+        "text before: round trip");
+  bool cut = false;
+  for (std::size_t n = 0; n < data.size(); ++n) cut |= decodeRequest(Bytes(data.begin(), data.begin() + n), back);
+  Bytes longer = data;
+  longer.push_back(0);
+  check(!cut && !decodeRequest(longer, back), "text before: strict");
+  q.before = std::string(kMaxBefore + 1, 'x');
+  check(decodeRequest(encodeRequest(q), back) && back.before.empty(), "a text that is too long is dropped");
+
+  const std::wstring name = testName(L"before");
+  Engine e;
+  std::istringstream zh("慢\tman\t100\n去\tqu\t100\n"), de("man\t100\nHaus\t100\n");
+  check(e.loadPinyin(zh) && e.loadGerman(de), "engine loads");
+  {
+    PipeServer server(e, name);
+    check(server.start(), "server starts");
+    PipeSource client(name, 2000);
+    Context c;
+    c.before = "Haus ";
+    auto r = client.query("man", 9, c);
+    check(!r.empty() && r[0].text == "man", "German text before reaches the engine");
+    c.before = "去去";
+    r = client.query("man", 9, c);
+    check(!r.empty() && r[0].text == "慢", "Chinese text before reaches the engine");
+    server.stop();
+  }
+
+  // A server of an older version hangs up on the new request: asked again the old way.
+  const std::wstring oldName = testName(L"oldserver");
+  HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  std::thread old([&] {
+    auto open = [&] {
+      return CreateNamedPipeW(oldName.c_str(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 2, 65536,
+                              65536, 0, nullptr);
+    };
+    HANDLE pipe = open();
+    SetEvent(ready);
+    for (int turn = 0; turn < 2; ++turn) {
+      if (!ConnectNamedPipe(pipe, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) break;
+      Bytes in(kMaxMessage);
+      DWORD n = 0;
+      if (ReadFile(pipe, in.data(), static_cast<DWORD>(in.size()), &n, nullptr) && n > 6 && in[6] <= 9) {
+        const Bytes out = encodeResponse({{"alt", Lang::German, 3, 1.0}});
+        WriteFile(pipe, out.data(), static_cast<DWORD>(out.size()), &n, nullptr);
+        FlushFileBuffers(pipe);
+      }
+      HANDLE next = turn == 0 ? open() : INVALID_HANDLE_VALUE;  // exists before the client comes back
+      DisconnectNamedPipe(pipe);
+      CloseHandle(pipe);
+      pipe = next;
+    }
+    if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
+  });
+  WaitForSingleObject(ready, 5000);
+  PipeSource client(oldName, 2000);
+  Context c;
+  c.before = "Haus ";
+  const auto r = client.query("man", 9, c);
+  check(!r.empty() && r[0].text == "alt", "an older server still answers");
+  old.join();
+  CloseHandle(ready);
+}
+
 void roundTrip() {
   const std::wstring name = testName(L"a");
   Engine e, reference;
@@ -478,6 +549,7 @@ int main() {
   prefsThroughThePipe();
   previousWordThroughThePipe();
   englishThroughThePipe();
+  textBeforeThroughThePipe();
   check(defaultPipeName().rfind(L"\\\\.\\pipe\\more_keyboard.", 0) == 0, "default name");
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures == 0 ? 0 : 1;

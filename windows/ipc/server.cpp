@@ -311,7 +311,7 @@ struct PipeServer::Impl {
     conn->in.resize(bytes);
     Request req;
     if (decodeRequest(conn->in, req)) {
-      std::vector<Candidate> cands = engine.query(req.input, req.limit, Context{req.last, req.previous});
+      std::vector<Candidate> cands = engine.query(req.input, req.limit, Context{req.last, req.previous, req.before});
       if (!req.knowsEnglish) {
         // An old DLL rejects the whole answer if a language is unknown.
         for (Candidate& c : cands) {

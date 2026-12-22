@@ -41,6 +41,8 @@ class GermanDict {
              bool apostrophes = false) const;
   // Exact text, by walking the trie.
   bool contains(std::string_view word) const;
+  // How often the word is used, in any capitalisation. 0: not in the dictionary.
+  std::uint64_t countOf(std::string_view word) const;
 
   const std::vector<Entry>& entries() const { return entries_; }
   void collectKeys(std::vector<std::string>& keys) const;
@@ -76,6 +78,7 @@ class GermanDict {
 
   void topWords(int node, std::size_t k, std::vector<int>& out) const;
   std::string_view wordAt(const Entry& e) const;
+  int nodeOf(std::string_view word) const;  // -1: no word starts like this
 
   std::vector<Entry> entries_;
   std::string texts_;

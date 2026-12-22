@@ -27,6 +27,9 @@ struct Languages {
 struct Context {
   Lang last = Lang::None;
   std::string previous;  // the last committed Chinese word, or empty
+  // What stands before the input in the text field, whoever wrote it. The languages
+  // in it decide the order; `last` counts only a little then. Empty: only `last` counts.
+  std::string before;
 };
 
 // A word as the user dictionary knows it.

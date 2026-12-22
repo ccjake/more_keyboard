@@ -28,7 +28,7 @@ struct EngineSource final : mk::CandidateSource {
   EngineHolder* engine = nullptr;
 
   std::vector<mk::Candidate> query(std::string_view input, std::size_t limit, mk::Lang last) override {
-    return query(input, limit, mk::Context{last, std::string()});
+    return query(input, limit, mk::Context{last, std::string(), std::string()});
   }
 
   std::vector<mk::Candidate> query(std::string_view input, std::size_t limit, const mk::Context& context) override {
@@ -443,6 +443,18 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_Native_requ
     std::lock_guard<std::mutex> lock(g_mutex);
     SessionHolder* holder = findSession(session);
     if (holder != nullptr) holder->session.requery();
+  } catch (...) {
+  }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_Native_setBefore(
+    JNIEnv* env, jclass, jlong session, jbyteArray text) {
+  try {
+    std::string before;
+    if (!copyBytes(env, text, &before)) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    SessionHolder* holder = findSession(session);
+    if (holder != nullptr) holder->session.setBefore(before);
   } catch (...) {
   }
 }

@@ -740,6 +740,31 @@ void run(Program& p) {
   check(a.field.text.find(L' ') == std::wstring::npos, "and gets no space: " + utf8(a.field.text));
   p.clear(a);
 
+  // The language of the text that is already there goes first, whoever wrote it.
+  struct Before {
+    const wchar_t* text;
+    const wchar_t* want;
+  };
+  for (const Before& t : {Before{L"Danke, Haus ", L"Danke, Haus man "}, Before{L"你好你好", L"你好你好慢"},
+                          Before{L"Haus, danke.\n你好，好", L"Haus, danke.\n你好，好慢"}}) {
+    p.clear(a);  // also forgets the last word
+    a.field.program(t.text);
+    p.type(a, "man");
+    p.key(a, VK_SPACE);
+    a.field.runWaiting();
+    expect(a, t.want, "language of the text before");
+  }
+  p.clear(a);
+  // Only what stands before the cursor counts.
+  a.field.program(L"你好你好 Haus danke Haus ");
+  a.field.start = a.field.end = 4;
+  a.field.sink->OnSelectionChange();
+  p.type(a, "man");
+  p.key(a, VK_SPACE);
+  a.field.runWaiting();
+  check(a.field.text == L"你好你好慢 Haus danke Haus ", "text behind the cursor does not count: " + utf8(a.field.text));
+  p.clear(a);
+
   // Chinese punctuation after Chinese, unless the server says English only.
   p.type(a, "nihao");
   p.key(a, VK_SPACE);
@@ -767,8 +792,8 @@ int wmain(int argc, wchar_t** argv) {
 
   // Answers instead of the installed server, with a few words only.
   mk::Engine engine;
-  std::istringstream zh("你好\tni hao\t100\n好\thao\t50\n号\thao\t40\n你\tni\t60\n");
-  std::istringstream de("Haus\t50\ndanke\t100\n");
+  std::istringstream zh("你好\tni hao\t100\n好\thao\t50\n号\thao\t40\n你\tni\t60\n慢\tman\t30\n");
+  std::istringstream de("Haus\t50\ndanke\t100\nman\t30\n");
   engine.loadPinyin(zh);
   engine.loadGerman(de);
   mk::win::PipeServer server(engine, mk::win::defaultPipeName(), {}, {}, [] {

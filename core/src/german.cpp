@@ -538,10 +538,10 @@ void GermanDict::query(const std::vector<Unit>& units, std::size_t limit, std::v
   });
 }
 
-bool GermanDict::contains(std::string_view word) const {
-  if (nodes_.empty() || word.empty()) return false;
+int GermanDict::nodeOf(std::string_view word) const {
+  if (nodes_.empty() || word.empty()) return -1;
   std::vector<std::uint32_t> letters;
-  if (!parseGermanWord(word, letters)) return false;
+  if (!parseGermanWord(word, letters)) return -1;
   int node = 0;
   for (std::uint32_t letter : letters) {
     const Node n = nodeAt(static_cast<std::size_t>(node));
@@ -553,14 +553,31 @@ bool GermanDict::contains(std::string_view word) const {
         break;
       }
     }
-    if (child < 0) return false;
+    if (child < 0) return -1;
     node = child;
   }
+  return node;
+}
+
+bool GermanDict::contains(std::string_view word) const {
+  const int node = nodeOf(word);
+  if (node < 0) return false;
   const Node n = nodeAt(static_cast<std::size_t>(node));
   for (std::uint32_t w = 0; w < n.wordCount; ++w) {
     if (wordAt(entries_[static_cast<std::size_t>(words_[n.wordOff + w])]) == word) return true;
   }
   return false;
+}
+
+std::uint64_t GermanDict::countOf(std::string_view word) const {
+  const int node = nodeOf(word);
+  if (node < 0) return 0;
+  const Node n = nodeAt(static_cast<std::size_t>(node));
+  std::uint64_t count = 0;
+  for (std::uint32_t w = 0; w < n.wordCount; ++w) {
+    count += entries_[static_cast<std::size_t>(words_[n.wordOff + w])].count;
+  }
+  return count;
 }
 
 }  // namespace detail

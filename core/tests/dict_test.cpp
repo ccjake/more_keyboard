@@ -168,6 +168,28 @@ int main(int argc, char** argv) {
     within(e, p.first, p.second, 1);
     check(e.query(p.first).front().lang == Lang::English, std::string(p.first) + " stays English after English");
   }
+  // The language of the text before the input goes first, whoever wrote it.
+  auto firstAfter = [&](const char* text, const char* input, const char* want) {
+    mk::Context c;
+    c.before = text;
+    const auto r = e.query(input, 9, c);
+    check(!r.empty() && r[0].text == want, std::string(text) + "+ " + input + " -> " + want + ", got " + (r.empty() ? "" : r[0].text));
+  };
+  const char* deText = "Ich habe heute leider keine Zeit, aber ";
+  const char* zhText = "我今天没有时间，但是";
+  const char* enText = "I don't have time today, but ";
+  for (const auto& p : Pairs{{"man", "man"}, {"die", "die"}, {"wir", "wir"}, {"kan", "kann"}, {"morg", "morgen"},
+                             {"viell", "vielleicht"}}) {
+    firstAfter(deText, p.first, p.second);
+  }
+  for (const auto& p : Pairs{{"wo", "我"}, {"ni", "你"}, {"man", "满"}, {"hai", "还"}, {"mingtian", "明天"}}) {
+    firstAfter(zhText, p.first, p.second);
+  }
+  for (const auto& p : Pairs{{"he", "he"}, {"me", "me"}, {"she", "she"}, {"tomor", "tomorrow"}, {"becau", "because"}}) {
+    firstAfter(enText, p.first, p.second);
+  }
+  firstAfter(deText, "nihao", "你好");
+  firstAfter(zhText, "danke", "danke");
   // One language only.
   e.setLastLang(Lang::None);
   e.setLanguages({false, false, true});

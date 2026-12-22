@@ -264,6 +264,37 @@ void realEngine() {
   check(s.input().size() <= Session::kMaxInput, "empty engine is harmless");
 }
 
+void textBefore() {
+  struct Seen : CandidateSource {
+    std::string before;
+    std::vector<Candidate> query(std::string_view, std::size_t, Lang) override { return {}; }
+    std::vector<Candidate> query(std::string_view input, std::size_t, const Context& c) override {
+      before = c.before;
+      if (input == "nihao") return {zh("你好", 5), zh("你", 2)};
+      return {};
+    }
+  };
+  Seen f;
+  Session s(f);
+  s.onKey(Key::Char, U'n');
+  check(f.before.empty(), "no text at first");
+  s.reset();
+  s.setBefore("Das ");
+  for (char32_t c : std::u32string(U"nihao")) s.onKey(Key::Char, c);
+  same(f.before, "Das ", "the text before reaches the source");
+  s.onKey(Key::Char, U'2');
+  same(f.before, "Das 你", "a part taken from the input stands before the rest");
+  s.reset();
+  s.onKey(Key::Char, U'n');
+  check(f.before.empty(), "reset forgets it");
+  s.reset();
+  std::string longText;
+  for (int i = 0; i < 100; ++i) longText += "\xE4\xBD\xA0";
+  s.setBefore(longText);
+  s.onKey(Key::Char, U'n');
+  same(f.before, longText.substr(0, 255), "only whole characters of the end are kept");
+}
+
 void autoSpaceAndPunct() {
   Fake f;
   fill(f);
@@ -486,6 +517,7 @@ void english() {
 int main() {
   english();
   touch();
+  textBefore();
   autoSpaceAndPunct();
   typing();
   contextPassing();
