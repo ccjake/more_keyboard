@@ -18,6 +18,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -35,6 +36,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         fun onShortcut(shortcut: Shortcut)
         fun onEmoji(text: String)
         fun onDeleteBefore()
+        /** Bring back what [onDeleteBefore] deleted. */
+        fun onUndoDelete() {}
         fun onOpenSettings()
         /** The modifier finger moved outside its key: move the cursor (selecting with the select key). */
         fun onMoveCursor(dx: Int, dy: Int, select: Boolean) {}
@@ -58,6 +61,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private val candidateViews = ArrayList<TextView>(CANDIDATE_POOL)
     private val settingsButton = TextView(context)
     private val emojiButton = TextView(context)
+    private val undoButton = ImageView(context)
+    private var undoOffered = false
     private val clipExpandButton = TextView(context)
     private val removeAsk = TextView(context)
     private val removeConfirm = TextView(context)
@@ -301,11 +306,19 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         showCandidateRow()
     }
 
+    /** Shows the button that brings the deleted text back, right of the emoji button. */
+    fun setUndoDelete(offered: Boolean) {
+        if (undoOffered == offered) return
+        undoOffered = offered
+        if (confirmIndex < 0) showCandidateRow()
+    }
+
     private fun showCandidateRow() {
         if (page == Page.Clip) {
             for (view in candidateViews) view.visibility = GONE
             settingsButton.visibility = GONE
             emojiButton.visibility = GONE
+            undoButton.visibility = GONE
             clipExpandButton.visibility = GONE
             removeAsk.visibility = GONE
             removeConfirm.visibility = GONE
@@ -331,6 +344,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         val extras = if (count == 0) VISIBLE else GONE
         settingsButton.visibility = extras
         emojiButton.visibility = extras
+        undoButton.visibility = if (undoOffered) extras else GONE
         clipExpandButton.visibility = if (offer != null) VISIBLE else GONE
         removeAsk.visibility = GONE
         removeConfirm.visibility = GONE
@@ -345,6 +359,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         for (view in candidateViews) view.visibility = GONE
         settingsButton.visibility = GONE
         emojiButton.visibility = GONE
+        undoButton.visibility = GONE
         clipExpandButton.visibility = GONE
         val ask = context.getString(R.string.candidate_remove_ask, text)
         removeAsk.text = ask
@@ -486,6 +501,19 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         emojiButton.setOnClickListener { showEmoji() }
         candidateRow.addView(
             emojiButton,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
+        )
+        undoButton.scaleType = ImageView.ScaleType.CENTER
+        undoButton.setImageResource(R.drawable.ic_undo)
+        undoButton.contentDescription = context.getString(R.string.key_undo_delete)
+        undoButton.setPadding(dp(12), 0, dp(12), 0)
+        undoButton.isClickable = true
+        undoButton.isFocusable = true
+        undoButton.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        undoButton.visibility = GONE
+        undoButton.setOnClickListener { listener?.onUndoDelete() }
+        candidateRow.addView(
+            undoButton,
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
         )
         for (i in 0 until CANDIDATE_POOL) {
@@ -1330,6 +1358,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private fun styleEmojiButton() {
         emojiButton.setTextColor(Theme.of(night).text)
         emojiButton.setBackgroundColor(0x00000000)
+        undoButton.setColorFilter(Theme.of(night).text)
+        undoButton.setBackgroundColor(0x00000000)
     }
 
     private fun styleRemoveConfirm() {

@@ -1215,6 +1215,53 @@ class KeyboardTest {
     }
 
     @Test
+    fun undoAfterSwipeUpOnBackspace() {
+        val long = "Zeile eins 😊\n" + "wort ".repeat(5000) + "ende"  // more than is read at once
+        set(long)
+        assertEquals(null, key("撤销删除"))
+        swipeUp("删除")
+        expect("")
+        val emoji = find("表情")
+        val undo = find("撤销删除")
+        assertTrue("right of the emoji button", undo.left >= emoji.right)
+        automation.takeScreenshot().let { shot ->
+            File(instrumentation.targetContext.cacheDir, "undo.png").outputStream().use {
+                shot.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
+        swipeUp("删除")  // nothing left to delete: the text can still come back
+        tap("撤销删除")
+        expect(long)
+        assertEquals(long.length to long.length, selection())
+        waitFor("button gone") { key("撤销删除") == null }
+
+        // Only what stood before the cursor goes, with the selection; it comes back in its place.
+        set("abcdef")
+        instrumentation.runOnMainSync { first.setSelection(2, 4) }
+        SystemClock.sleep(200)
+        swipeUp("删除")
+        expect("ef")
+        instrumentation.runOnMainSync { first.setSelection(2) }  // the cursor was moved since
+        SystemClock.sleep(200)
+        tap("撤销删除")
+        expect("abcdef")
+
+        // Typing ends the offer. The cursor stands after what came back.
+        swipeUp("删除")
+        expect("ef")
+        waitFor("button") { key("撤销删除") != null }
+        tap("空格")
+        waitFor("button gone after typing") { key("撤销删除") == null }
+        expect(" ef")
+
+        // Another field never gets the text.
+        swipeUp("删除")
+        waitFor("button again") { key("撤销删除") != null }
+        focus(second)
+        waitFor("button gone in the next field") { key("撤销删除") == null }
+    }
+
+    @Test
     fun settingsButtonWithoutCandidates() {
         assertNotNull(key("设置"))
         type("ni")

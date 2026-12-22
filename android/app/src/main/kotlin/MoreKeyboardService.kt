@@ -59,6 +59,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onCreateInputView(): View {
         val view = KeyboardView(this)
         view.listener = this
+        view.setUndoDelete(deleted != null)
         keyboard = view
         applyKeyboardPrefs()
         return view
@@ -67,6 +68,8 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
         cursor.cancel()
+        // Some editors restart the input when they become empty: the text can still come back.
+        if (!restarting) forgetDeleted()
         selStart = info?.initialSelStart ?: -1
         selEnd = info?.initialSelEnd ?: -1
         abandonComposition()  // also after a restart: the app has replaced the text
@@ -95,6 +98,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onFinishInput() {
+        forgetDeleted()
         abandonComposition()
         super.onFinishInput()
     }
@@ -143,6 +147,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onCodePoint(codePoint: Int) {
+        forgetDeleted()
         dismissOfferIfShown()
         if (direct) {
             sendDirect(codePoint)
@@ -181,6 +186,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onSpace() {
+        forgetDeleted()
         if (direct) {
             sendDirect(' '.code)
             return
@@ -199,6 +205,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onEnter() {
+        forgetDeleted()
         dismissOfferIfShown()
         if (direct) {
             sendEnter()
@@ -210,6 +217,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onCandidate(index: Int) {
+        forgetDeleted()
         if (direct) return
         if (offerVisible() && index == 0) {
             pasteOffer()
@@ -237,6 +245,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onShortcut(shortcut: Shortcut) {
         if (shortcut == Shortcut.Select) return  // the keyboard keeps that state itself
+        forgetDeleted()
         dismissOfferIfShown()
         finishCompositionLikeEnter()
         val action = when (shortcut) {
@@ -255,6 +264,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onEmoji(text: String) {
+        forgetDeleted()
         dismissOfferIfShown()
         if (typeNull || text.isEmpty()) return
         if (!direct) {
@@ -287,14 +297,53 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         ic.beginBatchEdit()
         val selected = ic.getSelectedText(0)
         if (!selected.isNullOrEmpty()) ic.commitText("", 1)
+        val taken = ArrayList<CharSequence>()  // from the cursor backwards
+        if (!selected.isNullOrEmpty()) taken.add(selected)
+        var empty = false
         var rounds = 0
         while (rounds < DELETE_BEFORE_ROUNDS) {
             val before = ic.getTextBeforeCursor(DELETE_BEFORE_CHUNK, 0) ?: break
-            if (before.isEmpty()) break
+            if (before.isEmpty()) {
+                empty = true
+                break
+            }
+            // A short piece was all there is; there again, the editor does not delete.
+            if (rounds > 0 && before.length < DELETE_BEFORE_CHUNK && before.toString() == taken.last().toString()) {
+                taken.clear()
+                break
+            }
             ic.deleteSurroundingText(before.length, 0)
+            taken.add(before)
             rounds++
         }
         ic.endBatchEdit()
+        if (taken.isEmpty()) return  // a second swipe in the empty field keeps what the first one took
+        deleted = taken.asReversed().joinToString("")
+        deletedAll = empty
+        keyboard?.setUndoDelete(true)
+    }
+
+    override fun onUndoDelete() {
+        val text = deleted ?: return
+        val ic = currentInputConnection ?: return
+        forgetDeleted()
+        ic.beginBatchEdit()
+        // It stood at the start of the field, wherever the cursor is by now.
+        if (deletedAll && !ic.getTextBeforeCursor(1, 0).isNullOrEmpty()) ic.setSelection(0, 0)
+        var from = 0
+        while (from < text.length) {
+            var to = minOf(from + DELETE_BEFORE_CHUNK, text.length)
+            if (to < text.length && Character.isLowSurrogate(text[to])) to--
+            ic.commitText(text.substring(from, to), 1)
+            from = to
+        }
+        ic.endBatchEdit()
+    }
+
+    private fun forgetDeleted() {
+        if (deleted == null) return
+        deleted = null
+        keyboard?.setUndoDelete(false)
     }
 
     override fun onOpenSettings() {
@@ -305,6 +354,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun clipboardText(): String? = if (offerVisible()) clipOffer else null
 
     override fun onPasteClipboardPieces(text: String) {
+        if (text.isNotEmpty()) forgetDeleted()
         val offer = clipOffer
         if (offer != null) clipOfferDone = offer
         clearClipOffer()
@@ -375,6 +425,9 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         refreshCandidates()
     }
 
+    /** What the last swipe up on the delete key took away; only in memory, until something is typed. */
+    private var deleted: String? = null
+    private var deletedAll = false  // nothing was left before the cursor
     private var selStart = -1
     private var selEnd = -1
     private val cursor = CursorDriver({ currentInputConnection }, { selStart to selEnd })

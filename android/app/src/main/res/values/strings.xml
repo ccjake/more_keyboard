@@ -17,6 +17,7 @@
     <string name="key_settings_icon" translatable="false">⚙</string>
     <string name="key_emoji">表情</string>
     <string name="key_emoji_icon" translatable="false">😊</string>
+    <string name="key_undo_delete">撤销删除</string>
     <string name="emoji_recent">最近</string>
     <string name="emoji_smileys">笑脸</string>
     <string name="emoji_people">人物</string>
