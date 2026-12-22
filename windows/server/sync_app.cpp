@@ -6,13 +6,17 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <commctrl.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
 
+#include "../ui/theme.h"
 #include "clipboard.h"
 #include "crypto_cng.h"
 #include "device_store.h"
 #include "discovery.h"
 #include "mk/sync.h"
 #include "sync_node.h"
+#include "update.h"
 #include "word_store.h"
 
 #include <atomic>
@@ -31,6 +35,8 @@
 #pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "uxtheme.lib")
 // Buttons in the style of the system.
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' \
 version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -49,6 +55,7 @@ constexpr UINT kMsgCode = WM_APP + 4;
 constexpr UINT kMsgPairEnd = WM_APP + 5;
 constexpr UINT kMsgDevices = WM_APP + 6;
 constexpr UINT kMsgNet = WM_APP + 7;
+constexpr UINT kMsgUpdate = WM_APP + 8;
 constexpr UINT kTimerRefresh = 1;
 constexpr UINT kTimerNet = 2;
 constexpr UINT kTimerSettings = 3;
@@ -73,8 +80,8 @@ constexpr UINT kSetStatus = 708;   // static: last message (joined, failed, allo
 constexpr UINT kSetHint = 709;     // static: help text
 constexpr UINT kSetSyncHint = 710;
 constexpr UINT kSetSelf = 711;
-constexpr UINT kSetGroupBox = 712;
-constexpr UINT kSetAddBox = 713;
+constexpr UINT kSetGroupBox = 712;  // static: 设备组
+constexpr UINT kSetAddBox = 713;    // static: 附近的设备
 constexpr UINT kSetTray = 714;    // checkbox: icon in the notification area
 constexpr UINT kSetEnglishPunct = 715;  // checkbox: English punctuation only
 constexpr UINT kSetLangLabel = 716;     // static: 候选语言
@@ -82,6 +89,12 @@ constexpr UINT kSetLangZh = 717;        // checkbox: 中文
 constexpr UINT kSetLangDe = 718;        // checkbox: 德语
 constexpr UINT kSetLangEn = 719;        // checkbox: 英语
 constexpr UINT kSetAbout = 720;         // static: version and licence
+constexpr UINT kSetUpdate = 721;        // button: look for a new version, download it, install it
+constexpr UINT kSetTitleInput = 722;    // static: titles of the cards
+constexpr UINT kSetTitleSync = 723;
+constexpr UINT kSetTitleDevices = 724;
+constexpr int kCardRadius = 8;
+constexpr int kButtonRadius = 6;
 constexpr DWORD kSettingsRefreshMs = 3000;
 constexpr DWORD kRefreshMs = 60000;
 constexpr DWORD kNetGapMs = 5000;
@@ -190,10 +203,92 @@ int listSel(HWND hwnd, UINT id) {
 #define MK_WIDEN(x) MK_WIDEN2(x)
 
 std::wstring aboutText() {
-  std::wstring text = L"关于：版本 ";
+  std::wstring text = L"版本 ";
   text += MK_WIDEN(MK_VERSION);
   text += L" · GPL-3.0 · github.com/ccjake/more_keyboard";
   return text;
+}
+
+// How a button is drawn. All of them are ordinary buttons for the keyboard and for screen readers.
+enum class Look : DWORD_PTR {
+  Button,
+  Primary,  // the main action, in the accent colour
+  Switch,   // a check box: text on the left, switch on the right
+  Chip,     // a check box: filled when chosen
+};
+
+HFONT makeUiFont(int pt, UINT dpi, int weight = FW_NORMAL) {
+  return CreateFontW(-MulDiv(pt, static_cast<int>(dpi), 72), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                     OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                     L"Microsoft YaHei UI");
+}
+
+void drawButton(HWND hwnd, HDC dc, Look look, const Theme& theme, COLORREF behind) {
+  RECT all{};
+  GetClientRect(hwnd, &all);
+  const UINT dpi = dpiOf(hwnd);
+  const bool enabled = IsWindowEnabled(hwnd) != FALSE;
+  const LRESULT state = SendMessageW(hwnd, BM_GETSTATE, 0, 0);
+  const bool checked = (state & BST_CHECKED) != 0;
+  const bool pressed = (state & BST_PUSHED) != 0;
+  const bool hot = enabled && GetPropW(hwnd, L"mk.hot") != nullptr;
+  const bool focus = GetFocus() == hwnd && (SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS) == 0;
+  wchar_t text[128] = {};
+  GetWindowTextW(hwnd, text, 128);
+
+  fillRect(dc, all, behind);
+  SetBkMode(dc, TRANSPARENT);
+  const HGDIOBJ oldFont = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0)));
+  const COLORREF off = mixColors(theme.dim, behind, 0.4);
+
+  if (look == Look::Switch) {
+    const int height = scale(20, dpi), width = scale(38, dpi), line = scale(2, dpi);
+    RECT track{all.right - width - line, (all.bottom - height) / 2, all.right - line, 0};
+    track.bottom = track.top + height;
+    if (focus) {
+      RECT ring = track;
+      InflateRect(&ring, line, line);
+      fillRoundFrame(dc, ring, height / 2 + line, behind, theme.accent, (std::max)(1, scale(1, dpi)));
+    }
+    COLORREF color = checked ? theme.accent : theme.dim;
+    if (!enabled) color = mixColors(color, behind, 0.6);
+    else if (hot) color = mixColors(color, theme.text, 0.12);
+    fillRound(dc, track, height / 2, color);
+    const int margin = scale(3, dpi);
+    RECT knob = track;
+    InflateRect(&knob, -margin, -margin);
+    if (checked) knob.left = knob.right - (knob.bottom - knob.top);
+    else knob.right = knob.left + (knob.bottom - knob.top);
+    fillRound(dc, knob, (knob.bottom - knob.top) / 2, theme.onAccent);
+    RECT label{0, 0, track.left - scale(8, dpi), all.bottom};
+    SetTextColor(dc, enabled ? theme.text : off);
+    DrawTextW(dc, text, -1, &label, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+  } else {
+    const bool filled = look == Look::Primary || (look == Look::Chip && checked);
+    COLORREF color = filled ? theme.accent : hot || pressed ? theme.hover : theme.control;
+    COLORREF border = filled ? theme.accent : theme.border;
+    COLORREF label = filled ? theme.onAccent : theme.text;
+    if (!enabled) {
+      color = theme.control;
+      border = mixColors(theme.border, behind, 0.4);
+      label = off;
+    } else if (filled && (hot || pressed)) {
+      color = border = mixColors(theme.accent, RGB(0, 0, 0), pressed ? 0.2 : 0.1);
+    }
+    const int radius = scale(kButtonRadius, dpi);
+    if (focus) {
+      const int line = (std::max)(2, scale(2, dpi));
+      fillRoundFrame(dc, all, radius, filled ? theme.onAccent : color, theme.accent, line);
+      RECT inner = all;
+      InflateRect(&inner, -2 * line, -2 * line);
+      if (filled) fillRound(dc, inner, radius - line, color);
+    } else {
+      fillRoundFrame(dc, all, radius, color, border);
+    }
+    SetTextColor(dc, label);
+    DrawTextW(dc, text, -1, &all, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+  }
+  SelectObject(dc, oldFont);
 }
 
 }  // namespace
@@ -227,11 +322,19 @@ struct SyncApp::Impl {
   std::unique_ptr<Discovery> discovery;
   std::unique_ptr<Clipboard> clipboard;
 
+  enum class UpdateStep { Check, Busy, Download, Install };
+  std::unique_ptr<Updater> updater;
+  UpdateStep updateStep = UpdateStep::Check;
+  Release updateRelease;
+  std::wstring updateInstaller;
+
   std::map<std::string, FoundMsg> found;
   std::vector<FoundDevice> menuFound;
   std::vector<mk::sync::Device> menuPaired;
   std::vector<FoundDevice> settingsFound;
   std::vector<mk::sync::Device> settingsPaired;
+  std::vector<std::wstring> settingsFoundLabels;  // as shown now
+  std::vector<std::wstring> settingsMemberLabels;
   std::string settingsFoundSel;
   std::string settingsMemberSel;
 
@@ -241,6 +344,13 @@ struct SyncApp::Impl {
   HFONT pairFont = nullptr;
   HFONT pairBigFont = nullptr;
   HFONT settingsFont = nullptr;
+  HFONT titleFont = nullptr;
+  Theme theme;
+  HBRUSH pageBrush = nullptr;
+  HBRUSH surfaceBrush = nullptr;
+  std::vector<RECT> cards;   // of the settings window
+  std::vector<RECT> frames;  // around its lists
+  std::vector<RECT> lines;   // between the rows of a card
   UINT pairDpi = 96;
   UINT settingsDpi = 96;
   bool pairAnswered = false;
@@ -376,10 +486,128 @@ struct SyncApp::Impl {
   }
 
   void destroySettingsFont() {
-    if (settingsFont != nullptr) {
-      DeleteObject(settingsFont);
-      settingsFont = nullptr;
+    for (HFONT* font : {&settingsFont, &titleFont}) {
+      if (*font != nullptr) DeleteObject(*font);
+      *font = nullptr;
     }
+  }
+
+  // Light or dark, as the rest of Windows.
+  void applyTheme(HWND window) {
+    theme = makeTheme(systemDark());
+    for (HBRUSH* brush : {&pageBrush, &surfaceBrush}) {
+      if (*brush != nullptr) DeleteObject(*brush);
+    }
+    pageBrush = CreateSolidBrush(theme.page);
+    surfaceBrush = CreateSolidBrush(theme.surface);
+    if (window == nullptr) return;
+    const BOOL dark = theme.dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(window, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    for (UINT id : {kSetFound, kSetMembers}) {
+      const HWND list = GetDlgItem(window, static_cast<int>(id));
+      if (list != nullptr) SetWindowTheme(list, theme.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    }
+    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+  }
+
+  void onThemeChange(HWND window, LPARAM what) {
+    if (what != 0 && lstrcmpiW(reinterpret_cast<const wchar_t*>(what), L"ImmersiveColorSet") == 0) applyTheme(window);
+  }
+
+  static LRESULT CALLBACK buttonProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR look) {
+    const HWND parent = GetParent(hwnd);
+    Impl* impl = from(parent);
+    switch (msg) {
+      case WM_ERASEBKGND:
+        return 1;
+      case WM_PAINT:
+      case WM_PRINTCLIENT: {
+        if (impl == nullptr) break;
+        PAINTSTRUCT ps{};
+        HDC target = msg == WM_PAINT ? BeginPaint(hwnd, &ps) : reinterpret_cast<HDC>(wParam);
+        RECT size{};
+        GetClientRect(hwnd, &size);
+        HDC dc = CreateCompatibleDC(target);
+        HBITMAP bitmap = CreateCompatibleBitmap(target, (std::max)(1L, size.right), (std::max)(1L, size.bottom));
+        const HGDIOBJ old = SelectObject(dc, bitmap);
+        drawButton(hwnd, dc, static_cast<Look>(look), impl->theme, impl->theme.surface);
+        BitBlt(target, 0, 0, size.right, size.bottom, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        if (msg == WM_PAINT) EndPaint(hwnd, &ps);
+        return 0;
+      }
+      case WM_MOUSEMOVE:
+        if (GetPropW(hwnd, L"mk.hot") == nullptr) {
+          SetPropW(hwnd, L"mk.hot", reinterpret_cast<HANDLE>(1));
+          TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
+          TrackMouseEvent(&track);
+          InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        break;
+      case WM_MOUSELEAVE:
+        RemovePropW(hwnd, L"mk.hot");
+        InvalidateRect(hwnd, nullptr, FALSE);
+        break;
+      case WM_SETTEXT:
+      case WM_ENABLE:
+      case WM_SETFOCUS:
+      case WM_KILLFOCUS:
+      case WM_UPDATEUISTATE:
+      case BM_SETCHECK:
+      case BM_SETSTATE:
+      case BM_SETSTYLE: {  // the system draws its own button here
+        const LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        return result;
+      }
+      case WM_NCDESTROY:
+        RemovePropW(hwnd, L"mk.hot");
+        RemoveWindowSubclass(hwnd, buttonProc, id);
+        break;
+      default:
+        break;
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
+  }
+
+  static void setLook(HWND button, Look look) {
+    if (button == nullptr) return;
+    SetWindowSubclass(button, buttonProc, 1, static_cast<DWORD_PTR>(look));  // again: changes the look
+    InvalidateRect(button, nullptr, FALSE);
+  }
+
+  void drawListItem(const DRAWITEMSTRUCT& item) const {
+    fillRect(item.hDC, item.rcItem, theme.surface);
+    if (item.itemID == static_cast<UINT>(-1)) return;
+    const bool selected = (item.itemState & ODS_SELECTED) != 0;
+    if (selected) {
+      RECT r = item.rcItem;
+      InflateRect(&r, 0, -scale(1, settingsDpi));
+      fillRound(item.hDC, r, scale(kButtonRadius, settingsDpi), theme.accent);
+    }
+    const LRESULT length = SendMessageW(item.hwndItem, LB_GETTEXTLEN, item.itemID, 0);
+    if (length <= 0) return;
+    std::wstring text(static_cast<std::size_t>(length) + 1, L'\0');
+    SendMessageW(item.hwndItem, LB_GETTEXT, item.itemID, reinterpret_cast<LPARAM>(text.data()));
+    RECT r = item.rcItem;
+    InflateRect(&r, -scale(8, settingsDpi), 0);
+    const HGDIOBJ old = SelectObject(item.hDC, settingsFont);
+    SetBkMode(item.hDC, TRANSPARENT);
+    SetTextColor(item.hDC, selected ? theme.onAccent : theme.text);
+    DrawTextW(item.hDC, text.c_str(), static_cast<int>(length), &r,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(item.hDC, old);
+  }
+
+  void drawSettingsPage(HDC dc) const {
+    RECT all{};
+    GetClientRect(settingsHwnd, &all);
+    fillRect(dc, all, theme.page);
+    for (const RECT& r : cards) fillRoundFrame(dc, r, scale(kCardRadius, settingsDpi), theme.surface, theme.border);
+    for (const RECT& r : frames) fillRoundFrame(dc, r, scale(kButtonRadius, settingsDpi), theme.surface, theme.border);
+    for (const RECT& r : lines) fillRect(dc, r, theme.border);
   }
 
   void closeSettingsWindow() {
@@ -716,28 +944,25 @@ struct SyncApp::Impl {
     }
   }
 
-  void applySettingsFont(HWND child) {
-    if (child != nullptr && settingsFont != nullptr) {
-      SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(settingsFont), TRUE);
-    }
-  }
-
   HWND makeChild(const wchar_t* cls, const wchar_t* text, DWORD style, UINT id) {
     HWND child = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, settingsHwnd,
                                  reinterpret_cast<HMENU>(static_cast<UINT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
-    applySettingsFont(child);
     return child;
+  }
+
+  void makeButton(const wchar_t* text, UINT id, Look look) {
+    const DWORD style = look == Look::Switch || look == Look::Chip ? BS_AUTOCHECKBOX : BS_PUSHBUTTON;
+    setLook(makeChild(L"BUTTON", text, WS_TABSTOP | style, id), look);
   }
 
   void layoutSettings(const RECT* place) {
     if (settingsHwnd == nullptr) return;
     settingsDpi = dpiOf(settingsHwnd);
     destroySettingsFont();
-    settingsFont = CreateFontW(-MulDiv(9, static_cast<int>(settingsDpi), 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                               DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-    const int w = scale(420, settingsDpi);
-    const int h = scale(628, settingsDpi);
+    settingsFont = makeUiFont(9, settingsDpi);
+    titleFont = makeUiFont(9, settingsDpi, FW_SEMIBOLD);
+    const int w = scale(520, settingsDpi);
+    const int h = scale(592, settingsDpi);
     RECT rc{0, 0, w, h};
     AdjustWindowRectExForDpi(&rc, static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_STYLE)), FALSE,
                              static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_EXSTYLE)), settingsDpi);
@@ -761,51 +986,61 @@ struct SyncApp::Impl {
     }
     SetWindowPos(settingsHwnd, HWND_TOP, x, y, ww, hh, SWP_NOACTIVATE);
 
-    const int pad = scale(16, settingsDpi);
-    const int inner = w - pad * 2;
-    auto move = [&](UINT id, int cx, int cy, int cw, int ch) {
+    auto px = [&](int value) { return scale(value, settingsDpi); };
+    auto move = [&](UINT id, int x0, int y0, int width, int height) {  // in units of 1/96 inch
       HWND child = GetDlgItem(settingsHwnd, static_cast<int>(id));
-      if (child != nullptr) {
-        MoveWindow(child, cx, cy, cw, ch, TRUE);
-        applySettingsFont(child);
-      }
+      if (child == nullptr) return;
+      MoveWindow(child, px(x0), px(y0), px(x0 + width) - px(x0), px(y0 + height) - px(y0), TRUE);
+      const bool title = id == kSetTitleInput || id == kSetTitleSync || id == kSetTitleDevices;
+      SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(title ? titleFont : settingsFont), TRUE);
     };
-    move(kSetSync, pad, scale(12, settingsDpi), inner, scale(22, settingsDpi));
-    move(kSetSyncHint, pad, scale(36, settingsDpi), inner, scale(32, settingsDpi));
-    move(kSetWords, pad, scale(72, settingsDpi), scale(200, settingsDpi), scale(22, settingsDpi));
-    move(kSetSelf, pad + scale(200, settingsDpi), scale(72, settingsDpi), inner - scale(200, settingsDpi),
-         scale(22, settingsDpi));
-    move(kSetTray, pad, scale(100, settingsDpi), inner, scale(22, settingsDpi));
-    move(kSetEnglishPunct, pad, scale(128, settingsDpi), inner, scale(22, settingsDpi));
-    move(kSetLangLabel, pad, scale(156, settingsDpi), scale(80, settingsDpi), scale(22, settingsDpi));
-    move(kSetLangZh, pad + scale(84, settingsDpi), scale(156, settingsDpi), scale(64, settingsDpi),
-         scale(22, settingsDpi));
-    move(kSetLangDe, pad + scale(152, settingsDpi), scale(156, settingsDpi), scale(64, settingsDpi),
-         scale(22, settingsDpi));
-    move(kSetLangEn, pad + scale(220, settingsDpi), scale(156, settingsDpi), scale(64, settingsDpi),
-         scale(22, settingsDpi));
-    move(kSetGroupBox, scale(12, settingsDpi), scale(186, settingsDpi), w - scale(24, settingsDpi),
-         scale(168, settingsDpi));
-    move(kSetMembers, pad + scale(8, settingsDpi), scale(208, settingsDpi), inner - scale(16, settingsDpi),
-         scale(96, settingsDpi));
-    move(kSetRemove, pad + scale(8, settingsDpi), scale(312, settingsDpi), scale(120, settingsDpi),
-         scale(28, settingsDpi));
-    move(kSetLeave, pad + scale(136, settingsDpi), scale(312, settingsDpi), scale(120, settingsDpi),
-         scale(28, settingsDpi));
-    move(kSetAddBox, scale(12, settingsDpi), scale(362, settingsDpi), w - scale(24, settingsDpi),
-         scale(176, settingsDpi));
-    move(kSetFound, pad + scale(8, settingsDpi), scale(384, settingsDpi), inner - scale(16, settingsDpi),
-         scale(72, settingsDpi));
-    move(kSetPair, pad + scale(8, settingsDpi), scale(464, settingsDpi), scale(80, settingsDpi),
-         scale(28, settingsDpi));
-    move(kSetAllow, pad + scale(96, settingsDpi), scale(464, settingsDpi), scale(160, settingsDpi),
-         scale(28, settingsDpi));
-    move(kSetHint, pad + scale(8, settingsDpi), scale(498, settingsDpi), inner - scale(16, settingsDpi),
-         scale(32, settingsDpi));
-    move(kSetStatus, pad, scale(548, settingsDpi), inner - scale(96, settingsDpi), scale(36, settingsDpi));
-    move(IDCANCEL, w - pad - scale(80, settingsDpi), scale(552, settingsDpi), scale(80, settingsDpi),
-         scale(28, settingsDpi));
-    move(kSetAbout, pad, scale(592, settingsDpi), inner, scale(20, settingsDpi));
+    auto rect = [&](int left, int top, int right, int bottom) { return RECT{px(left), px(top), px(right), px(bottom)}; };
+    cards.clear();
+    frames.clear();
+    lines.clear();
+    auto line = [&](int top) { lines.push_back({px(28), px(top), px(492), px(top) + 1}); };
+
+    move(kSetTitleInput, 20, 12, 200, 18);
+    cards.push_back(rect(16, 34, 504, 154));
+    move(kSetLangLabel, 28, 40, 160, 28);
+    move(kSetLangZh, 292, 40, 62, 28);
+    move(kSetLangDe, 361, 40, 62, 28);
+    move(kSetLangEn, 430, 40, 62, 28);
+    line(74);
+    move(kSetEnglishPunct, 28, 78, 464, 32);
+    line(114);
+    move(kSetTray, 28, 118, 464, 32);
+
+    move(kSetTitleSync, 20, 164, 200, 18);
+    cards.push_back(rect(16, 186, 504, 280));
+    move(kSetSync, 28, 191, 464, 28);
+    move(kSetSyncHint, 28, 219, 400, 18);
+    line(240);
+    move(kSetWords, 28, 244, 464, 32);
+
+    move(kSetTitleDevices, 20, 290, 160, 18);
+    move(kSetSelf, 200, 290, 300, 18);
+    cards.push_back(rect(16, 312, 504, 508));
+    move(kSetGroupBox, 28, 320, 220, 18);
+    move(kSetAddBox, 272, 320, 220, 18);
+    frames.push_back(rect(28, 342, 248, 424));
+    frames.push_back(rect(272, 342, 492, 424));
+    move(kSetMembers, 32, 346, 212, 74);
+    move(kSetFound, 276, 346, 212, 74);
+    move(kSetRemove, 28, 432, 106, 28);
+    move(kSetLeave, 142, 432, 106, 28);
+    move(kSetPair, 272, 432, 76, 28);
+    move(kSetAllow, 356, 432, 136, 28);
+    move(kSetHint, 28, 466, 464, 32);
+
+    cards.push_back(rect(16, 518, 504, 558));
+    move(kSetAbout, 28, 529, 330, 18);
+    move(kSetUpdate, 372, 524, 120, 28);
+    move(kSetStatus, 20, 566, 480, 18);
+    for (UINT id : {kSetMembers, kSetFound}) {
+      SendDlgItemMessageW(settingsHwnd, static_cast<int>(id), LB_SETITEMHEIGHT, 0, px(24));
+    }
+    InvalidateRect(settingsHwnd, nullptr, TRUE);
   }
 
   void updateSettingsButtons() {
@@ -820,6 +1055,15 @@ struct SyncApp::Impl {
                                                                                                           : FALSE);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetLeave)),
                  (syncOn && !settingsPaired.empty()) ? TRUE : FALSE);
+  }
+
+  // Called every few seconds: leaves a list alone that has not changed, so that it does not flicker.
+  static void fillList(HWND list, const std::vector<std::wstring>& labels, std::vector<std::wstring>& shown) {
+    if (list == nullptr) return;
+    if (labels == shown && SendMessageW(list, LB_GETCOUNT, 0, 0) == static_cast<LRESULT>(labels.size())) return;
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    for (const std::wstring& label : labels) SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+    shown = labels;
   }
 
   void refreshSettings() {
@@ -843,38 +1087,35 @@ struct SyncApp::Impl {
 
     HWND foundList = GetDlgItem(settingsHwnd, static_cast<int>(kSetFound));
     HWND memberList = GetDlgItem(settingsHwnd, static_cast<int>(kSetMembers));
-    if (foundList != nullptr) SendMessageW(foundList, LB_RESETCONTENT, 0, 0);
-    if (memberList != nullptr) SendMessageW(memberList, LB_RESETCONTENT, 0, 0);
+    std::vector<std::wstring> foundLabels, memberLabels;
 
     int foundSel = -1;
     int memberSel = -1;
     if (syncOn) {
       for (std::size_t i = 0; i < settingsFound.size(); ++i) {
         const std::wstring label = displayName(settingsFound[i].name, settingsFound[i].id);
-        if (foundList != nullptr) {
-          SendMessageW(foundList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
-        }
+        foundLabels.push_back(label);
         if (!settingsFoundSel.empty() && settingsFound[i].id == settingsFoundSel) foundSel = static_cast<int>(i);
       }
       for (std::size_t i = 0; i < settingsPaired.size(); ++i) {
         std::wstring label = displayName(settingsPaired[i].name, settingsPaired[i].id);
         label += isConnected(settingsPaired[i].id) ? L"（已连接）" : L"（未连接）";
-        if (memberList != nullptr) {
-          SendMessageW(memberList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
-        }
+        memberLabels.push_back(label);
         if (!settingsMemberSel.empty() && settingsPaired[i].id == settingsMemberSel) memberSel = static_cast<int>(i);
       }
     } else {
       settingsFoundSel.clear();
       settingsMemberSel.clear();
     }
+    fillList(foundList, foundLabels, settingsFoundLabels);
+    fillList(memberList, memberLabels, settingsMemberLabels);
     if (foundList != nullptr) SendMessageW(foundList, LB_SETCURSEL, static_cast<WPARAM>(foundSel), 0);
     if (memberList != nullptr) SendMessageW(memberList, LB_SETCURSEL, static_cast<WPARAM>(memberSel), 0);
     if (foundSel < 0) settingsFoundSel.clear();
     if (memberSel < 0) settingsMemberSel.clear();
 
     SetDlgItemTextW(settingsHwnd, static_cast<int>(kSetHint),
-                    syncOn ? L"两台设备都打开同步。在另一台设备上选“允许加入”，再在这里选中它并点“添加”；或者反过来。"
+                    syncOn ? L"两台设备都打开同步。在另一台设备上选“允许加入”，再在这里选中它并点“添加”；\n或者反过来。"
                            : L"打开剪贴板同步后，才能添加设备。");
     if (syncOn && store) {
       std::wstring self = L"本机：";
@@ -898,39 +1139,44 @@ struct SyncApp::Impl {
       return;
     }
     settingsHwnd = CreateWindowExW(WS_EX_APPWINDOW, kSettingsClass, L"more_keyboard 设置",
-                                   WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT,
-                                   CW_USEDEFAULT, 420, 628, nullptr, nullptr, GetModuleHandleW(nullptr), this);
+                                   WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN, CW_USEDEFAULT,
+                                   CW_USEDEFAULT, 520, 592, nullptr, nullptr, GetModuleHandleW(nullptr), this);
     if (settingsHwnd == nullptr) return;
     HICON icon = appIcon();
     if (icon != nullptr) {
       SendMessageW(settingsHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
       SendMessageW(settingsHwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
     }
-    makeChild(L"BUTTON", L"", BS_GROUPBOX, kSetGroupBox);
-    makeChild(L"BUTTON", L"", BS_GROUPBOX, kSetAddBox);
-    SetDlgItemTextW(settingsHwnd, static_cast<int>(kSetGroupBox), L"设备组");
-    SetDlgItemTextW(settingsHwnd, static_cast<int>(kSetAddBox), L"添加设备");
-    makeChild(L"BUTTON", L"剪贴板同步", WS_TABSTOP | BS_AUTOCHECKBOX, kSetSync);
-    makeChild(L"STATIC", L"同一 Wi-Fi 下，设备组里的设备互相同步复制的文字。", SS_LEFT | SS_NOPREFIX, kSetSyncHint);
-    makeChild(L"BUTTON", L"同步学到的词", WS_TABSTOP | BS_AUTOCHECKBOX, kSetWords);
+    const DWORD label = SS_LEFT | SS_NOPREFIX;
+    const DWORD list = WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS;
+    makeChild(L"STATIC", L"输入", label, kSetTitleInput);
+    makeChild(L"STATIC", L"候选语言", label | SS_CENTERIMAGE, kSetLangLabel);
+    makeButton(L"中文", kSetLangZh, Look::Chip);
+    makeButton(L"德语", kSetLangDe, Look::Chip);
+    makeButton(L"英语", kSetLangEn, Look::Chip);
+    makeButton(L"只用英语标点（不转成中文标点）", kSetEnglishPunct, Look::Switch);
+    makeButton(L"在任务栏右下角显示图标", kSetTray, Look::Switch);
+    makeChild(L"STATIC", L"同步", label, kSetTitleSync);
+    makeButton(L"剪贴板同步", kSetSync, Look::Switch);
+    makeChild(L"STATIC", L"同一 Wi-Fi 下，设备组里的设备互相同步复制的文字。", label, kSetSyncHint);
+    makeButton(L"同步学到的词", kSetWords, Look::Switch);
+    makeChild(L"STATIC", L"设备", label, kSetTitleDevices);
     makeChild(L"STATIC", L"", SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS, kSetSelf);
-    makeChild(L"BUTTON", L"在任务栏右下角显示图标", WS_TABSTOP | BS_AUTOCHECKBOX, kSetTray);
-    makeChild(L"BUTTON", L"只用英语标点（不转成中文标点）", WS_TABSTOP | BS_AUTOCHECKBOX, kSetEnglishPunct);
-    makeChild(L"STATIC", L"候选语言：", SS_LEFT | SS_NOPREFIX | SS_CENTERIMAGE, kSetLangLabel);
-    makeChild(L"BUTTON", L"中文", WS_TABSTOP | BS_AUTOCHECKBOX, kSetLangZh);
-    makeChild(L"BUTTON", L"德语", WS_TABSTOP | BS_AUTOCHECKBOX, kSetLangDe);
-    makeChild(L"BUTTON", L"英语", WS_TABSTOP | BS_AUTOCHECKBOX, kSetLangEn);
-    makeChild(L"LISTBOX", L"", WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, kSetMembers);
-    makeChild(L"BUTTON", L"移出设备组", WS_TABSTOP | BS_PUSHBUTTON, kSetRemove);
-    makeChild(L"BUTTON", L"离开设备组", WS_TABSTOP | BS_PUSHBUTTON, kSetLeave);
-    makeChild(L"LISTBOX", L"", WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, kSetFound);
-    makeChild(L"BUTTON", L"添加", WS_TABSTOP | BS_PUSHBUTTON, kSetPair);
-    makeChild(L"BUTTON", L"允许加入（2 分钟）", WS_TABSTOP | BS_PUSHBUTTON, kSetAllow);
-    makeChild(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, kSetHint);
-    makeChild(L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, kSetStatus);
-    makeChild(L"BUTTON", L"关闭", WS_TABSTOP | BS_PUSHBUTTON, IDCANCEL);
+    makeChild(L"STATIC", L"设备组", label, kSetGroupBox);
+    makeChild(L"LISTBOX", L"", list, kSetMembers);
+    makeButton(L"移出设备组", kSetRemove, Look::Button);
+    makeButton(L"离开设备组", kSetLeave, Look::Button);
+    makeChild(L"STATIC", L"附近的设备", label, kSetAddBox);
+    makeChild(L"LISTBOX", L"", list, kSetFound);
+    makeButton(L"添加", kSetPair, Look::Primary);
+    makeButton(L"允许加入（2 分钟）", kSetAllow, Look::Button);
+    makeChild(L"STATIC", L"", label, kSetHint);
     const std::wstring about = aboutText();
-    makeChild(L"STATIC", about.c_str(), SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, kSetAbout);
+    makeChild(L"STATIC", about.c_str(), label | SS_ENDELLIPSIS, kSetAbout);
+    makeButton(L"检查更新", kSetUpdate, Look::Button);
+    makeChild(L"STATIC", L"", label | SS_ENDELLIPSIS, kSetStatus);
+    showUpdateStep();
+    applyTheme(settingsHwnd);
     layoutSettings(nullptr);
     SetWindowPos(settingsHwnd, nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
     SetForegroundWindow(settingsHwnd);
@@ -944,7 +1190,80 @@ struct SyncApp::Impl {
     ShowWindow(settingsHwnd, SW_HIDE);
   }
 
+  void showUpdateStep() {
+    if (settingsHwnd == nullptr) return;
+    const HWND button = GetDlgItem(settingsHwnd, static_cast<int>(kSetUpdate));
+    if (updateStep == UpdateStep::Check) SetWindowTextW(button, L"检查更新");
+    if (updateStep == UpdateStep::Download || updateStep == UpdateStep::Install) {
+      std::wstring version;
+      utf8ToWide(updateRelease.version, version);
+      SetWindowTextW(button, ((updateStep == UpdateStep::Download ? L"下载 v" : L"安装 v") + version).c_str());
+    }
+    EnableWindow(button, updateStep != UpdateStep::Busy);
+    setLook(button, updateStep == UpdateStep::Download || updateStep == UpdateStep::Install ? Look::Primary : Look::Button);
+  }
+
+  void onUpdateButton() {
+    if (updateStep == UpdateStep::Busy) return;
+    if (!updater) updater = std::make_unique<Updater>(hwnd, kMsgUpdate, MK_VERSION);
+    const HWND button = GetDlgItem(settingsHwnd, static_cast<int>(kSetUpdate));
+    if (updateStep == UpdateStep::Install) {
+      // Windows asks for administrator rights. The installer ends this program; the next key press starts the new one.
+      const auto result = reinterpret_cast<INT_PTR>(
+          ShellExecuteW(settingsHwnd, L"runas", updateInstaller.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+      setStatus(result > 32 ? L"正在安装。装完后这个窗口会关闭，继续打字就是新版。" : L"没有安装，可以再点一次。");
+      return;
+    }
+    const bool download = updateStep == UpdateStep::Download;
+    updateStep = UpdateStep::Busy;
+    showUpdateStep();
+    SetWindowTextW(button, download ? L"下载中 0%" : L"正在检查…");
+    setStatus(L"");
+    if (download) updater->download(updateRelease, joinPath(folder, L"update"));
+    else updater->check();
+  }
+
+  void onUpdate(const Updater::Message& m) {
+    std::wstring version;
+    utf8ToWide(m.release.version, version);
+    switch (m.event) {
+      case Updater::Event::Progress:
+        if (settingsHwnd != nullptr) {
+          SetDlgItemTextW(settingsHwnd, static_cast<int>(kSetUpdate),
+                          (L"下载中 " + std::to_wstring(m.percent) + L"%").c_str());
+        }
+        return;
+      case Updater::Event::UpToDate:
+        updateStep = UpdateStep::Check;
+        setStatus(L"已经是最新版。");
+        break;
+      case Updater::Event::Available:
+        updateStep = UpdateStep::Download;
+        updateRelease = m.release;
+        setStatus((L"有新版 v" + version + L"，约 " + std::to_wstring((m.release.size + 999999) / 1000000) + L" MB。").c_str());
+        break;
+      case Updater::Event::Ready:
+        updateStep = UpdateStep::Install;
+        updateInstaller = m.installer;
+        setStatus((L"v" + version + L" 已下载。点“安装”后，请在 Windows 的提示里选“是”。").c_str());
+        break;
+      case Updater::Event::DownloadFailed:
+        updateStep = UpdateStep::Download;
+        setStatus(L"下载失败，请检查网络后再试。");
+        break;
+      case Updater::Event::CheckFailed:
+        updateStep = UpdateStep::Check;
+        setStatus(L"无法检查更新，请检查网络后再试。");
+        break;
+    }
+    showUpdateStep();
+  }
+
   void onSettingsCommand(UINT id, UINT code) {
+    if (id == kSetUpdate && code == BN_CLICKED) {
+      onUpdateButton();
+      return;
+    }
     if (id == kSetSync && code == BN_CLICKED) {
       const bool want = SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetSync), BM_GETCHECK, 0, 0) == BST_CHECKED;
       setSync(want);
@@ -1031,12 +1350,8 @@ struct SyncApp::Impl {
     if (pairHwnd == nullptr) return;
     pairDpi = dpiOf(pairHwnd);
     destroyPairFonts();
-    pairFont = CreateFontW(-scale(16, pairDpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                           DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    pairBigFont = CreateFontW(-scale(36, pairDpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                              DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    pairFont = makeUiFont(11, pairDpi);
+    pairBigFont = makeUiFont(27, pairDpi, FW_SEMIBOLD);
     const int w = scale(320, pairDpi);
     const int h = scale(244, pairDpi);
     RECT rc{0, 0, w, h};
@@ -1075,7 +1390,7 @@ struct SyncApp::Impl {
       MoveWindow(note, pad, scale(130, pairDpi), inner, scale(46, pairDpi), TRUE);
       if (pairFont) SendMessageW(note, WM_SETFONT, reinterpret_cast<WPARAM>(pairFont), TRUE);
     }
-    const int bw = scale(100, pairDpi);
+    const int bw = (inner - scale(12, pairDpi)) / 2;
     const int bh = scale(32, pairDpi);
     const int by = scale(192, pairDpi);
     if (same) {
@@ -1128,6 +1443,10 @@ struct SyncApp::Impl {
     CreateWindowExW(0, L"BUTTON", L"不同", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 0, 0,
                     0, pairHwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(kPairDiff)),
                     GetModuleHandleW(nullptr), nullptr);
+    // Neither answer stands out: the numbers have to be compared.
+    setLook(GetDlgItem(pairHwnd, kPairSame), Look::Button);
+    setLook(GetDlgItem(pairHwnd, kPairDiff), Look::Button);
+    applyTheme(pairHwnd);
     layoutPair(nullptr);
     // Not ShowWindow: its first call obeys how the process was started, maybe hidden.
     SetWindowPos(pairHwnd, nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
@@ -1190,9 +1509,20 @@ struct SyncApp::Impl {
           }
           break;
         }
+        case WM_ERASEBKGND: {
+          RECT all{};
+          GetClientRect(hwnd, &all);
+          fillRect(reinterpret_cast<HDC>(wParam), all, impl->theme.surface);
+          return 1;
+        }
         case WM_CTLCOLORSTATIC:
           SetBkMode(reinterpret_cast<HDC>(wParam), TRANSPARENT);
-          return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+          SetTextColor(reinterpret_cast<HDC>(wParam),
+                       GetDlgCtrlID(reinterpret_cast<HWND>(lParam)) == 604 ? impl->theme.secondary : impl->theme.text);
+          return reinterpret_cast<LRESULT>(impl->surfaceBrush);
+        case WM_SETTINGCHANGE:
+          impl->onThemeChange(hwnd, lParam);
+          break;
         case DM_GETDEFID:  // Enter presses the button that has the focus
           return MAKELONG(GetFocus() == GetDlgItem(hwnd, kPairSame) ? kPairSame : kPairDiff, DC_HASDEFID);
         case WM_CLOSE:
@@ -1230,17 +1560,27 @@ struct SyncApp::Impl {
         case WM_COMMAND:
           impl->onSettingsCommand(LOWORD(wParam), HIWORD(wParam));
           return 0;
+        case WM_ERASEBKGND:
+          impl->drawSettingsPage(reinterpret_cast<HDC>(wParam));
+          return 1;
+        case WM_CTLCOLORLISTBOX:
+          return reinterpret_cast<LRESULT>(impl->surfaceBrush);
         case WM_CTLCOLORSTATIC: {
-          const HWND child = reinterpret_cast<HWND>(lParam);
-          SetBkMode(reinterpret_cast<HDC>(wParam), TRANSPARENT);
-          if (child == GetDlgItem(hwnd, static_cast<int>(kSetSyncHint)) ||
-              child == GetDlgItem(hwnd, static_cast<int>(kSetHint)) ||
-              child == GetDlgItem(hwnd, static_cast<int>(kSetSelf)) ||
-              child == GetDlgItem(hwnd, static_cast<int>(kSetAbout))) {
-            SetTextColor(reinterpret_cast<HDC>(wParam), RGB(0x80, 0x80, 0x80));
-          }
-          return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+          const HDC dc = reinterpret_cast<HDC>(wParam);
+          const UINT id = static_cast<UINT>(GetDlgCtrlID(reinterpret_cast<HWND>(lParam)));
+          SetBkMode(dc, TRANSPARENT);
+          const bool plain = id == kSetLangLabel || id == kSetStatus;
+          SetTextColor(dc, plain ? impl->theme.text : impl->theme.secondary);
+          const bool onPage = id == kSetTitleInput || id == kSetTitleSync || id == kSetTitleDevices || id == kSetSelf ||
+                              id == kSetStatus;
+          return reinterpret_cast<LRESULT>(onPage ? impl->pageBrush : impl->surfaceBrush);
         }
+        case WM_DRAWITEM:
+          impl->drawListItem(*reinterpret_cast<const DRAWITEMSTRUCT*>(lParam));
+          return TRUE;
+        case WM_SETTINGCHANGE:
+          impl->onThemeChange(hwnd, lParam);
+          break;
         case WM_TIMER:
           if (wParam == kTimerSettings) impl->refreshSettings();
           return 0;
@@ -1323,6 +1663,11 @@ struct SyncApp::Impl {
         case kMsgNet:
           impl->requestRefresh(false);
           return 0;
+        case kMsgUpdate: {
+          const std::unique_ptr<Updater::Message> owned(reinterpret_cast<Updater::Message*>(lParam));
+          if (owned) impl->onUpdate(*owned);
+          return 0;
+        }
         case WM_TIMER:
           if (wParam == kTimerRefresh) impl->requestRefresh(false);
           else if (wParam == kTimerNet) impl->requestRefresh(false);
@@ -1462,8 +1807,16 @@ SyncApp::~SyncApp() {
     impl_->crypto.reset();
     impl_->removeIcon();
     impl_->freePending();
+    impl_->updater.reset();
+    MSG left;
+    while (impl_->hwnd != nullptr && PeekMessageW(&left, impl_->hwnd, kMsgUpdate, kMsgUpdate, PM_REMOVE)) {
+      delete reinterpret_cast<Updater::Message*>(left.lParam);
+    }
     impl_->closePairWindow();
     impl_->closeSettingsWindow();
+    for (HBRUSH brush : {impl_->pageBrush, impl_->surfaceBrush}) {
+      if (brush != nullptr) DeleteObject(brush);
+    }
     if (impl_->ipNotify != nullptr) {
       CancelMibChangeNotify2(impl_->ipNotify);
       impl_->ipNotify = nullptr;

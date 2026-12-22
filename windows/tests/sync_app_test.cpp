@@ -178,7 +178,9 @@ int main(int argc, char** argv) {
       for (UINT id : {mk::win::kSetSync, mk::win::kSetSyncHint, mk::win::kSetWords, mk::win::kSetSelf, mk::win::kSetTray,
                       mk::win::kSetEnglishPunct, mk::win::kSetLangLabel, mk::win::kSetLangZh, mk::win::kSetLangDe,
                       mk::win::kSetLangEn, mk::win::kSetGroupBox, mk::win::kSetAddBox, mk::win::kSetStatus,
-                      static_cast<UINT>(IDCANCEL), mk::win::kSetAbout}) {
+                      mk::win::kSetAbout, mk::win::kSetUpdate, mk::win::kSetTitleInput, mk::win::kSetTitleSync,
+                      mk::win::kSetTitleDevices, mk::win::kSetMembers, mk::win::kSetFound, mk::win::kSetRemove,
+                      mk::win::kSetLeave, mk::win::kSetPair, mk::win::kSetAllow, mk::win::kSetHint}) {
         RECT r{}, both{};
         GetWindowRect(GetDlgItem(s, static_cast<int>(id)), &r);
         MapWindowPoints(nullptr, s, reinterpret_cast<POINT*>(&r), 2);
@@ -187,6 +189,34 @@ int main(int argc, char** argv) {
         for (const RECT& other : rows) check(!IntersectRect(&both, &r, &other), "no overlap: " + std::to_string(id));
         rows.push_back(r);
       }
+    }
+
+    {  // the steps of an update, without the network
+      using mk::win::Updater;
+      check(textOf(s, mk::win::kSetUpdate) == L"检查更新" && enabled(s, mk::win::kSetUpdate), "update button at first");
+      auto tell = [&](Updater::Event event, int percent = 0) {
+        auto* m = new Updater::Message;
+        m->event = event;
+        m->release.version = "9.8.7";
+        m->release.size = 30716173;
+        m->percent = percent;
+        PostMessageW(i.hwnd, mk::win::kMsgUpdate, 0, reinterpret_cast<LPARAM>(m));
+        pump(app);
+      };
+      tell(Updater::Event::UpToDate);
+      check(textOf(s, mk::win::kSetStatus) == L"已经是最新版。" && textOf(s, mk::win::kSetUpdate) == L"检查更新", "nothing new");
+      tell(Updater::Event::Available);
+      check(textOf(s, mk::win::kSetUpdate) == L"下载 v9.8.7" && textOf(s, mk::win::kSetStatus).find(L"31 MB") != std::wstring::npos,
+            "a new version can be downloaded");
+      tell(Updater::Event::Progress, 42);
+      check(textOf(s, mk::win::kSetUpdate) == L"下载中 42%", "progress");
+      tell(Updater::Event::DownloadFailed);
+      check(textOf(s, mk::win::kSetUpdate) == L"下载 v9.8.7" && enabled(s, mk::win::kSetUpdate), "again after a failure");
+      tell(Updater::Event::Ready);
+      check(textOf(s, mk::win::kSetUpdate) == L"安装 v9.8.7", "ready to install");
+      if (argc > 5) picture(s, argv[5]);
+      tell(Updater::Event::CheckFailed);
+      check(textOf(s, mk::win::kSetUpdate) == L"检查更新", "check again");
     }
 
     // A node that does not run takes the answers.
@@ -225,6 +255,14 @@ int main(int argc, char** argv) {
     check(SendDlgItemMessageW(s, mk::win::kSetFound, LB_GETCURSEL, 0, 0) == 0 && enabled(s, mk::win::kSetPair),
           "the choice survives a refresh");
     if (argc > 4) picture(s, argv[4]);
+    if (argc > 6) {
+      i.theme = mk::win::makeTheme(!i.theme.dark);
+      for (HBRUSH* b : {&i.pageBrush, &i.surfaceBrush}) DeleteObject(*b);
+      i.pageBrush = CreateSolidBrush(i.theme.page);
+      i.surfaceBrush = CreateSolidBrush(i.theme.surface);
+      picture(s, argv[6]);
+      i.applyTheme(s);
+    }
     i.syncOn = false;
     i.found.clear();
     SendMessageW(s, WM_CLOSE, 0, 0);

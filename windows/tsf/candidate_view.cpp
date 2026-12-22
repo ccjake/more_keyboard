@@ -1,5 +1,7 @@
 #include "candidate_view.h"
 
+#include "../ui/theme.h"
+
 #include <algorithm>
 #include <string>
 #include <wchar.h>
@@ -7,16 +9,9 @@
 namespace mk::win {
 namespace {
 
-constexpr COLORREF kAccent = RGB(0x2F, 0x6F, 0xED);
-constexpr COLORREF kLightBg = RGB(0xFF, 0xFF, 0xFF);
-constexpr COLORREF kLightText = RGB(0x1F, 0x1F, 0x1F);
-constexpr COLORREF kLightBorder = RGB(0xD9, 0xD9, 0xD9);
-constexpr COLORREF kDarkBg = RGB(0x2B, 0x2B, 0x2B);
-constexpr COLORREF kDarkText = RGB(0xF2, 0xF2, 0xF2);
-constexpr COLORREF kDarkBorder = RGB(0x45, 0x45, 0x45);
-constexpr COLORREF kGrey = RGB(0x80, 0x80, 0x80);
-constexpr COLORREF kDim = RGB(0xB0, 0xB0, 0xB0);
-constexpr COLORREF kDimDark = RGB(0x70, 0x70, 0x70);
+// Between the edge of the selection and the text; its corners are as round as the window itself.
+constexpr int kItemPad = 7;
+constexpr int kRadius = 6;
 
 int scale(int value, UINT dpi) { return MulDiv(value, static_cast<int>(dpi == 0 ? 96 : dpi), 96); }
 
@@ -82,7 +77,7 @@ int itemContentWidth(HDC dc, Fonts& fonts, std::size_t index, const std::wstring
   const int numberWidth = measure(dc, numberLabel(index)).cx;
   SelectObject(dc, fonts.text);
   const int textWidth = measure(dc, text).cx;
-  return scale(4, dpi) + numberWidth + scale(4, dpi) + textWidth + scale(4, dpi);
+  return scale(kItemPad, dpi) + numberWidth + scale(4, dpi) + textWidth + scale(kItemPad, dpi);
 }
 
 int settingsButtonSize(int contentHeight, int barHeight, UINT dpi) {
@@ -115,7 +110,7 @@ bool fontInstalled(HDC dc, const wchar_t* face) {
   return search.found;
 }
 
-const wchar_t* settingsIconFace(HDC dc) {
+const wchar_t* iconFace(HDC dc) {
   static const wchar_t* face = nullptr;
   static bool ready = false;
   if (!ready) {
@@ -127,6 +122,11 @@ const wchar_t* settingsIconFace(HDC dc) {
   return face;
 }
 
+HFONT makeIconFont(HDC dc, int px) {
+  return CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                     CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, iconFace(dc));
+}
+
 }  // namespace
 
 CandidateLayout layoutCandidates(HDC dc, const CandidateViewModel& model, UINT dpi, int maxWidth) {
@@ -136,8 +136,8 @@ CandidateLayout layoutCandidates(HDC dc, const CandidateViewModel& model, UINT d
   if (maxWidth < 1) maxWidth = 1;
 
   Fonts fonts(dc, dpi);
-  const int padding = scale(6, dpi);
-  const int gap = scale(8, dpi);
+  const int padding = scale(4, dpi);
+  const int gap = scale(2, dpi);
   const int count = static_cast<int>(model.items.size());
 
   SelectObject(dc, fonts.text);
@@ -145,7 +145,7 @@ CandidateLayout layoutCandidates(HDC dc, const CandidateViewModel& model, UINT d
   SelectObject(dc, fonts.number);
   const int numberHeight = measure(dc, L"1").cy;
   const int contentHeight = (std::max)(textHeight, numberHeight);
-  layout.size.cy = padding * 2 + contentHeight;
+  layout.size.cy = 2 * (padding + scale(4, dpi)) + contentHeight;
 
   std::vector<int> widths(static_cast<std::size_t>(count));
   int itemsWidth = 0;
@@ -159,8 +159,9 @@ CandidateLayout layoutCandidates(HDC dc, const CandidateViewModel& model, UINT d
   const int gaps = count > 1 ? gap * (count - 1) : 0;
   const bool showSettings = model.settings;
   const int settingsSize = showSettings ? settingsButtonSize(contentHeight, layout.size.cy, dpi) : 0;
+  const int settingsGap = scale(8, dpi);
   const int settingsPad = showSettings ? scale(6, dpi) : padding;
-  const int settingsExtra = showSettings ? gap + settingsSize : 0;
+  const int settingsExtra = showSettings ? settingsGap + settingsSize : 0;
   int total = padding + itemsWidth + gaps + (arrows ? gap + arrows : 0) + settingsExtra + settingsPad;
 
   if (total > maxWidth) {
@@ -205,13 +206,13 @@ CandidateLayout layoutCandidates(HDC dc, const CandidateViewModel& model, UINT d
   layout.size.cx = total;
   layout.items.resize(static_cast<std::size_t>(count));
   int x = padding;
-  const int itemLimit = showSettings ? layout.size.cx - settingsPad - settingsSize - gap : layout.size.cx - padding;
+  const int itemLimit = showSettings ? layout.size.cx - settingsPad - settingsSize - settingsGap : layout.size.cx - padding;
   for (int i = 0; i < count; ++i) {
     RECT& r = layout.items[static_cast<std::size_t>(i)];
     r.left = x;
-    r.top = padding / 2;
+    r.top = padding;
     r.right = x + widths[static_cast<std::size_t>(i)];
-    r.bottom = layout.size.cy - padding / 2;
+    r.bottom = layout.size.cy - padding;
     if (r.right > itemLimit) r.right = itemLimit;
     if (r.right < r.left) r.right = r.left;
     x = r.right + gap;
@@ -233,20 +234,10 @@ void drawCandidates(HDC dc, const CandidateViewModel& model, const CandidateLayo
   if (dc == nullptr || layout.size.cx <= 0 || layout.size.cy <= 0) return;
   if (dpi == 0) dpi = 96;
 
-  const COLORREF bg = dark ? kDarkBg : kLightBg;
-  const COLORREF fg = dark ? kDarkText : kLightText;
-  const COLORREF border = dark ? kDarkBorder : kLightBorder;
-  const COLORREF dim = dark ? kDimDark : kDim;
-
-  HBRUSH bgBrush = CreateSolidBrush(bg);
-  HPEN borderPen = CreatePen(PS_SOLID, 1, border);
-  HGDIOBJ oldBrush = SelectObject(dc, bgBrush);
-  HGDIOBJ oldPen = SelectObject(dc, borderPen);
-  Rectangle(dc, 0, 0, layout.size.cx, layout.size.cy);
-  SelectObject(dc, oldPen);
-  SelectObject(dc, oldBrush);
-  DeleteObject(borderPen);
-  DeleteObject(bgBrush);
+  const Theme theme = makeTheme(dark);
+  const RECT all{0, 0, layout.size.cx, layout.size.cy};
+  fillRect(dc, all, theme.border);
+  fillRect(dc, {1, 1, all.right - 1, all.bottom - 1}, theme.surface);
 
   Fonts fonts(dc, dpi);
   SetBkMode(dc, TRANSPARENT);
@@ -255,29 +246,19 @@ void drawCandidates(HDC dc, const CandidateViewModel& model, const CandidateLayo
   for (std::size_t i = 0; i < count; ++i) {
     const RECT& r = layout.items[i];
     const bool selected = i == model.selected;
-    if (selected) {
-      HBRUSH accent = CreateSolidBrush(kAccent);
-      HGDIOBJ prev = SelectObject(dc, accent);
-      HPEN none = CreatePen(PS_NULL, 0, kAccent);
-      HGDIOBJ prevPen = SelectObject(dc, none);
-      Rectangle(dc, r.left, r.top, r.right, r.bottom);
-      SelectObject(dc, prevPen);
-      SelectObject(dc, prev);
-      DeleteObject(none);
-      DeleteObject(accent);
-    }
+    if (selected) fillRound(dc, r, scale(kRadius, dpi), theme.accent);
 
-    const int inner = scale(4, dpi);
+    const int inner = scale(kItemPad, dpi);
     SelectObject(dc, fonts.number);
-    SetTextColor(dc, selected ? RGB(0xFF, 0xFF, 0xFF) : kGrey);
+    SetTextColor(dc, selected ? theme.onAccent : theme.secondary);
     const std::wstring label = numberLabel(i);
     const SIZE numberSize = measure(dc, label);
     const int numberY = r.top + ((r.bottom - r.top) - numberSize.cy) / 2;
     TextOutW(dc, r.left + inner, numberY, label.c_str(), static_cast<int>(label.size()));
 
     SelectObject(dc, fonts.text);
-    SetTextColor(dc, selected ? RGB(0xFF, 0xFF, 0xFF) : fg);
-    const int textLeft = r.left + inner + numberSize.cx + inner;
+    SetTextColor(dc, selected ? theme.onAccent : theme.text);
+    const int textLeft = r.left + inner + numberSize.cx + scale(4, dpi);
     const int textBudget = r.right - inner - textLeft;
     const std::wstring shown = ellipsize(dc, model.items[i], textBudget);
     const SIZE textSize = measure(dc, shown);
@@ -289,56 +270,40 @@ void drawCandidates(HDC dc, const CandidateViewModel& model, const CandidateLayo
 
   if (showArrows(model) && count > 0) {
     const int arrowW = scale(12, dpi);
-    const int midY = layout.size.cy / 2;
     const int right = !IsRectEmpty(&layout.settings) ? layout.settings.left - scale(4, dpi)
                                                      : layout.size.cx - scale(6, dpi);
     const int nextLeft = right - arrowW;
     const int prevLeft = nextLeft - scale(4, dpi) - arrowW;
-    const int ah = scale(4, dpi);
-
-    auto drawArrow = [&](int left, bool leftFacing, bool enabled) {
-      POINT pts[3];
-      if (leftFacing) {
-        pts[0] = {left + arrowW - scale(3, dpi), midY - ah};
-        pts[1] = {left + scale(3, dpi), midY};
-        pts[2] = {left + arrowW - scale(3, dpi), midY + ah};
-      } else {
-        pts[0] = {left + scale(3, dpi), midY - ah};
-        pts[1] = {left + arrowW - scale(3, dpi), midY};
-        pts[2] = {left + scale(3, dpi), midY + ah};
-      }
-      HBRUSH brush = CreateSolidBrush(enabled ? fg : dim);
-      HPEN pen = CreatePen(PS_SOLID, 1, enabled ? fg : dim);
-      HGDIOBJ pb = SelectObject(dc, brush);
-      HGDIOBJ pp = SelectObject(dc, pen);
-      Polygon(dc, pts, 3);
-      SelectObject(dc, pp);
-      SelectObject(dc, pb);
-      DeleteObject(pen);
-      DeleteObject(brush);
+    HFONT icon = makeIconFont(dc, scale(9, dpi));
+    HGDIOBJ oldFont = SelectObject(dc, icon);
+    auto drawArrow = [&](int left, wchar_t glyph, bool enabled) {
+      SetTextColor(dc, enabled ? theme.text : theme.dim);
+      RECT box{left, 0, left + arrowW, layout.size.cy};
+      DrawTextW(dc, &glyph, 1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     };
 
-    drawArrow(prevLeft, true, model.hasPrevious);
-    drawArrow(nextLeft, false, model.hasNext);
+    drawArrow(prevLeft, 0xE76B, model.hasPrevious);
+    drawArrow(nextLeft, 0xE76C, model.hasNext);
+    SelectObject(dc, oldFont);
+    DeleteObject(icon);
   }
 
   if (!IsRectEmpty(&layout.settings)) {
     const RECT& g = layout.settings;
     const int sepX = g.left - scale(3, dpi);
-    HPEN sep = CreatePen(PS_SOLID, 1, dark ? kDarkBorder : kLightBorder);
+    HPEN sep = CreatePen(PS_SOLID, 1, theme.border);
     HGDIOBJ oldSep = SelectObject(dc, sep);
-    MoveToEx(dc, sepX, g.top + scale(2, dpi), nullptr);
-    LineTo(dc, sepX, g.bottom - scale(2, dpi));
+    MoveToEx(dc, sepX, g.top + scale(3, dpi), nullptr);
+    LineTo(dc, sepX, g.bottom - scale(3, dpi));
     SelectObject(dc, oldSep);
     DeleteObject(sep);
 
     const int px = (std::max)(scale(12, dpi), static_cast<int>(g.bottom - g.top) * 2 / 3);
-    HFONT icon = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, settingsIconFace(dc));
+    HFONT icon = makeIconFont(dc, px);
     HGDIOBJ oldFont = nullptr;
     if (icon != nullptr) oldFont = SelectObject(dc, icon);
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, kGrey);
+    SetTextColor(dc, theme.secondary);
     const wchar_t gear[] = {0xE713, 0};
     RECT box = g;
     DrawTextW(dc, gear, 1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);

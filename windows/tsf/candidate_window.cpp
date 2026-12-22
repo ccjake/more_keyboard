@@ -1,5 +1,6 @@
 #include "candidate_window.h"
 
+#include "../ui/theme.h"
 #include "registration.h"
 
 #include <dwmapi.h>
@@ -10,6 +11,7 @@ namespace {
 constexpr wchar_t kClassName[] = L"more_keyboard.candidate";
 constexpr DWORD kCornerPreference = 33;  // DWMWA_WINDOW_CORNER_PREFERENCE
 constexpr DWORD kCornerRound = 2;        // DWMWCP_ROUND
+constexpr DWORD kBorderColor = 34;       // DWMWA_BORDER_COLOR
 
 HINSTANCE g_classModule = nullptr;
 ATOM g_classAtom = 0;
@@ -138,17 +140,7 @@ RECT CandidateWindow::workArea(const RECT& caret) const {
 }
 
 bool CandidateWindow::readDarkTheme() const {
-  HKEY key = nullptr;
-  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0, KEY_READ,
-                    &key) != ERROR_SUCCESS) {
-    return false;
-  }
-  DWORD value = 1;
-  DWORD size = sizeof(value);
-  DWORD type = 0;
-  const LONG result = RegQueryValueExW(key, L"AppsUseLightTheme", nullptr, &type, reinterpret_cast<BYTE*>(&value), &size);
-  RegCloseKey(key);
-  return result == ERROR_SUCCESS && type == REG_DWORD && value == 0;
+  return systemDark();
 }
 
 void CandidateWindow::relayout() {
@@ -173,6 +165,8 @@ void CandidateWindow::show(const CandidateViewModel& model, const RECT& caret) {
   dpi_ = dpiForCaret(caret);
   dark_ = readDarkTheme();
   if (!ensureWindow()) return;
+  const COLORREF border = makeTheme(dark_).border;
+  DwmSetWindowAttribute(hwnd_, kBorderColor, &border, sizeof(border));
   relayout();
   reposition();
   ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
