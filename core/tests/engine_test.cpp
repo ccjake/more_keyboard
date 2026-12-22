@@ -1,3 +1,4 @@
+#include "make_model.h"
 #include "mk/engine.h"
 
 #include <algorithm>
@@ -289,45 +290,50 @@ void threads(const Engine& e) {
   check(std::count(bad.begin(), bad.end(), 0) == 4, "parallel queries give the same result");
 }
 
-void bigrams() {
+void languageModel() {
   const std::string words =
       "给出\tgei chu\t1000\n给处\tgei chu\t900\n给\tgei\t500\n出\tchu\t400\n处\tchu\t300\n"
       "问题\twen ti\t5000\n衣服\tyi fu\t5000\n今天\tjin tian\t2000\n天其\ttian qi\t1100\n"
       "天气\ttian qi\t1000\n";
   Engine e;
   std::istringstream in(words);
-  check(e.loadPinyin(in), "bigrams: words load");
+  check(e.loadPinyin(in), "model: words load");
   const mk::Context none{Lang::None, ""};
   const mk::Context afterClothes{Lang::Chinese, "衣服"};
   const mk::Context afterQuestion{Lang::Chinese, "问题"};
   const mk::Context afterToday{Lang::Chinese, "今天"};
   const mk::Context unknown{Lang::Chinese, "火星"};
 
-  // Without bigrams the previous word changes nothing.
+  // Without a model the previous word changes nothing.
   const std::string plain = show(e.query("geichu"));
-  check(show(e.query("geichu", 9, afterClothes)) == plain, "no bigrams: same result", e.query("geichu", 9, afterClothes));
-  check(show(e.query("geichu", 9, none)) == plain, "no bigrams: empty context is the old query");
-  check(rank(e.query("tianqi"), "天其") == 0, "no bigrams: unigram order", e.query("tianqi"));
-  check(rank(e.query("jintiantianqi"), "今天天其") == 0, "no bigrams: sentence by unigrams", e.query("jintiantianqi"));
+  check(show(e.query("geichu", 9, afterClothes)) == plain, "no model: same result", e.query("geichu", 9, afterClothes));
+  check(show(e.query("geichu", 9, none)) == plain, "no model: empty context is the old query");
+  check(rank(e.query("tianqi"), "天其") == 0, "no model: unigram order", e.query("tianqi"));
+  check(rank(e.query("jintiantianqi"), "今天天其") == 0, "no model: sentence by unigrams", e.query("jintiantianqi"));
 
-  // Malformed files change nothing.
+  // 火星 is not a word of the dictionary. Damaged files change nothing.
+  const std::string file = makeModel({{{"衣服", "给处"}, 0.1},
+                                      {{"问题", "给出"}, 0.1},
+                                      {{"今天", "天气"}, 0.05},
+                                      {{"问题", "火星"}, 0.01},
+                                      {{"给", "出"}, 0.001},
+                                      {{"衣服", "给"}, 0.001}});
   std::string error;
-  std::istringstream bad1("问题\t给出\n");
-  check(!e.loadBigrams(bad1, &error) && error.find("line 1") != std::string::npos, "bigrams: missing count");
-  std::istringstream bad2("问题\t给出\t5\n衣服\t给处\t0\n");
-  check(!e.loadBigrams(bad2, &error) && error.find("line 2") != std::string::npos, "bigrams: zero count");
-  std::istringstream bad3("问题\t给出\tfive\n");
-  check(!e.loadBigrams(bad3, &error), "bigrams: count not a number");
-  check(show(e.query("geichu", 9, afterClothes)) == plain, "bigrams: failed load leaves the engine as it was");
+  for (std::size_t size = 0; size < file.size(); ++size) {
+    std::istringstream cut(file.substr(0, size));
+    if (e.loadLanguageModel(cut, &error) || error.empty()) check(false, "model cut at " + std::to_string(size));
+    error.clear();
+  }
+  for (std::size_t at = 0; at < 28; ++at) {  // sizes that are far too large must not take all the memory
+    std::string bad = file;
+    bad[at] = static_cast<char>(0x7f);
+    std::istringstream badIn(bad);
+    if (at != 24) check(!e.loadLanguageModel(badIn, &error), "model with a damaged head at " + std::to_string(at));
+  }
+  check(show(e.query("geichu", 9, afterClothes)) == plain, "failed load leaves the engine as it was");
 
-  std::istringstream good(
-      "# pairs\n"
-      "衣服\t给处\t80\r\n"
-      "问题\t给出\t50\n"
-      "\n"
-      "今天\t天气\t100\n"
-      "问题\t火星\t7\n");  // 火星 is not a word: skipped
-  check(e.loadBigrams(good, &error), "bigrams load: " + error);
+  std::istringstream good(file);
+  check(e.loadLanguageModel(good, &error), "model loads: " + error);
 
   check(rank(e.query("geichu", 9, afterClothes), "给处") == 0, "after 衣服: 给处 first", e.query("geichu", 9, afterClothes));
   check(rank(e.query("geichu", 9, afterQuestion), "给出") == 0, "after 问题: 给出 first", e.query("geichu", 9, afterQuestion));
@@ -340,6 +346,16 @@ void bigrams() {
   check(rank(e.query("jintiantianqi", 9, none), "今天天气") == 0, "sentence uses the pair inside it",
         e.query("jintiantianqi", 9, none));
   check(rank(e.query("danke", 9, afterToday), "danke") == rank(e.query("danke"), "danke"), "German unchanged");
+
+  // Two words before: the triple wins over the pair.
+  Engine t;
+  std::istringstream few("甲\tjia\t100\n乙\tyi\t100\n一\tyi\t90\n丙\tbing\t100\n病\tbing\t90\n");
+  std::istringstream model(makeModel({{{"甲", "乙"}, 0.4}, {{"乙", "丙"}, 0.4}, {{"乙", "病"}, 0.1}, {{"甲", "乙", "病"}, 0.9}}));
+  check(t.loadPinyin(few) && t.loadLanguageModel(model, &error), "small model loads: " + error);
+  check(rank(t.query("yibing"), "乙丙") == 0, "the pair decides", t.query("yibing"));
+  check(rank(t.query("jiayibing"), "甲乙病") == 0, "the triple decides", t.query("jiayibing"));
+  std::istringstream again(words);
+  check(t.loadPinyin(again) && !t.query("geichu").empty(), "a new dictionary drops the model");
 }
 
 }  // namespace
@@ -368,7 +384,7 @@ int main(int argc, char** argv) {
   loading();
   robustness(e);
   homophones();
-  bigrams();
+  languageModel();
   threads(e);
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures == 0 ? 0 : 1;

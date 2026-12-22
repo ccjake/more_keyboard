@@ -1,3 +1,4 @@
+#include "../../core/tests/make_model.h"
 #include "ipc.h"
 
 #include <windows.h>
@@ -292,8 +293,8 @@ void previousWordThroughThePipe() {
   Engine e, reference;
   for (Engine* x : {&e, &reference}) {
     std::istringstream zh("给出\tgei chu\t100\n给处\tgei chu\t90\n问题\twen ti\t100\n衣服\tyi fu\t100\n");
-    std::istringstream bi("衣服\t给处\t50\n");
-    check(x->loadPinyin(zh) && x->loadBigrams(bi), "engine with bigrams loads");
+    std::istringstream model(makeModel({{{"衣服", "给处"}, 0.5}}));
+    check(x->loadPinyin(zh) && x->loadLanguageModel(model), "engine with a language model loads");
   }
   PipeServer server(e, name);
   check(server.start(), "server starts");

@@ -12,7 +12,7 @@ if (-not $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrat
 }
 
 $target = Join-Path $env:ProgramFiles 'more_keyboard'
-$names = 'more_keyboard.dll', 'mk_server.exe', 'dict\pinyin.tsv', 'dict\german.tsv', 'dict\english.tsv', 'dict\bigram.tsv', 'dict\README.md'
+$names = 'more_keyboard.dll', 'mk_server.exe', 'dict\pinyin.tsv', 'dict\german.tsv', 'dict\english.tsv', 'dict\chinese.lm', 'dict\README.md'
 $files = [ordered]@{}
 foreach ($name in $names) {
   if (-not $BuildFolder) { $files[$name] = Join-Path $PSScriptRoot $name }
@@ -35,6 +35,8 @@ Stop-Server
 
 New-Item -ItemType Directory -Force (Join-Path $target 'dict') | Out-Null
 Get-ChildItem -LiteralPath $target -Filter '*.old' | Remove-Item -ErrorAction SilentlyContinue
+# Up to version 0.8 chinese.lm was another file.
+Remove-Item -LiteralPath (Join-Path $target 'dict\bigram.tsv') -ErrorAction SilentlyContinue
 foreach ($name in $files.Keys) {
   $path = Join-Path $target $name
   # Programs that are running keep the old DLL open, and typing in one of them starts the old

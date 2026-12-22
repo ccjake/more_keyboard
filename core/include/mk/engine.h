@@ -84,11 +84,10 @@ class Engine {
   void setLanguages(const Languages& languages);
   Languages languages() const;
 
-  // One pair per line: first <TAB> second <TAB> weight. The weight is how many times
-  // more often than chance the words are neighbours, in tenths. Same rules as
-  // loadPinyin. A pair whose words are not in the pinyin dictionary is skipped.
-  // Call it after loadPinyin, which drops the pairs loaded before.
-  bool loadBigrams(std::istream& in, std::string* error = nullptr);
+  // How likely Chinese words follow each other, a file made by tools/build_lm.py.
+  // Without it sentences are ranked by the words alone. Call it after loadPinyin,
+  // which drops the model loaded before. A damaged file changes nothing.
+  bool loadLanguageModel(std::istream& in, std::string* error = nullptr);
 
   // Language of the text committed last. It shifts the order of candidates
   // when the input is a good match in both languages.

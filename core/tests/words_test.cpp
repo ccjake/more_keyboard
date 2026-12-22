@@ -537,8 +537,8 @@ void sessionRequery(const std::string& dir) {
 // Sentences from learned words compete fairly with those from the dictionary.
 void learnedInSentences(const std::string& dir) {
   Engine e;
-  std::ifstream p(dir + "/../dict/pinyin.tsv", std::ios::binary), b(dir + "/../dict/bigram.tsv", std::ios::binary);
-  check(e.loadPinyin(p) && e.loadBigrams(b), "large dictionaries load");
+  std::ifstream p(dir + "/../dict/pinyin.tsv", std::ios::binary), m(dir + "/../dict/chinese.lm", std::ios::binary);
+  check(e.loadPinyin(p) && e.loadLanguageModel(m), "large dictionaries load");
   const char* inputs[] = {"zhezmkn", "zhezenmekeneng", "woxhn", "jintianwanshangwomenquchifan"};
   std::vector<std::string> before;
   for (const char* q : inputs) before.push_back(e.query(q, 5)[0].text);

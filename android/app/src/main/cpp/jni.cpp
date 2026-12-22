@@ -2,6 +2,8 @@
 #include "mk/session.h"
 #include "mk/user_words.h"
 
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
 #include <jni.h>
 
 #include <climits>
@@ -177,10 +179,28 @@ class TextStream : private std::streambuf, public std::istream {
   }
 };
 
+// Reads an asset piece by piece: the language model is too large for the Java heap.
+class AssetStream : private std::streambuf, public std::istream {
+ public:
+  explicit AssetStream(AAsset* asset) : std::istream(static_cast<std::streambuf*>(this)), asset_(asset) {}
+
+ protected:
+  int_type underflow() override {
+    const int n = AAsset_read(asset_, buffer_, sizeof buffer_);
+    if (n <= 0) return traits_type::eof();
+    setg(buffer_, buffer_, buffer_ + n);
+    return traits_type::to_int_type(buffer_[0]);
+  }
+
+ private:
+  AAsset* asset_;
+  char buffer_[1 << 16];
+};
+
 }  // namespace
 
 extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_Native_createEngine(
-    JNIEnv* env, jclass, jbyteArray pinyin, jbyteArray german, jbyteArray bigram, jbyteArray english) {
+    JNIEnv* env, jclass, jbyteArray pinyin, jbyteArray german, jbyteArray english) {
   try {
     auto holder = std::make_unique<EngineHolder>();
     std::string error;
@@ -195,12 +215,6 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_Native_cre
       if (!copyBytes(env, german, &text)) return 0;
       TextStream in(text);
       if (!holder->engine.loadGerman(in, &error)) return 0;
-    }
-    if (bigram != nullptr) {
-      std::string text;
-      if (!copyBytes(env, bigram, &text)) return 0;
-      TextStream in(text);
-      holder->engine.loadBigrams(in, &error);
     }
     if (english != nullptr) {
       std::string text;
@@ -223,6 +237,23 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_Native_cre
     return handle;
   } catch (...) {
     return 0;
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_Native_loadLanguageModel(
+    JNIEnv* env, jclass, jlong engine, jobject assets) {
+  try {
+    EngineHolder* holder = findEngine(engine);
+    AAssetManager* manager = assets == nullptr ? nullptr : AAssetManager_fromJava(env, assets);
+    if (holder == nullptr || manager == nullptr) return JNI_FALSE;
+    const std::unique_ptr<AAsset, decltype(&AAsset_close)> asset(
+        AAssetManager_open(manager, "chinese.lm", AASSET_MODE_STREAMING), &AAsset_close);
+    if (asset == nullptr) return JNI_FALSE;
+    const auto in = std::make_unique<AssetStream>(asset.get());
+    std::lock_guard<std::mutex> lock(holder->mutex);
+    return holder->engine.loadLanguageModel(*in) ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
   }
 }
 

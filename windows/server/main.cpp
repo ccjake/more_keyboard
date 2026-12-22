@@ -77,11 +77,11 @@ bool loadDictionaries(mk::Engine& engine, const std::wstring& folder) {
     }
   }
   {
-    std::ifstream in(joinPath(folder, L"bigram.tsv").c_str(), std::ios::binary);
+    std::ifstream in(joinPath(folder, L"chinese.lm").c_str(), std::ios::binary);
     if (in) {
       std::string error;
-      if (!engine.loadBigrams(in, &error)) {
-        const std::string msg = "bigram.tsv: " + error + "\n";
+      if (!engine.loadLanguageModel(in, &error)) {
+        const std::string msg = "chinese.lm: " + error + "\n";
         OutputDebugStringA(msg.c_str());
       }
     }

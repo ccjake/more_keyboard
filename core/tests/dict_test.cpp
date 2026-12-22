@@ -59,7 +59,9 @@ int main(int argc, char** argv) {
   std::ifstream de(dir + "/german.tsv", std::ios::binary);
   std::string error;
   std::ifstream en(dir + "/english.tsv", std::ios::binary);
-  if (!zh || !de || !en || !e.loadPinyin(zh, &error) || !e.loadGerman(de, &error) || !e.loadEnglish(en, &error)) {
+  std::ifstream lm(dir + "/chinese.lm", std::ios::binary);
+  if (!zh || !de || !en || !e.loadPinyin(zh, &error) || !e.loadGerman(de, &error) || !e.loadEnglish(en, &error) ||
+      !e.loadLanguageModel(lm, &error)) {
     std::cout << "cannot load dictionaries: " << error << "\n";
     return 2;
   }
@@ -71,6 +73,9 @@ int main(int argc, char** argv) {
                       {"shenme", "什么"},      {"keyi", "可以"},      {"meiyou", "没有"},
                       {"xianzai", "现在"},     {"zhidao", "知道"},    {"gongzuo", "工作"},
                       {"womenmingtianqu", "我们明天去"}};
+  for (const auto& p : Pairs{{"wzmzd", "我怎么知道"}, {"wbzd", "我不知道"}, {"zhezmkn", "这怎么可能"}, {"nihm", "你好吗"}}) {
+    within(e, p.first, p.second, 1);
+  }
   const Pairs german{{"danke", "danke"},     {"haus", "Haus"},         {"strasse", "Straße"},
                      {"schoen", "schön"},    {"termin", "Termin"},     {"rechnung", "Rechnung"},
                      {"berlin", "Berlin"},   {"muenchen", "München"},  {"deutschland", "Deutschland"},

@@ -51,18 +51,14 @@ internal object Dictionaries {
         return try {
             val pinyin = context.assets.open("pinyin.tsv").use { it.readBytes() }
             val german = context.assets.open("german.tsv").use { it.readBytes() }
-            val bigram = try {
-                context.assets.open("bigram.tsv").use { it.readBytes() }
-            } catch (_: Exception) {
-                ByteArray(0)
-            }
             val english = try {
                 context.assets.open("english.tsv").use { it.readBytes() }
             } catch (_: Exception) {
                 ByteArray(0)
             }
-            val engine = Native.createEngine(pinyin, german, bigram, english)
+            val engine = Native.createEngine(pinyin, german, english)
             if (engine != 0L) {
+                Native.loadLanguageModel(engine, context.assets)
                 Words.get(context).attach(engine)
                 setEngineLanguages(engine, context)
             }

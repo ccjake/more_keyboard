@@ -96,8 +96,8 @@ constexpr int kFuzzyQueryBudget = 8000;
 constexpr std::uint32_t kFuzzyWords = 4;
 // In a sentence, choosing a word once counts like this many uses in the dictionary's texts.
 constexpr double kLearnedCount = 1000.0;
-constexpr std::size_t kWordsPerSpan = 4;
-constexpr std::size_t kBeam = 4;
+constexpr std::size_t kWordsPerSpan = 16;
+constexpr std::size_t kBeam = 8;
 
 char packedLetter(std::uint8_t packed) {
   return packed == kUe ? 'v' : static_cast<char>('a' + packed);
@@ -185,10 +185,20 @@ void PinyinDict::buildTextIndex() {
     return a < b;
   });
   textIndex_.reserve(order.size());
-  for (std::uint32_t idx : order) {
-    if (textIndex_.empty() || textOf(static_cast<int>(textIndex_.back())) != textOf(static_cast<int>(idx))) {
-      textIndex_.push_back(idx);
+  readingShare_.assign(entries_.size(), 1.0f);
+  for (std::size_t i = 0; i < order.size();) {
+    textIndex_.push_back(order[i]);
+    double sum = 0.0;
+    std::size_t j = i;
+    for (; j < order.size() && textOf(static_cast<int>(order[j])) == textOf(static_cast<int>(order[i])); ++j) {
+      sum += static_cast<double>(entries_[order[j]].count);
     }
+    if (j > i + 1 && sum > 0.0) {
+      for (std::size_t k = i; k < j; ++k) {
+        readingShare_[order[k]] = static_cast<float>(static_cast<double>(entries_[order[k]].count) / sum);
+      }
+    }
+    i = j;
   }
   std::vector<std::uint32_t>().swap(order);
   textIndex_.shrink_to_fit();
@@ -630,7 +640,9 @@ PinyinDict::Tables PinyinDict::tablesFor(const std::vector<Unit>& units) const {
 }
 
 void PinyinDict::addWords(const std::vector<Unit>& units, std::size_t inputSize, const std::vector<Match>& matches,
-                          std::vector<ChineseHit>& out) const {
+                          std::vector<ChineseHit>& out, const LanguageModel* model,
+                          int previousWord) const {
+  const int before = model != nullptr ? model->idOf(previousWord) : -1;
   const double total = total_ > 0 ? static_cast<double>(total_) : 1.0;
   for (const Match& m : matches) {
     const Entry& e = entries_[static_cast<std::size_t>(m.entry)];
@@ -638,9 +650,14 @@ void PinyinDict::addWords(const std::vector<Unit>& units, std::size_t inputSize,
     hit.text = std::string(textOf(m.entry));
     hit.code = codeOf(m.entry);
     hit.count = e.count;
+    hit.prob = static_cast<double>(e.count) / total;
+    if (before >= 0) {
+      const double share = readingShare_[static_cast<std::size_t>(m.entry)];
+      hit.prob = model->probability(-1, before, model->idOf(wordId(textOf(m.entry))), hit.prob / share) * share;
+    }
     hit.consumed = inputSize;
     const bool fuzzy = m.initials > 0 || m.swaps > 0;
-    hit.pathScore = std::log(static_cast<double>(e.count) / total) + fuzzyPenalty(m.initials, m.swaps);
+    hit.pathScore = std::log(hit.prob) + fuzzyPenalty(m.initials, m.swaps);
     if (m.incomplete) {
       if (fuzzy) {
         hit.kind = ZhKind::Fuzzy;
@@ -673,7 +690,7 @@ void PinyinDict::queryWords(const std::vector<Unit>& units, std::size_t inputSiz
 }
 
 void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, std::size_t limit,
-                       std::vector<ChineseHit>& out, const Bigrams* bigrams,
+                       std::vector<ChineseHit>& out, const LanguageModel* model,
                        int previousWord, const PinyinDict* learned) const {
   out.clear();
   if (entries_.empty() || units.empty() || !chineseUnitsOk(units) || nodes_.empty()) return;
@@ -684,7 +701,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
   std::vector<Match> matches;
   int fuzzyBudget = kFuzzyQueryBudget;
   collectFrom(units, 0, true, tables, fuzzyBudget, matches);
-  addWords(units, inputSize, matches, out);
+  addWords(units, inputSize, matches, out, model, previousWord);
 
   (void)limit;
   constexpr std::size_t beam = kBeam;
@@ -693,7 +710,10 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
   struct DpMatch {
     int entry = 0;
     std::size_t endUnit = 0;
-    double logp = 0.0;
+    double logp = 0.0;  // without the words before it, for the choice of words
+    double own = 0.0;   // probability of the text, all readings
+    double fixed = 0.0;  // logarithm of the part that does not depend on the words before it
+    int word = -1;      // id in the language model
     bool guessedSingle = false;  // one syllable, given by an initial or a swap
   };
   // Learned words take part in sentences too. Their entries are numbered after those of this dictionary.
@@ -727,8 +747,13 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
         const Match& m = kept[k];
         const Entry& e = entryAt(m.entry);
         const double count = m.entry < own ? static_cast<double>(e.count) : kLearnedCount * static_cast<double>(e.count);
-        group.push_back(DpMatch{m.entry, m.endUnit, std::log(count / total) + fuzzyPenalty(m.initials, m.swaps),
-                                e.sylCount == 1 && (m.initials > 0 || m.swaps > 0)});
+        DpMatch d;
+        d.entry = m.entry;
+        d.endUnit = m.endUnit;
+        d.fixed = fuzzyPenalty(m.initials, m.swaps);
+        d.logp = std::log(count / total) + d.fixed;
+        d.guessedSingle = e.sylCount == 1 && (m.initials > 0 || m.swaps > 0);
+        group.push_back(d);
       }
       // A learned word that the dictionary has as well: its count grows.
       for (std::size_t k = 0; k < group.size(); ++k) {
@@ -749,6 +774,12 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
       for (const DpMatch& m : group) {
         if (!seenText.insert(std::string(textAt(m.entry))).second) continue;
         dst.push_back(m);
+        if (model != nullptr) {
+          DpMatch& d = dst.back();
+          if (d.entry < own) d.fixed += std::log(static_cast<double>(readingShare_[static_cast<std::size_t>(d.entry)]));
+          d.own = std::exp(d.logp - d.fixed);
+          d.word = model->idOf(wordId(textAt(d.entry)));
+        }
         if (++taken >= kWordsPerSpan) break;
       }
       i = j;
@@ -792,7 +823,8 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
   struct Hyp {
     double score = 0.0;
     int entry = -1;
-    int word = -1;  // PinyinDict::wordId of the entry, for the pair with the next one
+    int word = -1;    // the last word and the one before it, ids in the language model
+    int before = -1;
     int prevPos = -1;
     int prevIndex = -1;
     int entries = 0;
@@ -805,6 +837,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
   std::vector<std::vector<Hyp>> hyps(n + 1);
   int nextOrder = 1;
   hyps[0].push_back(Hyp{});
+  if (model != nullptr) hyps[0].back().word = model->idOf(previousWord);
 
   auto betterHyp = [](const Hyp& a, const Hyp& b) {
     if (a.score != b.score) return a.score > b.score;
@@ -892,18 +925,17 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
       if (j > n || !canReach[j]) continue;
       const Entry& e = entryAt(m.entry);
       const std::size_t hypCount = hyps[i].size();
-      const int word = bigrams != nullptr ? wordId(textAt(m.entry)) : -1;
       for (std::size_t hi = 0; hi < hypCount; ++hi) {
         const Hyp prev = hyps[i][hi];
         Hyp nh;
         double add = m.logp;
-        if (bigrams != nullptr) {
-          const int before = prev.entries == 0 ? previousWord : prev.word;
-          add += std::log(bigrams->factor(before, word));
+        if (model != nullptr) {
+          add = m.fixed + std::log(model->probability(prev.before, prev.word, m.word, m.own));
         }
         nh.score = prev.score + add;
         nh.entry = m.entry;
-        nh.word = word;
+        nh.word = m.word;
+        nh.before = prev.word;
         nh.prevPos = static_cast<int>(i);
         nh.prevIndex = static_cast<int>(hi);
         nh.entries = prev.entries + 1;

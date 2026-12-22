@@ -12,6 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(mk_core STATIC
   core/src/engine.cpp
   core/src/german.cpp
+  core/src/lm.cpp
   core/src/pinyin.cpp
   core/src/session.cpp
   core/src/sync.cpp

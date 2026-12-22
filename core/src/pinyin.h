@@ -1,6 +1,6 @@
 #pragma once
 
-#include "bigrams.h"
+#include "lm.h"
 #include "utf8.h"
 
 #include <cstdint>
@@ -19,6 +19,7 @@ struct ChineseHit {
   std::string text;
   std::string code;
   std::uint64_t count = 0;
+  double prob = 0.0;  // of a word, after the previous word if that is known
   std::size_t consumed = 0;
   ZhKind kind = ZhKind::Exact;
   double pathScore = 0.0;
@@ -40,7 +41,7 @@ class PinyinDict {
   bool empty() const { return entries_.empty(); }
 
   void query(const std::vector<Unit>& units, std::size_t inputSize, std::size_t limit,
-             std::vector<ChineseHit>& out, const Bigrams* bigrams = nullptr,
+             std::vector<ChineseHit>& out, const LanguageModel* model = nullptr,
              int previousWord = -1, const PinyinDict* learned = nullptr) const;
   // Only words, no sentences.
   void queryWords(const std::vector<Unit>& units, std::size_t inputSize, std::vector<ChineseHit>& out) const;
@@ -111,7 +112,7 @@ class PinyinDict {
   };
   Tables tablesFor(const std::vector<Unit>& units) const;
   void addWords(const std::vector<Unit>& units, std::size_t inputSize, const std::vector<Match>& matches,
-                std::vector<ChineseHit>& out) const;
+                std::vector<ChineseHit>& out, const LanguageModel* model = nullptr, int previousWord = -1) const;
   int childOf(int node, std::uint16_t syl) const;
   void buildTextIndex();
   void collectFrom(const std::vector<Unit>& units, std::size_t start, bool allowIncomplete,
@@ -121,6 +122,7 @@ class PinyinDict {
   std::vector<Entry> entries_;
   std::string texts_;
   std::vector<std::uint32_t> textIndex_;  // one entry per distinct text, sorted by text
+  std::vector<float> readingShare_;  // how often the text is read as in this entry
   std::vector<std::uint16_t> entrySyls_;
   std::vector<std::string> syllables_;
   std::unordered_map<std::string, std::uint16_t> sylIds_;

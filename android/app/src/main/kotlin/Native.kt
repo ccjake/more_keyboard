@@ -1,5 +1,7 @@
 package io.github.ccjake.morekeyboard
 
+import android.content.res.AssetManager
+
 /**
  * The C++ core. Texts are UTF-8 bytes, because JNI strings cannot hold every
  * character. Handles are never 0, except for a failure of [createEngine].
@@ -13,20 +15,14 @@ internal object Native {
     fun createEngine(pinyin: ByteArray, german: ByteArray): Long =
         createEngine(pinyin, german, ByteArray(0))
 
-    /** [bigram] may be empty: then there are no bigrams. A bad bigram file is ignored. */
-    fun createEngine(pinyin: ByteArray, german: ByteArray, bigram: ByteArray): Long =
-        createEngine(pinyin, german, bigram, ByteArray(0))
+    /** [english] may be empty: then there is no English. A bad English file is ignored. */
+    external fun createEngine(pinyin: ByteArray, german: ByteArray, english: ByteArray): Long
 
     /**
-     * [bigram] and [english] may be empty: then there are no bigrams or no English.
-     * A bad bigram or English file is ignored.
+     * Reads chinese.lm from the assets. Slow. Without it, or if this returns false,
+     * Chinese sentences are less accurate. Call it before the engine is used.
      */
-    external fun createEngine(
-        pinyin: ByteArray,
-        german: ByteArray,
-        bigram: ByteArray,
-        english: ByteArray,
-    ): Long
+    external fun loadLanguageModel(engine: Long, assets: AssetManager): Boolean
 
     /** The engine is kept as long as the process lives, so there is no function to free it. */
     external fun createSession(): Long

@@ -1,2 +1,3 @@
 # Dictionaries are generated with LF and must stay reproducible.
 data/** text eol=lf
+data/**/*.lm binary

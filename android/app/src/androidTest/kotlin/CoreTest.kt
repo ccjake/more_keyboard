@@ -29,7 +29,7 @@ class CoreTest {
 
     @Test
     fun badDictionaryIsRefused() {
-        assertEquals(0L, Native.createEngine("你\tni\tx\n".toByteArray(), ByteArray(0)))
+        assertEquals(0L, Native.createEngine("你\tni\tx\n".toByteArray(), ByteArray(0), ByteArray(0)))
     }
 
     @Test
@@ -41,6 +41,18 @@ class CoreTest {
         assertEquals("schön ", type("schoen "))
         assertEquals("", type("Straße"))
         assertEquals("Straße", session.input)
+    }
+
+    @Test
+    fun languageModel() {
+        assertNotEquals(0L, engine)
+        assertTrue(modelLoaded)
+        for ((input, want) in listOf("wzmzd" to "我怎么知道", "zhezmkn" to "这怎么可能")) {
+            session.reset()
+            type(input)
+            assertEquals(want, session.candidates.first())
+        }
+        session.reset()
     }
 
     @Test
@@ -113,10 +125,13 @@ class CoreTest {
     }
 
     private companion object {
+        var modelLoaded = false
         val engine: Long by lazy {
             val assets = InstrumentationRegistry.getInstrumentation().targetContext.assets
             fun read(name: String) = assets.open(name).use { it.readBytes() }
-            Native.createEngine(read("pinyin.tsv"), read("german.tsv"))
+            Native.createEngine(read("pinyin.tsv"), read("german.tsv"), ByteArray(0)).also {
+                modelLoaded = Native.loadLanguageModel(it, assets)
+            }
         }
     }
 }
