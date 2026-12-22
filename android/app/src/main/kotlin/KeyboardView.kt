@@ -1412,6 +1412,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     }
 
     internal fun onModifierReleased() {
+        stopRepeatDown()
         if (cursorMode) listener?.onCursorMoveEnd()
         modifierHold = false
         cursorMode = false
@@ -1426,39 +1427,79 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     /** The select key is held, or was tapped while the modifier is held. */
     internal fun isSelecting(): Boolean = modifierHold && (selectKey != null || selectLatched)
 
-    /** The modifier finger moved; outside its key it moves the cursor, one step per few dp. */
-    internal fun onModifierMove(x: Float, y: Float, inside: Boolean) {
+    /**
+     * The modifier finger moved. Outside its key it moves the cursor, one step per few dp; up and
+     * down also inside, once it went a line's distance: the key is high, and below it is little room.
+     */
+    internal fun onModifierMove(key: KeyView, x: Float, y: Float, inside: Boolean) {
         if (!modifierHold) return
         if (!cursorMode) {
-            if (inside) return
+            if (modifierStartY.isNaN()) modifierStartY = y
+            if (inside && kotlin.math.abs(y - modifierStartY) < dp(CURSOR_STEP_Y_DP)) return
             cursorMode = true
             cursorX = x
-            cursorY = y
+            // The way through the key counts, but for one line at most.
+            val line = dp(CURSOR_STEP_Y_DP).toFloat()
+            cursorY = y - (y - modifierStartY).coerceIn(-line, line)
+            val at = IntArray(2)
+            getLocationInWindow(at)
+            val bottom = at[1] + height
+            key.getLocationInWindow(at)
+            modifierToBottom = (bottom - at[1]).toFloat()
             listener?.onCursorMoveStart()
-            return
         }
         val stepX = dp(CURSOR_STEP_X_DP).toFloat()
         val stepY = dp(CURSOR_STEP_Y_DP).toFloat()
-        // A finger going up or down also drifts sideways: only the larger way counts.
-        val sideways = kotlin.math.abs(x - cursorX) >= kotlin.math.abs(y - cursorY)
-        val dx = if (sideways) ((x - cursorX) / stepX).toInt() else 0
-        val dy = if (sideways) 0 else ((y - cursorY) / stepY).toInt()
+        // Both ways count on their own: a thumb slides in an arc, so up is often also sideways.
+        val dx = ((x - cursorX) / stepX).toInt()
+        val dy = ((y - cursorY) / stepY).toInt()
+        cursorX += dx * stepX
+        cursorY += dy * stepY
+        repeatDownAtTheEdge(y, dy)
         if (dx == 0 && dy == 0) return
-        if (dx != 0) {
-            cursorX += dx * stepX
-            cursorY = y
-        } else {
-            cursorY += dy * stepY
-            cursorX = x
-        }
         if (selectKey != null) selectMoved = true
         listener?.onMoveCursor(dx, dy, isSelecting())
     }
 
+    /** Where the finger went down on the modifier key; NaN: count from where it is now. */
+    internal var modifierStartY = Float.NaN
+
+    private val repeatDown = object : Runnable {
+        override fun run() {
+            if (!cursorMode) return
+            listener?.onMoveCursor(0, 1, isSelecting())
+            postDelayed(this, EDGE_REPEAT_MS)
+        }
+    }
+    private var wentDown = false
+    private var repeatingDown = false
+
+    /** Below the modifier key there is room for a line or two only: a finger resting at the bottom goes on. */
+    private fun repeatDownAtTheEdge(y: Float, dy: Int) {
+        if (dy > 0) wentDown = true
+        if (dy < 0) wentDown = false
+        val atEdge = wentDown && y >= modifierToBottom - dp(EDGE_DP)
+        if (atEdge == repeatingDown) return
+        repeatingDown = atEdge
+        removeCallbacks(repeatDown)
+        if (atEdge) postDelayed(repeatDown, EDGE_DELAY_MS)
+    }
+
+    private fun stopRepeatDown() {
+        removeCallbacks(repeatDown)
+        repeatingDown = false
+        wentDown = false
+    }
+
+    /** From the top of the modifier key to the bottom of the keyboard. */
+    private var modifierToBottom = Float.MAX_VALUE
+
     /** Text may change now; moving on afterwards starts again from the new cursor. */
     private fun endCursorMode() {
+        modifierStartY = Float.NaN
         if (!cursorMode) return
         cursorMode = false
+        stopRepeatDown()
         listener?.onCursorMoveEnd()
     }
 
@@ -1802,6 +1843,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     repeating = false
                     swipeArmed = false
                     downY = event.y
+                    if (special == Special.Modifier) owner?.modifierStartY = event.y
                     isPressed = true
                     invalidate()
                     keyHandler.removeCallbacks(longPress)
@@ -1823,7 +1865,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                         keyHandler.removeCallbacks(repeatBackspace)
                     }
                     if (special == Special.Modifier) {
-                        owner?.onModifierMove(event.x, event.y, inside)
+                        owner?.onModifierMove(this, event.x, event.y, inside)
                     } else if (special == Special.Backspace) {
                         updateBackspaceSwipe(event.y)
                     } else if (symbol.isNotEmpty()) {
@@ -1933,6 +1975,9 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         const val RESIZE_BAR_DP = 28
         const val CURSOR_STEP_X_DP = 12
         const val CURSOR_STEP_Y_DP = 24
+        const val EDGE_DP = 16
+        const val EDGE_DELAY_MS = 300L
+        const val EDGE_REPEAT_MS = 150L
         const val RESIZE_STEP = 5
         const val CANDIDATE_POOL = 48
         const val BACKSPACE_DELAY_MS = 400L

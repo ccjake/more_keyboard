@@ -67,6 +67,8 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
         cursor.cancel()
+        selStart = info?.initialSelStart ?: -1
+        selEnd = info?.initialSelEnd ?: -1
         abandonComposition()  // also after a restart: the app has replaced the text
         readField(info)
     }
@@ -120,6 +122,8 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             candidatesStart,
             candidatesEnd,
         )
+        selStart = newSelStart
+        selEnd = newSelEnd
         if (!composingActive) return
         val current = session ?: return
         if (!current.isComposing()) {
@@ -371,18 +375,23 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         refreshCandidates()
     }
 
-    private val cursor = CursorDriver { currentInputConnection }
+    private var selStart = -1
+    private var selEnd = -1
+    private val cursor = CursorDriver({ currentInputConnection }, { selStart to selEnd })
 
     override fun onCursorMoveStart() {
         if (typeNull) return
         dismissOfferIfShown()
         val current = session
         if (current != null && (current.isComposing() || composingActive)) finishCompositionLikeEnter()
-        val type = currentInputEditorInfo?.inputType ?: 0
-        cursor.start(
-            type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
-                type and (InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE) != 0,
-        )
+        // Not every app marks its long fields as multi-line, so only search and address fields are
+        // left out: there the arrow keys would go through the suggestions.
+        val info = currentInputEditorInfo
+        val type = info?.inputType ?: 0
+        val multiLine = type and (InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE) != 0
+        val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+        val search = action == EditorInfo.IME_ACTION_SEARCH || action == EditorInfo.IME_ACTION_GO
+        cursor.start(type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT && (multiLine || !search))
     }
 
     override fun onMoveCursor(dx: Int, dy: Int, select: Boolean) {

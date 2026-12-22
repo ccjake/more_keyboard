@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- In the process of the test package: like another app, not the process of the keyboard. -->
+        <activity android:name="io.github.ccjake.morekeyboard.WebFieldActivity" android:exported="true" />
+    </application>
+</manifest>

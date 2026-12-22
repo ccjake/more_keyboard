@@ -89,7 +89,20 @@ class KeyboardTest {
             })
         }
         focus(first)
-        waitFor("keyboard") { key("空格") != null }
+        // Right after a start the first request may get lost, and the window still slides in.
+        var asked = SystemClock.uptimeMillis()
+        var last: Rect? = null
+        waitFor("keyboard") {
+            val now = key("空格")
+            val stands = now != null && now == last
+            last = now
+            if (now == null && SystemClock.uptimeMillis() - asked > 2000) {
+                focus(first)
+                asked = SystemClock.uptimeMillis()
+            }
+            if (!stands) SystemClock.sleep(150)
+            stands
+        }
     }
 
     /** Moves on to another field. Replacing the views would make the system hide the keyboard. */
@@ -885,7 +898,7 @@ class KeyboardTest {
         SystemClock.sleep(400)
         try {
             moveBy(-20)
-            moveBy(-step)
+            moveBy(-step + 20)  // the way out of the key counts
             assertEquals("one line up of $starts from $from: ${selection()}", 2, lineOf(selection().first))
             assertTrue("column kept", kotlin.math.abs(selection().first - starts[2] - column) <= 2)
             moveBy(-step)
@@ -911,6 +924,111 @@ class KeyboardTest {
             touch(down, MotionEvent.ACTION_UP, Rect(key.left, y, key.left, y))
         }
         assertEquals(words, text(first))
+    }
+
+    private fun slideFromModifier(dx: Int, dy: Int) {
+        val density = activity.resources.displayMetrics.density
+        // From the middle of the key, where a thumb rests.
+        val key = find("修饰键").let { Rect(it.centerX(), it.centerY(), it.centerX(), it.centerY()) }
+        val down = SystemClock.uptimeMillis()
+        fun at(share: Float): Rect {
+            val x = key.left + (dx * density * share).toInt()
+            val y = key.top + (dy * density * share).toInt()
+            return Rect(x, y, x, y)
+        }
+        touch(down, MotionEvent.ACTION_DOWN, key)
+        SystemClock.sleep(300)
+        try {
+            for (i in 1..30) {
+                touch(down, MotionEvent.ACTION_MOVE, at(i / 30f))
+                SystemClock.sleep(16)
+            }
+            SystemClock.sleep(600)
+        } finally {
+            touch(down, MotionEvent.ACTION_UP, at(1f))
+        }
+    }
+
+    /** Slides from the modifier key by [dx], [dy] dp in a straight line, in a wrapped text; returns the lines passed. */
+    private fun slideInWrappedText(dx: Int, dy: Int): Int {
+        // As on a phone: the finger has touched the screen, so the window is in touch mode.
+        instrumentation.setInTouchMode(true)
+        set("wort ".repeat(60))
+        var starts = listOf<Int>()
+        instrumentation.runOnMainSync {
+            val layout = first.layout
+            starts = (0 until layout.lineCount).map { layout.getLineStart(it) }
+            first.setSelection(starts[3] + 25)
+        }
+        SystemClock.sleep(200)
+        assertTrue("touch mode", first.isInTouchMode)
+        slideFromModifier(dx, dy)
+        val line = starts.indexOfLast { it <= selection().first }
+        return line - 3
+    }
+
+    @Test
+    fun modifierSlidesStraightUp() = assertEquals(-1, slideInWrappedText(0, -40))
+
+    @Test
+    fun modifierSlidesStraightDown() = assertEquals(1, slideInWrappedText(0, 30))
+
+    @Test
+    fun modifierTremblesInItsKey() = assertEquals(0, slideInWrappedText(0, 15))
+
+    @Test
+    fun modifierSlidesUpAtAnAngle() {
+        // A thumb goes up in an arc: more to the side than up still goes up.
+        val lines = slideInWrappedText(-70, -62)
+        assertTrue("lines $lines", lines in -3..-2)
+    }
+
+    @Test
+    fun modifierSlidesDownAndRestsAtTheBottom() {
+        assertTrue("goes on at the bottom edge", slideInWrappedText(0, 90) >= 2)
+    }
+
+    @Test
+    fun modifierSlidesInAFieldNotMarkedAsMultiLine() {
+        instrumentation.runOnMainSync {
+            first.setRawInputType(InputType.TYPE_CLASS_TEXT)
+            activity.getSystemService(InputMethodManager::class.java).restartInput(first)
+        }
+        SystemClock.sleep(300)
+        assertEquals(-1, slideInWrappedText(0, -40))
+    }
+
+    @Test
+    fun modifierSlidesInAWebPage() {
+        // Another editor than EditText, in another process: as in browsers and many apps.
+        val intent = Intent().setClassName(instrumentation.context.packageName, "io.github.ccjake.morekeyboard.WebFieldActivity")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        instrumentation.context.startActivity(intent)
+        fun state(): String = automation.windows.mapNotNull { it.root }
+            .flatMap { it.findAccessibilityNodeInfosByText("web ") }
+            .firstNotNullOfOrNull { it.text?.toString()?.takeIf { t -> t.startsWith("web ") } } ?: ""
+        waitFor("page") { state().isNotEmpty() }
+        SystemClock.sleep(1000)
+        val spot = Rect(200, 700, 200, 700)
+        tap(spot)
+        waitFor("text area") { state() == "web t 68 68" }
+        waitFor("keyboard") { key("空格") != null }
+        SystemClock.sleep(700)
+        fun slide(dp: Int): Int {
+            slideFromModifier(0, dp)
+            SystemClock.sleep(300)
+            return state().split(' ')[2].toInt()
+        }
+        try {
+            val up = slide(-40)
+            assertTrue("one line up: $up", up in 44..52)
+            val top = slide(-150)
+            assertTrue("stays in the first line, not its start: $top", top in 4..12)
+            val down = slide(30)
+            assertTrue("one line down again: $down", down in 24..32)
+        } finally {
+            shell("am force-stop ${instrumentation.context.packageName}")
+        }
     }
 
     @Test
