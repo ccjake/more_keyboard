@@ -39,6 +39,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         fun onOpenSettings()
         /** The modifier finger moved outside its key: move the cursor (selecting with the select key). */
         fun onMoveCursor(dx: Int, dy: Int, select: Boolean) {}
+        /** The modifier finger just left its key: moving the cursor starts. */
+        fun onCursorMoveStart() {}
         /** The bar above the keys was dragged; [done] once the finger lifts. */
         fun onResize(percent: Int, done: Boolean) {}
         /** The current clipboard offer, or null. The view does not log it. */
@@ -1428,6 +1430,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             cursorMode = true
             cursorX = x
             cursorY = y
+            listener?.onCursorMoveStart()
             return
         }
         val stepX = dp(CURSOR_STEP_X_DP).toFloat()

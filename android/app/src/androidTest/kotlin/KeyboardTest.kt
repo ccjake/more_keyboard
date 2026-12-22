@@ -816,6 +816,40 @@ class KeyboardTest {
     }
 
     @Test
+    fun modifierCursorStaysInTheField() {
+        // Arrow keys on the last line would move the focus to the field below.
+        set("eins\nzwei")
+        val stepY = (32 * activity.resources.displayMetrics.density).toInt() + 4
+        val shift = find("修饰键").let { Rect(it.left + 2, it.top + 4, it.left + 2, it.top + 4) }
+        val down = SystemClock.uptimeMillis()
+        touch(down, MotionEvent.ACTION_DOWN, shift)
+        SystemClock.sleep(400)
+        var y = shift.top
+        fun moveTo(ny: Int) {
+            val dir = if (ny > y) 1 else -1
+            while (y != ny) {
+                y = if (dir > 0) minOf(ny, y + 10) else maxOf(ny, y - 10)
+                touch(down, MotionEvent.ACTION_MOVE, Rect(shift.left, y, shift.left, y))
+                SystemClock.sleep(10)
+            }
+        }
+        try {
+            moveTo(shift.top - 20)  // out of the key: only starts
+            moveTo(shift.top - 20 - stepY)  // one line up: "eins" at the same column
+            waitFor("one line up") { selection() == 4 to 4 }
+            moveTo(shift.top - 20 + 3 * stepY)  // far down: the end, not the next field
+            waitFor("end") { selection() == 9 to 9 }
+        } finally {
+            touch(down, MotionEvent.ACTION_UP, Rect(shift.left, y, shift.left, y))
+        }
+        SystemClock.sleep(300)
+        var focused = false
+        instrumentation.runOnMainSync { focused = first.hasFocus() }
+        assertTrue("still in the first field", focused)
+        assertEquals("eins\nzwei", text(first))
+    }
+
+    @Test
     fun modifierFinishesTheComposition() {
         type("ni")
         expect("ni")
