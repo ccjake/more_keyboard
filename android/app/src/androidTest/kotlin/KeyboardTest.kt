@@ -676,6 +676,25 @@ class KeyboardTest {
     }
 
     @Test
+    fun englishWords() {
+        val context = instrumentation.targetContext
+        KeyboardPrefs.setLanguage(context, CandidateLanguage.English, true)
+        try {
+            focus(second)  // the keyboard reads the settings when it starts on a field
+            first = second
+            type("weekend ")
+            expect("weekend ")
+            type(",")
+            expect("weekend, ")
+            type("nihao ")
+            expect("weekend, 你好")
+        } finally {
+            KeyboardPrefs.setLanguage(context, CandidateLanguage.English, false)
+            Dictionaries.applyLanguages(context)
+        }
+    }
+
+    @Test
     fun englishPunctuation() {
         KeyboardPrefs.setEnglishPunct(instrumentation.targetContext, true)
         focus(second)  // the keyboard reads the settings when it starts on a field

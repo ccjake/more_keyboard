@@ -49,6 +49,8 @@ struct SessionHolder {
 };
 
 std::mutex g_mutex;
+// Held only while the engine map is read or written, never during a query.
+std::mutex g_engines_mutex;
 std::unordered_map<jlong, EngineHolder*> g_engines;
 std::unordered_map<jlong, std::unique_ptr<SessionHolder>> g_sessions;
 jlong g_next = 1;
@@ -103,6 +105,7 @@ SessionHolder* findSession(jlong handle) {
 }
 
 EngineHolder* findEngine(jlong handle) {
+  std::lock_guard<std::mutex> lock(g_engines_mutex);
   const auto it = g_engines.find(handle);
   if (it == g_engines.end()) return nullptr;
   return it->second;
@@ -177,7 +180,7 @@ class TextStream : private std::streambuf, public std::istream {
 }  // namespace
 
 extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_Native_createEngine(
-    JNIEnv* env, jclass, jbyteArray pinyin, jbyteArray german, jbyteArray bigram) {
+    JNIEnv* env, jclass, jbyteArray pinyin, jbyteArray german, jbyteArray bigram, jbyteArray english) {
   try {
     auto holder = std::make_unique<EngineHolder>();
     std::string error;
@@ -199,13 +202,41 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_Native_cre
       TextStream in(text);
       holder->engine.loadBigrams(in, &error);
     }
+    if (english != nullptr) {
+      std::string text;
+      if (!copyBytes(env, english, &text)) return 0;
+      if (!text.empty()) {
+        TextStream in(text);
+        holder->engine.loadEnglish(in, &error);
+      }
+    }
 
-    std::lock_guard<std::mutex> lock(g_mutex);
-    const jlong handle = nextHandle();
-    g_engines.emplace(handle, holder.release());
+    jlong handle = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      handle = nextHandle();
+    }
+    {
+      std::lock_guard<std::mutex> lock(g_engines_mutex);
+      g_engines.emplace(handle, holder.release());
+    }
     return handle;
   } catch (...) {
     return 0;
+  }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_Native_setLanguages(
+    JNIEnv*, jclass, jlong engine, jboolean chinese, jboolean german, jboolean english) {
+  try {
+    EngineHolder* holder = findEngine(engine);
+    if (holder == nullptr) return;
+    mk::Languages languages;
+    languages.chinese = chinese == JNI_TRUE;
+    languages.german = german == JNI_TRUE;
+    languages.english = english == JNI_TRUE;
+    holder->engine.setLanguages(languages);
+  } catch (...) {
   }
 }
 

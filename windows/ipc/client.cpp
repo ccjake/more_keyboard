@@ -244,6 +244,7 @@ std::vector<Candidate> PipeSource::query(std::string_view input, std::size_t lim
     req.last = context.last;
     req.previous = context.previous;
     req.limit = limit > 100 ? 100u : static_cast<std::uint32_t>(limit);
+    req.knowsEnglish = true;
     if (!input.empty()) req.input.assign(input.data(), input.size());
     if (req.input.size() > 1024) return {};
     const Bytes encoded = encodeRequest(req);

@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <random>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -533,6 +534,46 @@ void sessionRequery(const std::string& dir) {
   check(s.selected() == 0, "selection back to the first");
 }
 
+// Learned words when three languages are on.
+void threeLanguages() {
+  Engine e;
+  std::istringstream z("和\the\t900\n喝\the\t90\n你\tni\t900\n");
+  std::istringstream g("Haus\t50\nHose\t50\n");
+  std::istringstream n("he\t500\nher\t100\nhouse\t50\nmeeting\t50\n");
+  check(e.loadPinyin(z) && e.loadGerman(g) && e.loadEnglish(n), "small dictionaries load");
+  const Context zhLast{Lang::Chinese, ""}, enLast{Lang::English, ""}, deLast{Lang::German, ""};
+  UserWords w(kA);
+  for (int i = 0; i < 5; ++i) w.learn(de("he", "he"), 10 + i);
+  for (int i = 0; i < 3; ++i) w.learn(zh("和", "he"), 20 + i);
+  w.learn(de("meeting", "meeting"), 30);
+  e.setUserWords(w);
+  auto r = e.query("he", 9, zhLast);
+  check(rank(r, "和") == 0, "English off: a learned English word does not stay before Chinese", r);
+  check(rank(e.query("meeting", 9, zhLast), "meeting") == 0, "but it stays where Chinese has nothing");
+  e.setLanguages({true, true, true});
+  r = e.query("he", 9, zhLast);
+  check(rank(r, "和") == 0 && rank(r, "he") > 0 && rank(r, "he") < 3, "after Chinese the Chinese word leads", r);
+  r = e.query("he", 9, enLast);
+  check(rank(r, "he") == 0 && rank(r, "和") > 0 && rank(r, "和") < 3, "after English the English word leads", r);
+  check(r[0].lang == Lang::English && r[0].key() == de("he", "he"), "stored as a word in Latin letters", r);
+  r = e.query("meeting", 9, deLast);
+  check(rank(r, "meeting") == 0 && r[0].lang == Lang::English, "language of a learned word from the dictionary", r);
+  e.setLanguages({false, false, true});
+  check(rank(e.query("he", 9, enLast), "和") < 0, "learned Chinese words go with Chinese");
+  e.setLanguages({true, false, false});
+  check(rank(e.query("he", 9, zhLast), "he") == static_cast<int>(e.query("he", 9, zhLast).size()) - 1,
+        "learned Latin words go when neither German nor English is on");
+
+  // Another thread switches the languages while queries run.
+  std::thread t([&] {
+    for (int i = 0; i < 2000; ++i) e.setLanguages({true, i % 2 == 0, i % 3 == 0});
+  });
+  bool ok = true;
+  for (int i = 0; i < 2000; ++i) ok &= rank(e.query("he", 9, zhLast), "和") == 0;
+  t.join();
+  check(ok, "queries while the languages change");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -548,6 +589,7 @@ int main(int argc, char** argv) {
   concurrent(dir);
   sessionLearning(dir);
   sessionRequery(dir);
+  threeLanguages();
   std::cout << checks << " checks, " << failures << " failures\n";
   return failures == 0 ? 0 : 1;
 }

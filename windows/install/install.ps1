@@ -12,7 +12,7 @@ if (-not $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrat
 }
 
 $target = Join-Path $env:ProgramFiles 'more_keyboard'
-$names = 'more_keyboard.dll', 'mk_server.exe', 'dict\pinyin.tsv', 'dict\german.tsv', 'dict\bigram.tsv', 'dict\README.md'
+$names = 'more_keyboard.dll', 'mk_server.exe', 'dict\pinyin.tsv', 'dict\german.tsv', 'dict\english.tsv', 'dict\bigram.tsv', 'dict\README.md'
 $files = [ordered]@{}
 foreach ($name in $names) {
   if (-not $BuildFolder) { $files[$name] = Join-Path $PSScriptRoot $name }

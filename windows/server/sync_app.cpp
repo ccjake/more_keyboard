@@ -77,6 +77,11 @@ constexpr UINT kSetGroupBox = 712;
 constexpr UINT kSetAddBox = 713;
 constexpr UINT kSetTray = 714;    // checkbox: icon in the notification area
 constexpr UINT kSetEnglishPunct = 715;  // checkbox: English punctuation only
+constexpr UINT kSetLangLabel = 716;     // static: 候选语言
+constexpr UINT kSetLangZh = 717;        // checkbox: 中文
+constexpr UINT kSetLangDe = 718;        // checkbox: 德语
+constexpr UINT kSetLangEn = 719;        // checkbox: 英语
+constexpr UINT kSetAbout = 720;         // static: version and licence
 constexpr DWORD kSettingsRefreshMs = 3000;
 constexpr DWORD kRefreshMs = 60000;
 constexpr DWORD kNetGapMs = 5000;
@@ -178,6 +183,19 @@ int listSel(HWND hwnd, UINT id) {
   return static_cast<int>(SendDlgItemMessageW(hwnd, static_cast<int>(id), LB_GETCURSEL, 0, 0));
 }
 
+#ifndef MK_VERSION
+#define MK_VERSION "dev"
+#endif
+#define MK_WIDEN2(x) L##x
+#define MK_WIDEN(x) MK_WIDEN2(x)
+
+std::wstring aboutText() {
+  std::wstring text = L"关于：版本 ";
+  text += MK_WIDEN(MK_VERSION);
+  text += L" · GPL-3.0 · github.com/ccjake/more_keyboard";
+  return text;
+}
+
 }  // namespace
 
 struct SyncApp::Impl {
@@ -185,6 +203,8 @@ struct SyncApp::Impl {
   std::wstring settingsPath;
   std::wstring storePath;
   WordStore* words = nullptr;
+  std::function<void(const mk::Languages&)> onLanguages;
+  mk::Languages languagesOn;
   std::mutex wordsMu;
   HWND hwnd = nullptr;
   HWND pairHwnd = nullptr;
@@ -259,6 +279,23 @@ struct SyncApp::Impl {
   void setEnglishPunct(bool on) {
     englishPunctOn.store(on);
     WritePrivateProfileStringW(L"more_keyboard", L"english_punct", on ? L"1" : L"0", settingsPath.c_str());
+  }
+
+  mk::Languages readLanguagesSetting() const {
+    mk::Languages languages;
+    languages.chinese = GetPrivateProfileIntW(L"more_keyboard", L"lang_zh", 1, settingsPath.c_str()) != 0;
+    languages.german = GetPrivateProfileIntW(L"more_keyboard", L"lang_de", 1, settingsPath.c_str()) != 0;
+    languages.english = GetPrivateProfileIntW(L"more_keyboard", L"lang_en", 0, settingsPath.c_str()) != 0;
+    if (!languages.chinese && !languages.german && !languages.english) return mk::Languages{};
+    return languages;
+  }
+
+  void setLanguages(const mk::Languages& languages) {
+    languagesOn = languages;
+    WritePrivateProfileStringW(L"more_keyboard", L"lang_zh", languages.chinese ? L"1" : L"0", settingsPath.c_str());
+    WritePrivateProfileStringW(L"more_keyboard", L"lang_de", languages.german ? L"1" : L"0", settingsPath.c_str());
+    WritePrivateProfileStringW(L"more_keyboard", L"lang_en", languages.english ? L"1" : L"0", settingsPath.c_str());
+    if (onLanguages) onLanguages(languagesOn);
   }
 
   bool readSyncWordsSetting() const {
@@ -700,7 +737,7 @@ struct SyncApp::Impl {
                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
     const int w = scale(420, settingsDpi);
-    const int h = scale(576, settingsDpi);
+    const int h = scale(628, settingsDpi);
     RECT rc{0, 0, w, h};
     AdjustWindowRectExForDpi(&rc, static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_STYLE)), FALSE,
                              static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_EXSTYLE)), settingsDpi);
@@ -740,27 +777,35 @@ struct SyncApp::Impl {
          scale(22, settingsDpi));
     move(kSetTray, pad, scale(100, settingsDpi), inner, scale(22, settingsDpi));
     move(kSetEnglishPunct, pad, scale(128, settingsDpi), inner, scale(22, settingsDpi));
-    move(kSetGroupBox, scale(12, settingsDpi), scale(158, settingsDpi), w - scale(24, settingsDpi),
+    move(kSetLangLabel, pad, scale(156, settingsDpi), scale(80, settingsDpi), scale(22, settingsDpi));
+    move(kSetLangZh, pad + scale(84, settingsDpi), scale(156, settingsDpi), scale(64, settingsDpi),
+         scale(22, settingsDpi));
+    move(kSetLangDe, pad + scale(152, settingsDpi), scale(156, settingsDpi), scale(64, settingsDpi),
+         scale(22, settingsDpi));
+    move(kSetLangEn, pad + scale(220, settingsDpi), scale(156, settingsDpi), scale(64, settingsDpi),
+         scale(22, settingsDpi));
+    move(kSetGroupBox, scale(12, settingsDpi), scale(186, settingsDpi), w - scale(24, settingsDpi),
          scale(168, settingsDpi));
-    move(kSetMembers, pad + scale(8, settingsDpi), scale(180, settingsDpi), inner - scale(16, settingsDpi),
+    move(kSetMembers, pad + scale(8, settingsDpi), scale(208, settingsDpi), inner - scale(16, settingsDpi),
          scale(96, settingsDpi));
-    move(kSetRemove, pad + scale(8, settingsDpi), scale(284, settingsDpi), scale(120, settingsDpi),
+    move(kSetRemove, pad + scale(8, settingsDpi), scale(312, settingsDpi), scale(120, settingsDpi),
          scale(28, settingsDpi));
-    move(kSetLeave, pad + scale(136, settingsDpi), scale(284, settingsDpi), scale(120, settingsDpi),
+    move(kSetLeave, pad + scale(136, settingsDpi), scale(312, settingsDpi), scale(120, settingsDpi),
          scale(28, settingsDpi));
-    move(kSetAddBox, scale(12, settingsDpi), scale(334, settingsDpi), w - scale(24, settingsDpi),
+    move(kSetAddBox, scale(12, settingsDpi), scale(362, settingsDpi), w - scale(24, settingsDpi),
          scale(176, settingsDpi));
-    move(kSetFound, pad + scale(8, settingsDpi), scale(356, settingsDpi), inner - scale(16, settingsDpi),
+    move(kSetFound, pad + scale(8, settingsDpi), scale(384, settingsDpi), inner - scale(16, settingsDpi),
          scale(72, settingsDpi));
-    move(kSetPair, pad + scale(8, settingsDpi), scale(436, settingsDpi), scale(80, settingsDpi),
+    move(kSetPair, pad + scale(8, settingsDpi), scale(464, settingsDpi), scale(80, settingsDpi),
          scale(28, settingsDpi));
-    move(kSetAllow, pad + scale(96, settingsDpi), scale(436, settingsDpi), scale(160, settingsDpi),
+    move(kSetAllow, pad + scale(96, settingsDpi), scale(464, settingsDpi), scale(160, settingsDpi),
          scale(28, settingsDpi));
-    move(kSetHint, pad + scale(8, settingsDpi), scale(470, settingsDpi), inner - scale(16, settingsDpi),
+    move(kSetHint, pad + scale(8, settingsDpi), scale(498, settingsDpi), inner - scale(16, settingsDpi),
          scale(32, settingsDpi));
-    move(kSetStatus, pad, scale(520, settingsDpi), inner - scale(96, settingsDpi), scale(36, settingsDpi));
-    move(IDCANCEL, w - pad - scale(80, settingsDpi), scale(524, settingsDpi), scale(80, settingsDpi),
+    move(kSetStatus, pad, scale(548, settingsDpi), inner - scale(96, settingsDpi), scale(36, settingsDpi));
+    move(IDCANCEL, w - pad - scale(80, settingsDpi), scale(552, settingsDpi), scale(80, settingsDpi),
          scale(28, settingsDpi));
+    move(kSetAbout, pad, scale(592, settingsDpi), inner, scale(20, settingsDpi));
   }
 
   void updateSettingsButtons() {
@@ -784,6 +829,9 @@ struct SyncApp::Impl {
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetTray), trayOn ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetEnglishPunct),
                    englishPunctOn.load() ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(settingsHwnd, static_cast<int>(kSetLangZh), languagesOn.chinese ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(settingsHwnd, static_cast<int>(kSetLangDe), languagesOn.german ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(settingsHwnd, static_cast<int>(kSetLangEn), languagesOn.english ? BST_CHECKED : BST_UNCHECKED);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetWords)), syncOn ? TRUE : FALSE);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetAllow)), syncOn ? TRUE : FALSE);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetFound)), syncOn ? TRUE : FALSE);
@@ -851,7 +899,7 @@ struct SyncApp::Impl {
     }
     settingsHwnd = CreateWindowExW(WS_EX_APPWINDOW, kSettingsClass, L"more_keyboard 设置",
                                    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT,
-                                   CW_USEDEFAULT, 420, 520, nullptr, nullptr, GetModuleHandleW(nullptr), this);
+                                   CW_USEDEFAULT, 420, 628, nullptr, nullptr, GetModuleHandleW(nullptr), this);
     if (settingsHwnd == nullptr) return;
     HICON icon = appIcon();
     if (icon != nullptr) {
@@ -868,6 +916,10 @@ struct SyncApp::Impl {
     makeChild(L"STATIC", L"", SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS, kSetSelf);
     makeChild(L"BUTTON", L"在任务栏右下角显示图标", WS_TABSTOP | BS_AUTOCHECKBOX, kSetTray);
     makeChild(L"BUTTON", L"只用英语标点（不转成中文标点）", WS_TABSTOP | BS_AUTOCHECKBOX, kSetEnglishPunct);
+    makeChild(L"STATIC", L"候选语言：", SS_LEFT | SS_NOPREFIX | SS_CENTERIMAGE, kSetLangLabel);
+    makeChild(L"BUTTON", L"中文", WS_TABSTOP | BS_AUTOCHECKBOX, kSetLangZh);
+    makeChild(L"BUTTON", L"德语", WS_TABSTOP | BS_AUTOCHECKBOX, kSetLangDe);
+    makeChild(L"BUTTON", L"英语", WS_TABSTOP | BS_AUTOCHECKBOX, kSetLangEn);
     makeChild(L"LISTBOX", L"", WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, kSetMembers);
     makeChild(L"BUTTON", L"移出设备组", WS_TABSTOP | BS_PUSHBUTTON, kSetRemove);
     makeChild(L"BUTTON", L"离开设备组", WS_TABSTOP | BS_PUSHBUTTON, kSetLeave);
@@ -877,6 +929,8 @@ struct SyncApp::Impl {
     makeChild(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, kSetHint);
     makeChild(L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, kSetStatus);
     makeChild(L"BUTTON", L"关闭", WS_TABSTOP | BS_PUSHBUTTON, IDCANCEL);
+    const std::wstring about = aboutText();
+    makeChild(L"STATIC", about.c_str(), SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, kSetAbout);
     layoutSettings(nullptr);
     SetWindowPos(settingsHwnd, nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
     SetForegroundWindow(settingsHwnd);
@@ -905,6 +959,20 @@ struct SyncApp::Impl {
     if (id == kSetEnglishPunct && code == BN_CLICKED) {
       setEnglishPunct(SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetEnglishPunct), BM_GETCHECK, 0, 0) ==
                       BST_CHECKED);
+      refreshSettings();
+      return;
+    }
+    if ((id == kSetLangZh || id == kSetLangDe || id == kSetLangEn) && code == BN_CLICKED) {
+      mk::Languages next;
+      next.chinese = SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetLangZh), BM_GETCHECK, 0, 0) == BST_CHECKED;
+      next.german = SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetLangDe), BM_GETCHECK, 0, 0) == BST_CHECKED;
+      next.english = SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetLangEn), BM_GETCHECK, 0, 0) == BST_CHECKED;
+      if (!next.chinese && !next.german && !next.english) {
+        CheckDlgButton(settingsHwnd, static_cast<int>(id), BST_CHECKED);
+        setStatus(L"至少选择一种语言。");
+        return;
+      }
+      setLanguages(next);
       refreshSettings();
       return;
     }
@@ -1167,7 +1235,8 @@ struct SyncApp::Impl {
           SetBkMode(reinterpret_cast<HDC>(wParam), TRANSPARENT);
           if (child == GetDlgItem(hwnd, static_cast<int>(kSetSyncHint)) ||
               child == GetDlgItem(hwnd, static_cast<int>(kSetHint)) ||
-              child == GetDlgItem(hwnd, static_cast<int>(kSetSelf))) {
+              child == GetDlgItem(hwnd, static_cast<int>(kSetSelf)) ||
+              child == GetDlgItem(hwnd, static_cast<int>(kSetAbout))) {
             SetTextColor(reinterpret_cast<HDC>(wParam), RGB(0x80, 0x80, 0x80));
           }
           return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
@@ -1284,15 +1353,18 @@ struct SyncApp::Impl {
   }
 };
 
-SyncApp::SyncApp(std::wstring folder, WordStore* words) {
+SyncApp::SyncApp(std::wstring folder, WordStore* words, std::function<void(const mk::Languages&)> onLanguages) {
   try {
     impl_ = std::make_unique<Impl>();
     impl_->folder = std::move(folder);
     impl_->settingsPath = joinPath(impl_->folder, L"settings.ini");
     impl_->storePath = joinPath(impl_->folder, L"devices");
     impl_->words = words;
+    impl_->onLanguages = std::move(onLanguages);
     impl_->syncWordsOn = impl_->readSyncWordsSetting();
     impl_->englishPunctOn.store(impl_->readEnglishPunctSetting());
+    impl_->languagesOn = impl_->readLanguagesSetting();
+    if (impl_->onLanguages) impl_->onLanguages(impl_->languagesOn);
     impl_->taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
     WNDCLASSEXW wc{};
@@ -1363,6 +1435,11 @@ bool SyncApp::dialogMessage(MSG& msg) {
 bool SyncApp::englishPunct() const {
   if (!impl_) return false;
   return impl_->englishPunctOn.load();
+}
+
+mk::Languages SyncApp::languages() const {
+  if (!impl_) return {};
+  return impl_->languagesOn;
 }
 
 SyncApp::~SyncApp() {

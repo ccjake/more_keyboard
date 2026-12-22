@@ -307,6 +307,45 @@ void previousWordThroughThePipe() {
   server.stop();
 }
 
+void englishThroughThePipe() {
+  Request q{Lang::English, 9, "don't", ""};
+  q.knowsEnglish = true;
+  Request back;
+  check(decodeRequest(encodeRequest(q), back) && back.knowsEnglish && back.last == Lang::English && back.input == "don't",
+        "a client that knows English");
+  q.knowsEnglish = false;
+  check(!decodeRequest(encodeRequest(q), back), "English from a client that does not know it");
+  q.last = Lang::German;
+  check(decodeRequest(encodeRequest(q), back) && !back.knowsEnglish, "the request of the last versions");
+  check(decodeRequest(encodeOldRequest(q), back) && !back.knowsEnglish, "the oldest request");
+
+  const std::wstring name = testName(L"english");
+  Engine e;
+  std::istringstream zh("你好\tni hao\t100\n"), de("Haus\t50\n"), en("house\t50\n");
+  check(e.loadPinyin(zh) && e.loadGerman(de) && e.loadEnglish(en), "engine with English loads");
+  e.setLanguages({true, true, true});
+  PipeServer server(e, name);
+  check(server.start(), "server starts");
+  PipeSource client(name, 2000);
+  auto r = client.query("house", 9, Lang::English);
+  check(!r.empty() && r[0].text == "house" && r[0].lang == Lang::English, "English arrives");
+
+  // A program that still runs the old DLL.
+  HANDLE pipe = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+  DWORD mode = PIPE_READMODE_MESSAGE, n = 0;
+  Bytes answer(kMaxMessage);
+  const Bytes old = encodeRequest(Request{Lang::None, 9, "house", ""});
+  std::vector<Candidate> list;
+  const bool sent = pipe != INVALID_HANDLE_VALUE && SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr) &&
+                    TransactNamedPipe(pipe, const_cast<std::uint8_t*>(old.data()), static_cast<DWORD>(old.size()),
+                                      answer.data(), static_cast<DWORD>(answer.size()), &n, nullptr);
+  answer.resize(n);
+  check(sent && decodeResponse(answer, list) && !list.empty() && list[0].text == "house" && list[0].lang == Lang::German,
+        "an old client gets English words as German ones");
+  if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
+  server.stop();
+}
+
 void roundTrip() {
   const std::wstring name = testName(L"a");
   Engine e, reference;
@@ -437,6 +476,7 @@ int main() {
   settingsThroughThePipe();
   prefsThroughThePipe();
   previousWordThroughThePipe();
+  englishThroughThePipe();
   check(defaultPipeName().rfind(L"\\\\.\\pipe\\more_keyboard.", 0) == 0, "default name");
   std::cout << checks - failures << "/" << checks << " checks passed\n";
   return failures == 0 ? 0 : 1;

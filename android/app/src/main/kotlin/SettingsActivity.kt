@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -19,6 +20,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 
 class SettingsActivity : Activity() {
     private lateinit var heightLabel: TextView
@@ -28,6 +30,10 @@ class SettingsActivity : Activity() {
     private var page = PAGE_MAIN
     private var heightEntry: LinearLayout? = null
     private var englishPunctSwitch: Switch? = null
+    private var langZh: CheckBox? = null
+    private var langDe: CheckBox? = null
+    private var langEn: CheckBox? = null
+    private var refreshingLangs = false
     private var previewReady = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,6 +70,7 @@ class SettingsActivity : Activity() {
         root.addView(height)
         root.addView(entry(getString(R.string.settings_modifier_title), PAGE_MODIFIER))
         root.addView(englishPunctRow())
+        root.addView(languageBlock())
 
         root.addView(heading(R.string.setup_layout))
         val stored = KeyboardPrefs.prefs(this)
@@ -94,6 +101,98 @@ class SettingsActivity : Activity() {
         sync.text = getString(R.string.settings_group_open)
         sync.setOnClickListener { startActivity(Intent(this, SyncActivity::class.java)) }
         root.addView(sync)
+
+        root.addView(heading(R.string.settings_about))
+        @Suppress("DEPRECATION")
+        val versionName = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        val version = TextView(this)
+        version.text = getString(R.string.settings_version, versionName)
+        version.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        val versionColor = TypedValue()
+        theme.resolveAttribute(android.R.attr.textColorPrimary, versionColor, true)
+        if (versionColor.resourceId != 0) {
+            version.setTextColor(getColorStateList(versionColor.resourceId))
+        } else {
+            version.setTextColor(versionColor.data)
+        }
+        root.addView(version)
+        val about = TextView(this)
+        about.text = getString(R.string.settings_about_line)
+        about.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        val aboutColor = TypedValue()
+        theme.resolveAttribute(android.R.attr.textColorSecondary, aboutColor, true)
+        if (aboutColor.resourceId != 0) {
+            about.setTextColor(getColorStateList(aboutColor.resourceId))
+        } else {
+            about.setTextColor(aboutColor.data)
+        }
+        root.addView(about)
+    }
+
+    /** Candidate languages: a heading-like label, three boxes, and a note. */
+    private fun languageBlock(): LinearLayout {
+        val block = LinearLayout(this)
+        block.orientation = LinearLayout.VERTICAL
+        val pad = pad()
+        val label = TextView(this)
+        label.text = getString(R.string.settings_candidate_languages)
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        label.paint.isFakeBoldText = true
+        label.setPadding(0, pad / 2, 0, pad / 4)
+        val labelColor = TypedValue()
+        theme.resolveAttribute(android.R.attr.textColorPrimary, labelColor, true)
+        if (labelColor.resourceId != 0) {
+            label.setTextColor(getColorStateList(labelColor.resourceId))
+        } else {
+            label.setTextColor(labelColor.data)
+        }
+        block.addView(label)
+        langZh = languageBox(R.string.settings_lang_zh, CandidateLanguage.Chinese)
+        langDe = languageBox(R.string.settings_lang_de, CandidateLanguage.German)
+        langEn = languageBox(R.string.settings_lang_en, CandidateLanguage.English)
+        block.addView(langZh)
+        block.addView(langDe)
+        block.addView(langEn)
+        val hint = TextView(this)
+        hint.text = getString(R.string.settings_candidate_languages_note)
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        hint.setPadding(0, 0, 0, pad * 3 / 4)
+        val hintColor = TypedValue()
+        theme.resolveAttribute(android.R.attr.textColorSecondary, hintColor, true)
+        if (hintColor.resourceId != 0) {
+            hint.setTextColor(getColorStateList(hintColor.resourceId))
+        } else {
+            hint.setTextColor(hintColor.data)
+        }
+        block.addView(hint)
+        refreshLanguageBoxes()
+        return block
+    }
+
+    private fun languageBox(label: Int, language: CandidateLanguage): CheckBox {
+        val box = CheckBox(this)
+        box.text = getString(label)
+        box.setOnCheckedChangeListener { _, on ->
+            if (refreshingLangs) return@setOnCheckedChangeListener
+            if (!KeyboardPrefs.setLanguage(this, language, on)) {
+                refreshingLangs = true
+                box.isChecked = true
+                refreshingLangs = false
+                Toast.makeText(this, R.string.settings_lang_need_one, Toast.LENGTH_SHORT).show()
+                return@setOnCheckedChangeListener
+            }
+            Dictionaries.applyLanguages(this)
+        }
+        return box
+    }
+
+    private fun refreshLanguageBoxes() {
+        refreshingLangs = true
+        val langs = KeyboardPrefs.languages(this)
+        langZh?.isChecked = CandidateLanguage.Chinese in langs
+        langDe?.isChecked = CandidateLanguage.German in langs
+        langEn?.isChecked = CandidateLanguage.English in langs
+        refreshingLangs = false
     }
 
     /** A row of the main page that opens one of the keyboard pages: its label, then an arrow. */
@@ -268,6 +367,7 @@ class SettingsActivity : Activity() {
         heightPercent = KeyboardPrefs.keyHeightPercent(this)
         (heightEntry?.getChildAt(0) as? TextView)?.text = getString(R.string.settings_height_entry, heightPercent)
         englishPunctSwitch?.isChecked = KeyboardPrefs.englishPunct(this)
+        refreshLanguageBoxes()
         if (::heightLabel.isInitialized) {
             val text = getString(R.string.settings_key_height_value, heightPercent)
             heightLabel.text = text

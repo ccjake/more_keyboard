@@ -11,7 +11,7 @@ New-Item -ItemType Directory (Join-Path $stage 'more_keyboard\dict') | Out-Null
 try {
   $dir = Join-Path $stage 'more_keyboard'
   foreach ($f in 'more_keyboard.dll', 'mk_server.exe') { Copy-Item -LiteralPath (Join-Path $BinFolder $f) $dir }
-  foreach ($f in 'pinyin.tsv', 'german.tsv', 'bigram.tsv', 'README.md') { Copy-Item -LiteralPath (Join-Path $repo "data\dict\$f") (Join-Path $dir 'dict') }
+  foreach ($f in 'pinyin.tsv', 'german.tsv', 'english.tsv', 'bigram.tsv', 'README.md') { Copy-Item -LiteralPath (Join-Path $repo "data\dict\$f") (Join-Path $dir 'dict') }
   foreach ($f in 'install.cmd', 'install.ps1', 'uninstall.cmd', 'uninstall.ps1', 'README.txt') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) $dir }
   Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') (Join-Path $dir 'LICENSE.txt')
   if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip }

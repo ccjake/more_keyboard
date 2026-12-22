@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build data/dict/pinyin.tsv and data/dict/german.tsv from downloaded sources."""
+"""Build pinyin.tsv, german.tsv and english.tsv in data/dict from downloaded sources."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import hashlib
 import math
 import json
 import os
+import re
 import sys
 import tempfile
 from collections import defaultdict
@@ -25,10 +26,6 @@ TOP_DUAL = 2000
 
 # Characters, common words, and the long tail of rarer words, from rime-ice.
 RIME_FILES = ["8105.dict.yaml", "base.dict.yaml"]
-
-
-def repo_paths() -> tuple[Path, Path, Path]:
-    return EXTRA / "sources.json", DICT_DIR / "pinyin.tsv", DICT_DIR / "german.tsv"
 
 
 def sha256_file(path: Path) -> str:
@@ -374,11 +371,89 @@ def build_german(
     return rows, decided
 
 
+def expand_hunspell(aff_path: Path, dic_path: Path) -> set[str]:
+    """Every form a hunspell dictionary allows, without possessives ('s)."""
+    affixes: dict[str, list[tuple[bool, bool, str, str, re.Pattern[str]]]] = defaultdict(list)
+    cross: dict[tuple[str, str], bool] = {}
+    for raw in read_text(aff_path).splitlines():
+        parts = raw.split()
+        if len(parts) < 4 or parts[0] not in ("PFX", "SFX"):
+            continue
+        kind, flag = parts[0], parts[1]
+        if (kind, flag) not in cross:
+            cross[(kind, flag)] = parts[2] == "Y"
+            continue
+        strip = "" if parts[2] == "0" else parts[2]
+        add = "" if parts[3] == "0" else parts[3].split("/")[0]
+        condition = parts[4] if len(parts) > 4 else "."
+        prefix = kind == "PFX"
+        pattern = re.compile("^(?:%s)" % condition if prefix else "(?:%s)$" % condition)
+        affixes[flag].append((prefix, cross[(kind, flag)], strip, add, pattern))
+
+    forms: set[str] = set()
+    for raw in read_text(dic_path).splitlines()[1:]:
+        entry = raw.split()[0] if raw.split() else ""
+        word, _, flags = entry.partition("/")
+        if not word:
+            continue
+        forms.add(word)
+        rules = [rule for flag in flags for rule in affixes.get(flag, ())]
+        crossed = [word]
+        for prefix, with_suffix, strip, add, pattern in rules:
+            if prefix and pattern.search(word):
+                form = add + word[len(strip):]
+                forms.add(form)
+                if with_suffix:
+                    crossed.append(form)
+        for prefix, with_prefix, strip, add, pattern in rules:
+            if prefix or add == "'s":
+                continue
+            for base in crossed if with_prefix else [word]:
+                if pattern.search(base):
+                    forms.add(base[: len(base) - len(strip)] + add)
+    return forms
+
+
+def build_english(freq_path: Path, hunspell: list[tuple[Path, Path]]) -> list[tuple[str, int]]:
+    """Subtitle counts for the words that a spelling dictionary knows.
+
+    The subtitles are split at apostrophes ("do", "n't"), so contractions and the words such a
+    split makes too frequent ("don") have their counts in english_extra.tsv.
+    """
+    spellings: dict[str, set[str]] = defaultdict(set)
+    for aff_path, dic_path in hunspell:
+        for form in expand_hunspell(aff_path, dic_path):
+            if re.fullmatch("[A-Za-z]{2,}", form) or form in ("a", "I"):
+                spellings[form.lower()].add(form)
+    capitalized = parse_capitalized(EXTRA / "english_capitalized.txt")
+
+    emitted: dict[str, int] = {}
+    for key, count in parse_frequencies(freq_path).items():
+        if count < 20 or key not in spellings:
+            continue
+        known = spellings[key]
+        if capitalized.get(key) in known:
+            wanted = capitalized[key]
+            both = [wanted, key] if key in known and key != "i" else [wanted]
+            for spelling, share in split_counts(count, both, wanted):
+                emitted[spelling] = share
+        elif key in known:  # a capital is one Shift away, so "In" and "IN" need no place of their own
+            emitted[key] = count
+        else:
+            emitted[pick_capitalized(known, key)] = count
+    for raw in extra_lines(EXTRA / "english_extra.tsv"):
+        word, count_s = raw.split("\t")
+        emitted[word] = int(count_s)
+    rows = list(emitted.items())
+    rows.sort(key=lambda row: (-row[1], row[0]))
+    return rows
+
+
 def format_pinyin(rows: list[tuple[str, str, int]]) -> str:
     return "".join(f"{text}\t{pinyin}\t{count}\n" for text, pinyin, count in rows)
 
 
-def format_german(rows: list[tuple[str, int]]) -> str:
+def format_words(rows: list[tuple[str, int]]) -> str:
     return "".join(f"{word}\t{count}\n" for word, count in rows)
 
 
@@ -396,24 +471,23 @@ def write_temp(directory: Path, prefix: str, text: str) -> str:
     return tmp_name
 
 
-def atomic_write_pair(pinyin_path: Path, pinyin_text: str, german_path: Path, german_text: str) -> None:
-    pinyin_path.parent.mkdir(parents=True, exist_ok=True)
-    german_path.parent.mkdir(parents=True, exist_ok=True)
-    pinyin_tmp = write_temp(pinyin_path.parent, pinyin_path.name + ".", pinyin_text)
-    german_tmp = None
+def atomic_write(files: list[tuple[Path, str]]) -> None:
+    """Replaces the files only after all of them have been written."""
+    waiting: list[tuple[str, Path]] = []
     try:
-        german_tmp = write_temp(german_path.parent, german_path.name + ".", german_text)
-        os.replace(pinyin_tmp, pinyin_path)
-        pinyin_tmp = ""
-        os.replace(german_tmp, german_path)
-        german_tmp = ""
+        for path, text in files:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            waiting.append((write_temp(path.parent, path.name + ".", text), path))
+        while waiting:
+            tmp, path = waiting[0]
+            os.replace(tmp, path)
+            waiting.pop(0)
     finally:
-        for leftover in (pinyin_tmp, german_tmp):
-            if leftover:
-                try:
-                    os.unlink(leftover)
-                except OSError:
-                    pass
+        for tmp, _ in waiting:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def main(argv: list[str]) -> int:
@@ -434,16 +508,25 @@ def main(argv: list[str]) -> int:
     pinyin_rows = build_pinyin(rime_paths, simp_path)
     german_rows, decided = build_german(freq_path, words_path)
 
-    _, pinyin_out, german_out = repo_paths()
-    atomic_write_pair(
-        pinyin_out,
-        format_pinyin(pinyin_rows),
-        german_out,
-        format_german(german_rows),
+    english_rows = build_english(
+        source_path(downloads, sources, "en_full.txt"),
+        [
+            (source_path(downloads, sources, f"{name}.aff"), source_path(downloads, sources, f"{name}.dic"))
+            for name in ("en-US", "en-GB")
+        ],
+    )
+
+    atomic_write(
+        [
+            (DICT_DIR / "pinyin.tsv", format_pinyin(pinyin_rows)),
+            (DICT_DIR / "german.tsv", format_words(german_rows)),
+            (DICT_DIR / "english.tsv", format_words(english_rows)),
+        ]
     )
 
     print(f"pinyin entries: {len(pinyin_rows)}")
     print(f"german entries: {len(german_rows)}")
+    print(f"english entries: {len(english_rows)}")
     print(
         "german words decided by hand-made list: {handmade}, "
         "by the rule: {rule}, by default: {default}".format(**decided)

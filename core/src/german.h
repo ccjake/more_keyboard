@@ -15,6 +15,7 @@ struct GermanHit {
   std::string code;
   std::uint64_t count = 0;
   bool exact = false;
+  bool skipped = false;  // found only by leaving out an apostrophe
 };
 
 class GermanDict {
@@ -35,8 +36,11 @@ class GermanDict {
   std::uint64_t total() const { return total_; }
   bool empty() const { return entries_.empty(); }
 
-  void query(const std::vector<Unit>& units, std::size_t limit,
-             std::vector<GermanHit>& out) const;
+  // apostrophes: '\'' in a word matches a Sep unit, and may also be skipped.
+  void query(const std::vector<Unit>& units, std::size_t limit, std::vector<GermanHit>& out,
+             bool apostrophes = false) const;
+  // Exact text, by walking the trie.
+  bool contains(std::string_view word) const;
 
   const std::vector<Entry>& entries() const { return entries_; }
   void collectKeys(std::vector<std::string>& keys) const;

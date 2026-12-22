@@ -37,6 +37,13 @@ void within(const Engine& e, const std::string& input, const std::string& want, 
   std::cout << "\n";
 }
 
+void check(bool ok, const std::string& name) {
+  ++checks;
+  if (ok) return;
+  ++failures;
+  std::cout << "FAIL " << name << "\n";
+}
+
 using Pairs = std::vector<std::pair<const char*, const char*>>;
 
 }  // namespace
@@ -51,7 +58,8 @@ int main(int argc, char** argv) {
   std::ifstream zh(dir + "/pinyin.tsv", std::ios::binary);
   std::ifstream de(dir + "/german.tsv", std::ios::binary);
   std::string error;
-  if (!zh || !de || !e.loadPinyin(zh, &error) || !e.loadGerman(de, &error)) {
+  std::ifstream en(dir + "/english.tsv", std::ios::binary);
+  if (!zh || !de || !en || !e.loadPinyin(zh, &error) || !e.loadGerman(de, &error) || !e.loadEnglish(en, &error)) {
     std::cout << "cannot load dictionaries: " << error << "\n";
     return 2;
   }
@@ -119,6 +127,56 @@ int main(int argc, char** argv) {
   within(e, "xian", "先", 3);
   within(e, "hao", "好", 1);
   within(e, "nian", "年", 3);
+
+  // English is off at first: no word that only the English dictionary has.
+  for (const Candidate& c : e.query("mee", 45)) check(c.lang != Lang::English, "no English candidate while it is off");
+  e.setLanguages({true, true, true});
+  const Pairs english{{"the", "the"},         {"weekend", "weekend"},   {"meeting", "meeting"}, {"computer", "computer"},
+                      {"because", "because"}, {"would", "would"},       {"thanks", "thanks"},   {"dont", "don't"},
+                      {"don't", "don't"},     {"doesn't", "doesn't"},   {"youre", "you're"},    {"were", "were"},
+                      {"well", "well"},       {"monday", "Monday"},     {"english", "English"}, {"email", "email"},
+                      {"colour", "colour"},   {"color", "color"}};
+  for (const auto& p : english) {
+    e.setLastLang(Lang::English);
+    within(e, p.first, p.second, 1);
+    for (Lang last : {Lang::None, Lang::Chinese, Lang::German}) {
+      e.setLastLang(last);
+      within(e, p.first, p.second, 3);
+    }
+  }
+  // All three on: each language keeps its place after its own words.
+  e.setLastLang(Lang::Chinese);
+  for (const auto& p : chinese) within(e, p.first, p.second, 1);
+  for (const auto& p : Pairs{{"he", "和"}, {"wo", "我"}, {"shi", "是"}, {"hen", "很"}, {"long", "龙"}, {"gong", "公"}}) {
+    within(e, p.first, p.second, 2);
+  }
+  e.setLastLang(Lang::German);
+  for (const auto& p : german) within(e, p.first, p.second, 1);
+  for (const auto& p : Pairs{{"die", "die"}, {"was", "was"}, {"hat", "hat"}, {"also", "also"}, {"hand", "Hand"},
+                             {"gift", "Gift"}, {"in", "in"}, {"war", "war"}}) {
+    within(e, p.first, p.second, 1);
+    check(e.query(p.first).front().lang == Lang::German, std::string(p.first) + " stays German after German");
+  }
+  e.setLastLang(Lang::English);
+  for (const auto& p : Pairs{{"was", "was"}, {"hat", "hat"}, {"also", "also"}, {"hand", "hand"}, {"gift", "gift"},
+                             {"in", "in"}, {"he", "he"}, {"me", "me"}, {"i", "I"}, {"im", "I'm"}}) {
+    within(e, p.first, p.second, 1);
+    check(e.query(p.first).front().lang == Lang::English, std::string(p.first) + " stays English after English");
+  }
+  // One language only.
+  e.setLastLang(Lang::None);
+  e.setLanguages({false, false, true});
+  within(e, "women", "women", 1);
+  for (const Candidate& c : e.query("women", 45)) {
+    check(c.lang == Lang::English || c.lang == Lang::Raw, "only English candidates");
+  }
+  e.setLanguages({true, false, false});
+  for (const Candidate& c : e.query("die", 45)) {
+    check(c.lang == Lang::Chinese || c.lang == Lang::Raw, "only Chinese candidates");
+  }
+  e.setLanguages({false, false, false});
+  check(e.languages() == mk::Languages{true, false, false}, "no language at all is ignored");
+  e.setLanguages({true, true, true});
 
   // Every key press asks the engine; the keyboard waits 100 ms at most.
   double slowest = 0.0;

@@ -14,7 +14,19 @@ internal object Native {
         createEngine(pinyin, german, ByteArray(0))
 
     /** [bigram] may be empty: then there are no bigrams. A bad bigram file is ignored. */
-    external fun createEngine(pinyin: ByteArray, german: ByteArray, bigram: ByteArray): Long
+    fun createEngine(pinyin: ByteArray, german: ByteArray, bigram: ByteArray): Long =
+        createEngine(pinyin, german, bigram, ByteArray(0))
+
+    /**
+     * [bigram] and [english] may be empty: then there are no bigrams or no English.
+     * A bad bigram or English file is ignored.
+     */
+    external fun createEngine(
+        pinyin: ByteArray,
+        german: ByteArray,
+        bigram: ByteArray,
+        english: ByteArray,
+    ): Long
 
     /** The engine is kept as long as the process lives, so there is no function to free it. */
     external fun createSession(): Long
@@ -55,4 +67,7 @@ internal object Native {
     external fun setSmartSpace(session: Long, on: Boolean)
 
     external fun setEnglishPunct(session: Long, on: Boolean)
+
+    /** Safe while queries run. Does not wait for a query. All off is ignored. */
+    external fun setLanguages(engine: Long, chinese: Boolean, german: Boolean, english: Boolean)
 }

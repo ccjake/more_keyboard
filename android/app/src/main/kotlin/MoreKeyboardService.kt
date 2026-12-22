@@ -661,6 +661,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         keyboard?.setModifierActions(KeyboardPrefs.modifierActions(this))
         keyboard?.setKeyHeightPercent(KeyboardPrefs.keyHeightPercent(this))
         session?.setEnglishPunct(KeyboardPrefs.englishPunct(this))
+        Dictionaries.applyLanguages(this)
         keyboard?.applyAppearance()
     }
 

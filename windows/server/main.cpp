@@ -67,6 +67,16 @@ bool loadDictionaries(mk::Engine& engine, const std::wstring& folder) {
     if (!in || !engine.loadGerman(in, nullptr)) return false;
   }
   {
+    std::ifstream in(joinPath(folder, L"english.tsv").c_str(), std::ios::binary);
+    if (in) {
+      std::string error;
+      if (!engine.loadEnglish(in, &error)) {
+        const std::string msg = "english.tsv: " + error + "\n";
+        OutputDebugStringA(msg.c_str());
+      }
+    }
+  }
+  {
     std::ifstream in(joinPath(folder, L"bigram.tsv").c_str(), std::ios::binary);
     if (in) {
       std::string error;
@@ -263,7 +273,10 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
   if (startedWithoutDictArg) {
     try {
       const std::wstring data = localAppFolder();
-      if (!data.empty()) sync = std::make_unique<mk::win::SyncApp>(data, words.get());
+      if (!data.empty()) {
+        sync = std::make_unique<mk::win::SyncApp>(data, words.get(),
+                                                 [&engine](const mk::Languages& l) { engine.setLanguages(l); });
+      }
     } catch (...) {
     }
   }

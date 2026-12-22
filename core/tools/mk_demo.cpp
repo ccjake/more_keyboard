@@ -12,6 +12,8 @@ const char* langName(mk::Lang lang) {
       return "Chinese";
     case mk::Lang::German:
       return "German";
+    case mk::Lang::English:
+      return "English";
     case mk::Lang::Raw:
       return "Raw";
     case mk::Lang::None:

@@ -141,6 +141,54 @@ int main(int argc, char** argv) {
                  reinterpret_cast<LPARAM>(GetDlgItem(s, mk::win::kSetEnglishPunct)));
     check(!app.englishPunct() && !i.readEnglishPunctSetting(), "English punctuation switched off again");
 
+    // Languages.
+    auto click = [&](UINT id, bool on) {
+      SendDlgItemMessageW(s, static_cast<int>(id), BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
+      SendMessageW(s, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), reinterpret_cast<LPARAM>(GetDlgItem(s, static_cast<int>(id))));
+    };
+    auto ticked = [&](UINT id) { return SendDlgItemMessageW(s, static_cast<int>(id), BM_GETCHECK, 0, 0) == BST_CHECKED; };
+    check(app.languages() == mk::Languages{true, true, false} && ticked(mk::win::kSetLangZh) &&
+              ticked(mk::win::kSetLangDe) && !ticked(mk::win::kSetLangEn),
+          "Chinese and German at first");
+    click(mk::win::kSetLangEn, true);
+    check(app.languages() == mk::Languages{true, true, true}, "English switched on");
+    {
+      mk::Languages told{};
+      int calls = 0;
+      mk::win::SyncApp again(folder, nullptr, [&](const mk::Languages& l) { told = l; ++calls; });
+      check(calls == 1 && told == mk::Languages{true, true, true}, "languages are read and passed on at start");
+    }
+    click(mk::win::kSetLangZh, false);
+    click(mk::win::kSetLangDe, false);
+    check(app.languages() == mk::Languages{false, false, true}, "English alone");
+    click(mk::win::kSetLangEn, false);
+    check(app.languages() == mk::Languages{false, false, true} && ticked(mk::win::kSetLangEn) &&
+              textOf(s, mk::win::kSetStatus).find(L"至少") != std::wstring::npos,
+          "the last language stays on");
+    click(mk::win::kSetLangZh, true);
+    click(mk::win::kSetLangDe, true);
+    click(mk::win::kSetLangEn, false);
+    check(app.languages() == mk::Languages{true, true, false} && i.readLanguagesSetting() == app.languages(),
+          "back to Chinese and German");
+    check(textOf(s, mk::win::kSetAbout).find(L"版本 ") != std::wstring::npos, "the version is shown");
+    {  // nothing overlaps, everything is inside
+      RECT all{};
+      GetClientRect(s, &all);
+      std::vector<RECT> rows;
+      for (UINT id : {mk::win::kSetSync, mk::win::kSetSyncHint, mk::win::kSetWords, mk::win::kSetSelf, mk::win::kSetTray,
+                      mk::win::kSetEnglishPunct, mk::win::kSetLangLabel, mk::win::kSetLangZh, mk::win::kSetLangDe,
+                      mk::win::kSetLangEn, mk::win::kSetGroupBox, mk::win::kSetAddBox, mk::win::kSetStatus,
+                      static_cast<UINT>(IDCANCEL), mk::win::kSetAbout}) {
+        RECT r{}, both{};
+        GetWindowRect(GetDlgItem(s, static_cast<int>(id)), &r);
+        MapWindowPoints(nullptr, s, reinterpret_cast<POINT*>(&r), 2);
+        check(r.left >= 0 && r.top >= 0 && r.right <= all.right && r.bottom <= all.bottom && r.right > r.left,
+              "inside the window: " + std::to_string(id));
+        for (const RECT& other : rows) check(!IntersectRect(&both, &r, &other), "no overlap: " + std::to_string(id));
+        rows.push_back(r);
+      }
+    }
+
     // A node that does not run takes the answers.
     i.crypto = mk::win::makeCrypto();
     i.store = std::make_unique<mk::win::DeviceStore>(folder + L"\\devices", *i.crypto);

@@ -37,6 +37,7 @@ struct Hit {
   double logProb = 0.0;
   std::uint64_t count = 0;
   bool germanExact = false;
+  bool skipped = false;
   ZhKind zhKind = ZhKind::Exact;
 };
 
@@ -134,36 +135,72 @@ void moveTo(std::vector<Hit>& hits, int from, int to) {
   hits.insert(hits.begin() + to, std::move(item));
 }
 
-void ensureLangInWindow(std::vector<Hit>& hits, Lang lang, Lang other, int window) {
-  if (window <= 0 || hits.empty()) return;
-  window = std::min(window, static_cast<int>(hits.size()));
-  int idx = findBestLang(hits, lang);
-  if (idx < 0 || idx < window) return;
-  int dest = window - 1;
-  int otherIdx = findBestLang(hits, other);
-  if (dest == otherIdx && dest > 0) --dest;
-  moveTo(hits, idx, dest);
+constexpr unsigned kLangZh = 1u;
+constexpr unsigned kLangDe = 2u;
+constexpr unsigned kLangEn = 4u;
+
+Languages languagesFromMask(unsigned mask) {
+  Languages out;
+  out.chinese = (mask & kLangZh) != 0;
+  out.german = (mask & kLangDe) != 0;
+  out.english = (mask & kLangEn) != 0;
+  return out;
 }
 
-void keepLangBest(std::vector<Hit>& hits, Lang lang, Lang other, std::size_t keep) {
-  if (keep == 0 || hits.size() <= keep) return;
-  int idx = findBestLang(hits, lang);
-  if (idx < 0 || static_cast<std::size_t>(idx) < keep) return;
-  int dest = static_cast<int>(keep) - 1;
-  int otherIdx = findBestLang(hits, other);
-  if (otherIdx >= 0 && static_cast<std::size_t>(otherIdx) < keep && dest == otherIdx && dest > 0) {
-    --dest;
-  }
-  moveTo(hits, idx, dest);
+unsigned maskFromLanguages(const Languages& languages) {
+  unsigned mask = 0;
+  if (languages.chinese) mask |= kLangZh;
+  if (languages.german) mask |= kLangDe;
+  if (languages.english) mask |= kLangEn;
+  return mask;
 }
+
+int exactLangCount(const std::vector<Hit>& hits) {
+  int n = 0;
+  if (findBestLang(hits, Lang::German) >= 0) ++n;
+  if (findBestLang(hits, Lang::Chinese) >= 0) ++n;
+  if (findBestLang(hits, Lang::English) >= 0) ++n;
+  return n;
+}
+
+bool holdsOtherBest(const std::vector<Hit>& hits, int dest, Lang lang) {
+  const Lang all[] = {Lang::German, Lang::Chinese, Lang::English};
+  for (Lang other : all) {
+    if (other == lang) continue;
+    if (findBestLang(hits, other) == dest) return true;
+  }
+  return false;
+}
+
+// Keep the best Exact hit of each language inside `window`. Acts only when at
+// least two languages have an Exact hit. English may use a larger window.
+void keepBest(std::vector<Hit>& hits, int windowDe, int windowZh, int windowEn) {
+  if (hits.empty() || exactLangCount(hits) < 2) return;
+  const Lang order[] = {Lang::German, Lang::Chinese, Lang::English};
+  const int windows[] = {windowDe, windowZh, windowEn};
+  for (int i = 0; i < 3; ++i) {
+    int window = windows[i];
+    if (window <= 0) continue;
+    window = std::min(window, static_cast<int>(hits.size()));
+    const int idx = findBestLang(hits, order[i]);
+    if (idx < 0 || idx < window) continue;
+    int dest = window - 1;
+    while (dest > 0 && holdsOtherBest(hits, dest, order[i])) --dest;
+    moveTo(hits, idx, dest);
+  }
+}
+
+bool isLang(Lang lang) { return lang == Lang::Chinese || lang == Lang::German || lang == Lang::English; }
 
 }  // namespace
 
 struct Engine::Impl {
   detail::GermanDict german;
+  detail::GermanDict english;
   detail::PinyinDict pinyin;
   detail::Bigrams bigrams;
   std::atomic<Lang> lastLang{Lang::None};
+  std::atomic<unsigned> languages{kLangZh | kLangDe};
   mutable std::mutex usersMutex;
   std::shared_ptr<const UserIndex> users;
   std::vector<LearnedWord> learnedWords;
@@ -290,6 +327,49 @@ bool Engine::loadGerman(std::istream& in, std::string* error) {
   return true;
 }
 
+bool Engine::loadEnglish(std::istream& in, std::string* error) {
+  std::vector<detail::GermanDict::Incoming> extra;
+  std::string line;
+  int lineNo = 0;
+  std::vector<std::string_view> fields;
+  while (readLogicalLine(in, line)) {
+    ++lineNo;
+    std::string_view view = line;
+    if (view.empty() || view.front() == '#') continue;
+    detail::splitTabs(view, fields);
+    if (fields.size() != 2) {
+      setError(error, lineNo, "expected word, count");
+      return false;
+    }
+    if (fields[0].empty()) {
+      setError(error, lineNo, "empty word");
+      return false;
+    }
+    std::uint64_t count = 0;
+    if (!detail::parsePositiveCount(fields[1], count)) {
+      setError(error, lineNo, "malformed count");
+      return false;
+    }
+    extra.push_back(detail::GermanDict::Incoming{std::string(fields[0]), count});
+  }
+
+  impl_->english.ingest(std::move(extra));
+  std::vector<detail::GermanDict::Incoming>().swap(extra);
+  impl_->english.rebuild();
+  impl_->rebuildUsers();
+  return true;
+}
+
+void Engine::setLanguages(const Languages& languages) {
+  const unsigned mask = maskFromLanguages(languages);
+  if (mask == 0) return;
+  impl_->languages.store(mask, std::memory_order_relaxed);
+}
+
+Languages Engine::languages() const {
+  return languagesFromMask(impl_->languages.load(std::memory_order_relaxed));
+}
+
 bool Engine::loadBigrams(std::istream& in, std::string* error) {
   std::vector<std::pair<std::uint64_t, std::uint16_t>> pairs;
   std::string line;
@@ -375,44 +455,78 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
   const bool useUsers = users && users->active;
   const std::vector<Unit> units = detail::tokenize(input);
   const Lang last = context.last;
+  const unsigned langMask = impl_->languages.load(std::memory_order_relaxed);
+  const bool zhOn = (langMask & kLangZh) != 0;
+  const bool deOn = (langMask & kLangDe) != 0;
+  const bool enOn = (langMask & kLangEn) != 0;
   const int prevId =
       (!impl_->bigrams.empty() && !context.previous.empty()) ? impl_->pinyin.wordId(context.previous) : -1;
   const detail::PinyinDict& zhDict = impl_->pinyin;
   const double gTotal = impl_->german.total() > 0 ? static_cast<double>(impl_->german.total()) : 1.0;
+  const double eTotal = impl_->english.total() > 0 ? static_cast<double>(impl_->english.total()) : 1.0;
   const double zTotal = zhDict.total() > 0 ? static_cast<double>(zhDict.total()) : 1.0;
   const std::size_t germanLimit = useUsers ? std::max(limit, static_cast<std::size_t>(64)) : limit;
 
   std::vector<Hit> hits;
-  std::vector<GermanHit> germanHits;
-  impl_->german.query(units, germanLimit, germanHits);
-  if (useUsers && !users->german.empty()) {
-    std::vector<GermanHit> extra;
-    users->german.query(units, germanLimit, extra);
-    germanHits.insert(germanHits.end(), extra.begin(), extra.end());
-  }
-  for (const GermanHit& g : germanHits) {
+
+  auto latinLang = [&](std::string_view text) {
+    if (deOn && impl_->german.contains(text)) return Lang::German;
+    if (enOn && impl_->english.contains(text)) return Lang::English;
+    return Lang::German;
+  };
+
+  auto addLatin = [&](const GermanHit& g, Lang lang, double total, Lang bonusLang) {
     Hit h;
     h.cand.text = g.text;
     h.cand.code = g.code;
-    h.cand.lang = Lang::German;
+    h.cand.lang = lang;
     h.cand.consumed = input.size();
     h.count = g.count;
     h.germanExact = g.exact;
+    h.skipped = g.skipped;
     if (g.exact) {
       h.tier = Tier::Exact;
-      double prob = static_cast<double>(g.count) / gTotal;
-      if (last == Lang::German) prob *= 50.0;
+      double prob = static_cast<double>(g.count) / total;
+      if (last == bonusLang) prob *= 50.0;
+      if (g.skipped) prob *= 0.05;
       h.logProb = std::log(prob);
     } else {
       h.tier = Tier::Mixed;
-      h.logProb = std::log(0.5 * static_cast<double>(g.count) / gTotal);
+      double prob = 0.5 * static_cast<double>(g.count) / total;
+      if (g.skipped) prob *= 0.05;
+      if (enOn && lang == Lang::German && last == Lang::English) prob *= 0.02;
+      if (enOn && lang == Lang::English && last == Lang::German) prob *= 0.02;
+      h.logProb = std::log(prob);
     }
     h.cand.score = scoreFor(h.tier, h.logProb, h.cand.consumed);
     hits.push_back(std::move(h));
+  };
+
+  std::vector<GermanHit> germanHits;
+  std::vector<GermanHit> englishHits;
+  std::vector<GermanHit> learnedLatin;
+  if (deOn) impl_->german.query(units, germanLimit, germanHits);
+  if (enOn) impl_->english.query(units, germanLimit, englishHits, true);
+  if (useUsers && !users->german.empty() && (deOn || enOn)) {
+    users->german.query(units, germanLimit, learnedLatin, enOn);
+  }
+  if (!enOn) {
+    // Same order as before English existed: dictionary hits, then learned ones.
+    germanHits.insert(germanHits.end(), learnedLatin.begin(), learnedLatin.end());
+    learnedLatin.clear();
+  }
+  for (const GermanHit& g : germanHits) addLatin(g, Lang::German, gTotal, Lang::German);
+  for (const GermanHit& g : englishHits) addLatin(g, Lang::English, eTotal, Lang::English);
+  for (const GermanHit& g : learnedLatin) {
+    const Lang lang = latinLang(g.text);
+    if (lang == Lang::English) addLatin(g, Lang::English, eTotal, Lang::English);
+    else addLatin(g, Lang::German, gTotal, Lang::German);
   }
 
   std::vector<ChineseHit> zhHits;
-  zhDict.query(units, input.size(), limit, zhHits, impl_->bigrams.empty() ? nullptr : &impl_->bigrams, prevId);
+  if (zhOn) {
+    zhDict.query(units, input.size(), limit, zhHits, impl_->bigrams.empty() ? nullptr : &impl_->bigrams, prevId);
+  }
 
   auto mixed = [&](double unigram, std::string_view text) {
     if (prevId < 0) return unigram;
@@ -424,8 +538,9 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
   if (useUsers) {
     for (const ChineseHit& z : zhHits) dictKeys.insert(keyId(WordKey{Lang::Chinese, z.code, z.text}));
     for (const GermanHit& g : germanHits) dictKeys.insert(keyId(WordKey{Lang::German, g.code, g.text}));
+    for (const GermanHit& g : englishHits) dictKeys.insert(keyId(WordKey{Lang::German, g.code, g.text}));
   }
-  if (useUsers && users->hasChinese) {
+  if (zhOn && useUsers && users->hasChinese) {
     std::vector<ChineseHit> learnedHits;
     users->chinese.query(units, input.size(), limit, learnedHits);
     for (ChineseHit& z : learnedHits) {
@@ -491,22 +606,24 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
 
   std::sort(hits.begin(), hits.end(), betterHit);
   {
-    std::unordered_set<std::string> seen;
+    std::unordered_map<std::string, std::size_t> seen;
     std::vector<Hit> uniq;
     uniq.reserve(hits.size());
     for (Hit& h : hits) {
-      if (seen.insert(h.cand.text).second) uniq.push_back(std::move(h));
+      const auto added = seen.emplace(h.cand.text, uniq.size());
+      if (added.second) {
+        uniq.push_back(std::move(h));
+        continue;
+      }
+      // A word of both German and English ("hat") does not change the language just used.
+      Hit& first = uniq[added.first->second];
+      if (h.cand.lang == last && last != Lang::Chinese && first.cand.lang != Lang::Chinese) first.cand.lang = last;
     }
     hits.swap(uniq);
   }
 
-  const int bestDe = findBestLang(hits, Lang::German);
-  const int bestZh = findBestLang(hits, Lang::Chinese);
-  const bool dualExact = bestDe >= 0 && bestZh >= 0;
-  if (dualExact) {
-    ensureLangInWindow(hits, Lang::German, Lang::Chinese, 3);
-    ensureLangInWindow(hits, Lang::Chinese, Lang::German, 3);
-  }
+  const bool dualExact = exactLangCount(hits) >= 2;
+  if (dualExact) keepBest(hits, 3, 3, 5);
 
   auto findLearned = [&](const std::string& id) -> int {
     for (int i = 0; i < static_cast<int>(hits.size()); ++i) {
@@ -536,7 +653,7 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
       // what was learned must not push it before candidates for the whole input.
       if (!whole) continue;
       const bool inDict = dictKeys.count(id) != 0;
-      if (h.cand.lang == Lang::German) {
+      if (h.cand.lang == Lang::German || h.cand.lang == Lang::English) {
         p.want = h.germanExact ? 0 : 2;
       } else if (!inDict && whole &&
                  (h.zhKind == ZhKind::Exact || h.zhKind == ZhKind::Completion)) {
@@ -544,6 +661,15 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
       } else if (inDict && it->second.weight >= 2) {
         p.want = 0;
       } else {
+        p.want = 2;
+      }
+      // A learned word of another language yields to an Exact hit of the language just used.
+      if (p.want == 0 && enOn && isLang(last) && h.cand.lang != last && !hits.empty() &&
+          hits[0].tier == Tier::Exact && hits[0].cand.lang != h.cand.lang) {
+        p.want = 2;
+      }
+      if (p.want == 0 && !enOn && h.cand.lang != Lang::Chinese && impl_->english.contains(h.cand.text) &&
+          !impl_->german.contains(h.cand.text) && findBestLang(hits, Lang::Chinese) >= 0) {
         p.want = 2;
       }
       places.push_back(std::move(p));
@@ -573,8 +699,7 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
 
   if (hits.size() > limit) {
     if (!useUsers && dualExact && limit >= 2) {
-      keepLangBest(hits, Lang::German, Lang::Chinese, limit);
-      keepLangBest(hits, Lang::Chinese, Lang::German, limit);
+      keepBest(hits, static_cast<int>(limit), static_cast<int>(limit), static_cast<int>(limit));
     }
     hits.resize(limit);
   }
@@ -590,9 +715,13 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
     if (hits.size() == limit) {
       std::size_t drop = hits.size() - 1;
       if (dualExact && limit >= 3) {
-        int de = findBestLang(hits, Lang::German);
-        int zh = findBestLang(hits, Lang::Chinese);
-        while (drop > 0 && (static_cast<int>(drop) == de || static_cast<int>(drop) == zh)) --drop;
+        const int de = findBestLang(hits, Lang::German);
+        const int zh = findBestLang(hits, Lang::Chinese);
+        const int en = findBestLang(hits, Lang::English);
+        while (drop > 0 && (static_cast<int>(drop) == de || static_cast<int>(drop) == zh ||
+                            static_cast<int>(drop) == en)) {
+          --drop;
+        }
       }
       hits.erase(hits.begin() + static_cast<std::vector<Hit>::difference_type>(drop));
     }

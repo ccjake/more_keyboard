@@ -311,8 +311,13 @@ struct PipeServer::Impl {
     conn->in.resize(bytes);
     Request req;
     if (decodeRequest(conn->in, req)) {
-      const std::vector<Candidate> cands =
-          engine.query(req.input, req.limit, Context{req.last, req.previous});
+      std::vector<Candidate> cands = engine.query(req.input, req.limit, Context{req.last, req.previous});
+      if (!req.knowsEnglish) {
+        // An old DLL rejects the whole answer if a language is unknown.
+        for (Candidate& c : cands) {
+          if (c.lang == Lang::English) c.lang = Lang::German;
+        }
+      }
       conn->out = encodeResponse(cands);
       if (conn->out.empty() || conn->out.size() > kMaxMessage || !startWrite(conn)) drop(conn);
       return;

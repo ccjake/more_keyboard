@@ -24,6 +24,7 @@ struct Request {
   std::uint32_t limit = 0;
   std::string input;
   std::string previous;
+  bool knowsEnglish = false;  // the client understands Lang::English
 };
 
 // Little endian, starts with a magic number and a version. The decoders accept

@@ -72,6 +72,7 @@ class TypingSession : AutoCloseable {
         const val ENTER = 2
         const val BACKSPACE = 3
         const val RAW = 3  // mk::Lang::Raw
+        const val ENGLISH = 4  // mk::Lang::English
 
         fun decodeKeys(encoded: ByteArray): List<Pair<Int, WordKey>> {
             val out = ArrayList<Pair<Int, WordKey>>()
@@ -98,7 +99,8 @@ class TypingSession : AutoCloseable {
                 val lang = u32() ?: return out
                 val code = blob() ?: return out
                 val text = blob() ?: return out
-                val keyLang = if (lang == RAW) WordKey.GERMAN else lang
+                // In the word store "German" means a word in Latin letters.
+                val keyLang = if (lang == RAW || lang == ENGLISH) WordKey.GERMAN else lang
                 out.add(lang to WordKey(keyLang, code, text))
             }
             return out

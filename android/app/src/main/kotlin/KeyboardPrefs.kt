@@ -10,6 +10,8 @@ sealed interface ModifierAction {
     data class Emoji(val text: String) : ModifierAction
 }
 
+enum class CandidateLanguage { Chinese, German, English }
+
 object KeyboardPrefs {
     const val PREFS = "keyboard"
     const val KEY_LAYOUT = "layout"
@@ -17,6 +19,9 @@ object KeyboardPrefs {
     const val LAYOUT_QWERTZ = "qwertz"
     const val KEY_HEIGHT = "key_height"
     const val KEY_ENGLISH_PUNCT = "english_punct"
+    const val KEY_LANG_ZH = "lang_zh"
+    const val KEY_LANG_DE = "lang_de"
+    const val KEY_LANG_EN = "lang_en"
     /** privateImeOptions of the field on the height settings page: the keyboard shows its resize bar. */
     const val RESIZE_FIELD = "io.github.ccjake.morekeyboard.resize"
     const val MIN_KEY_HEIGHT = 70
@@ -84,6 +89,35 @@ object KeyboardPrefs {
 
     fun setEnglishPunct(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENGLISH_PUNCT, on).commit()
+    }
+
+    /** Never empty: if nothing is on, Chinese and German. */
+    fun languages(context: Context): Set<CandidateLanguage> {
+        val stored = prefs(context)
+        val chosen = LinkedHashSet<CandidateLanguage>()
+        if (stored.getBoolean(KEY_LANG_ZH, true)) chosen.add(CandidateLanguage.Chinese)
+        if (stored.getBoolean(KEY_LANG_DE, true)) chosen.add(CandidateLanguage.German)
+        if (stored.getBoolean(KEY_LANG_EN, false)) chosen.add(CandidateLanguage.English)
+        if (chosen.isEmpty()) {
+            chosen.add(CandidateLanguage.Chinese)
+            chosen.add(CandidateLanguage.German)
+        }
+        return chosen
+    }
+
+    /** False if this would switch off the last language: then nothing is stored. */
+    fun setLanguage(context: Context, language: CandidateLanguage, on: Boolean): Boolean {
+        if (!on) {
+            val current = languages(context)
+            if (language in current && current.size == 1) return false
+        }
+        val key = when (language) {
+            CandidateLanguage.Chinese -> KEY_LANG_ZH
+            CandidateLanguage.German -> KEY_LANG_DE
+            CandidateLanguage.English -> KEY_LANG_EN
+        }
+        prefs(context).edit().putBoolean(key, on).commit()
+        return true
     }
 
     fun recentEmoji(context: Context): List<String> {

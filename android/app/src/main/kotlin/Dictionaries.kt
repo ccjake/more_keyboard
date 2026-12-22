@@ -40,6 +40,13 @@ internal object Dictionaries {
         }
     }
 
+    /** If the engine is ready, passes the stored languages to it. */
+    fun applyLanguages(context: Context) {
+        val ready = synchronized(this) { if (finished) engine else 0L }
+        if (ready == 0L) return
+        setEngineLanguages(ready, context)
+    }
+
     private fun readEngine(context: Context): Long {
         return try {
             val pinyin = context.assets.open("pinyin.tsv").use { it.readBytes() }
@@ -49,11 +56,29 @@ internal object Dictionaries {
             } catch (_: Exception) {
                 ByteArray(0)
             }
-            val engine = Native.createEngine(pinyin, german, bigram)
-            if (engine != 0L) Words.get(context).attach(engine)
+            val english = try {
+                context.assets.open("english.tsv").use { it.readBytes() }
+            } catch (_: Exception) {
+                ByteArray(0)
+            }
+            val engine = Native.createEngine(pinyin, german, bigram, english)
+            if (engine != 0L) {
+                Words.get(context).attach(engine)
+                setEngineLanguages(engine, context)
+            }
             engine
         } catch (_: Exception) {
             0L
         }
+    }
+
+    private fun setEngineLanguages(engine: Long, context: Context) {
+        val langs = KeyboardPrefs.languages(context)
+        Native.setLanguages(
+            engine,
+            CandidateLanguage.Chinese in langs,
+            CandidateLanguage.German in langs,
+            CandidateLanguage.English in langs,
+        )
     }
 }

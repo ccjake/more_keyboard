@@ -171,6 +171,37 @@ class SettingsTest {
     }
 
     @Test
+    fun languagesAndVersion() {
+        KeyboardPrefs.setLanguage(context, CandidateLanguage.Chinese, true)
+        KeyboardPrefs.setLanguage(context, CandidateLanguage.German, true)
+        KeyboardPrefs.setLanguage(context, CandidateLanguage.English, false)
+        openPage(SettingsActivity.PAGE_MAIN)
+        fun box(text: String) = waitView(text) as android.widget.CheckBox
+        fun click(text: String) {
+            val b = box(text)
+            instrumentation.runOnMainSync { b.performClick() }
+            instrumentation.waitForIdleSync()
+        }
+        try {
+            assertEquals(listOf(true, true, false), listOf("中文", "德语", "英语").map { box(it).isChecked })
+            click("英语")
+            assertEquals(CandidateLanguage.entries.toSet(), KeyboardPrefs.languages(context))
+            click("中文")
+            click("德语")
+            click("英语")  // the last one stays on
+            assertEquals(setOf(CandidateLanguage.English), KeyboardPrefs.languages(context))
+            assertEquals(true, box("英语").isChecked)
+        } finally {
+            KeyboardPrefs.setLanguage(context, CandidateLanguage.Chinese, true)
+            KeyboardPrefs.setLanguage(context, CandidateLanguage.German, true)
+            KeyboardPrefs.setLanguage(context, CandidateLanguage.English, false)
+            Dictionaries.applyLanguages(context)
+        }
+        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        waitView("版本 $version")
+    }
+
+    @Test
     fun mainPageOpensTheKeyboardPages() {
         openPage(SettingsActivity.PAGE_MAIN)
         // No keyboard on the main page, only the two entries.

@@ -15,6 +15,20 @@ class PrefsTest {
     fun reset() {
         KeyboardPrefs.resetModifierActions(context)
         KeyboardPrefs.setKeyHeightPercent(context, 100)
+        KeyboardPrefs.setLanguage(context, CandidateLanguage.Chinese, true)
+        KeyboardPrefs.setLanguage(context, CandidateLanguage.German, true)
+        KeyboardPrefs.setLanguage(context, CandidateLanguage.English, false)
+    }
+
+    @Test
+    fun oneLanguageStaysOn() {
+        KeyboardPrefs.prefs(context).edit().remove("lang_zh").remove("lang_de").remove("lang_en").commit()
+        assertEquals(setOf(CandidateLanguage.Chinese, CandidateLanguage.German), KeyboardPrefs.languages(context))
+        assertEquals(true, KeyboardPrefs.setLanguage(context, CandidateLanguage.English, true))
+        assertEquals(true, KeyboardPrefs.setLanguage(context, CandidateLanguage.Chinese, false))
+        assertEquals(true, KeyboardPrefs.setLanguage(context, CandidateLanguage.German, false))
+        assertEquals(false, KeyboardPrefs.setLanguage(context, CandidateLanguage.English, false))
+        assertEquals(setOf(CandidateLanguage.English), KeyboardPrefs.languages(context))
     }
 
     @Test

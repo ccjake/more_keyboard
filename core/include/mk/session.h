@@ -46,9 +46,10 @@ struct KeyResult {
   // skips this in fields that must not learn). See docs/ARCHITECTURE.md.
   std::vector<WordKey> learned;
   // Characters (one UTF-16 unit each) to delete before the cursor first, before `commit`.
-  // Only with setSmartSpace(true): punctuation right after a German word's own space changes
-  // places with it ("Haus " and a comma: delete 1, commit ", "). They must be spaces; if the
-  // text there is something else, delete nothing and leave out the space `commit` ends with.
+  // Only with setSmartSpace(true): punctuation right after a German or English word's own
+  // space changes places with it ("Haus " and a comma: delete 1, commit ", "). They must be
+  // spaces; if the text there is something else, delete nothing and leave out the space
+  // `commit` ends with.
   std::size_t deleteBefore = 0;
 };
 
@@ -85,9 +86,9 @@ class Session {
   void setPageKeys(bool on) { pageKeys_ = on; }
   // Punctuation stays as typed (no Chinese full-width marks). Off at first.
   void setEnglishPunct(bool on) { englishPunct_ = on; }
-  // Every German word the user takes gets a space after it (always). With smart space on,
-  // . , ? ! : ; ) typed right after that space replace it ("Haus ." -> "Haus.") through
-  // KeyResult::deleteBefore; front ends that cannot delete leave it off (the default).
+  // Every German or English word the user takes gets a space after it (always). With smart
+  // space on, . , ? ! : ; ) typed right after that space replace it ("Haus ." -> "Haus.")
+  // through KeyResult::deleteBefore; front ends that cannot delete leave it off (the default).
   void setSmartSpace(bool on) { smartSpace_ = on; }
 
   bool composing() const { return !input_.empty(); }
@@ -116,7 +117,7 @@ class Session {
   bool pageKeys_ = false;
   bool englishPunct_ = false;
   bool smartSpace_ = false;
-  bool autoSpace_ = false;  // the last commit ended with the space after a German word
+  bool autoSpace_ = false;  // the last commit ended with the space after a German or English word
   bool swapped_ = false;    // and that space has just moved behind a punctuation mark
   std::vector<WordKey> parts_;
   std::vector<char> partExplicit_;

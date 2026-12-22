@@ -1,6 +1,10 @@
 // Icon and name of mk_server.exe, as Task Manager shows them.
 #include <winres.h>
 
+#ifndef MK_VERSION
+#define MK_VERSION "dev"
+#endif
+
 1 ICON "../tsf/more_keyboard.ico"
 
 1 VERSIONINFO
@@ -16,6 +20,8 @@ BEGIN
       VALUE "FileDescription", "more_keyboard"
       VALUE "ProductName", "more_keyboard"
       VALUE "OriginalFilename", "mk_server.exe"
+      VALUE "FileVersion", MK_VERSION
+      VALUE "ProductVersion", MK_VERSION
     END
   END
   BLOCK "VarFileInfo"

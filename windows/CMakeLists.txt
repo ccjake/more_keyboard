@@ -1,9 +1,13 @@
+set(MK_VERSION "dev" CACHE STRING "Version shown in the settings and in mk_server.exe")
+
 add_library(mk_ipc STATIC ipc/protocol.cpp ipc/client.cpp ipc/server.cpp)
 target_include_directories(mk_ipc PUBLIC ipc)
 target_link_libraries(mk_ipc PUBLIC mk_core PRIVATE advapi32)
 
 add_executable(mk_server WIN32 server/main.cpp server/sync_app.cpp server/mk_server.rc)
 target_link_libraries(mk_server PRIVATE mk_ipc mk_sync_win)
+target_compile_definitions(mk_server PRIVATE "MK_VERSION=\"${MK_VERSION}\"")
+set_source_files_properties(server/mk_server.rc PROPERTIES COMPILE_DEFINITIONS "MK_VERSION=\"${MK_VERSION}\"")
 
 add_executable(mk_ipc_test tests/ipc_test.cpp)
 target_link_libraries(mk_ipc_test PRIVATE mk_ipc)
@@ -73,6 +77,7 @@ set_tests_properties(discovery PROPERTIES TIMEOUT 60)
 # Draws on a desktop of its own. Sync stays off.
 add_executable(mk_sync_app_test tests/sync_app_test.cpp)
 target_link_libraries(mk_sync_app_test PRIVATE mk_sync_win user32 gdi32)
+target_compile_definitions(mk_sync_app_test PRIVATE "MK_VERSION=\"${MK_VERSION}\"")
 add_test(NAME sync_app COMMAND mk_sync_app_test)
 set_tests_properties(sync_app PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
 

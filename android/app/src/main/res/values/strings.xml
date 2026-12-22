@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">more_keyboard</string>
-    <string name="subtype_label">中文和德语</string>
+    <string name="subtype_label">中文、德语和英语</string>
     <string name="key_shift">大写</string>
     <string name="key_backspace">删除</string>
     <string name="key_symbols">符号</string>
@@ -40,6 +40,15 @@
     <string name="settings_keyboard">键盘</string>
     <string name="settings_english_punct">只用英语标点</string>
     <string name="settings_english_punct_note">中文后面也输入英文标点 , . ? !</string>
+    <string name="settings_candidate_languages">候选语言</string>
+    <string name="settings_lang_zh">中文</string>
+    <string name="settings_lang_de">德语</string>
+    <string name="settings_lang_en">英语</string>
+    <string name="settings_lang_need_one">至少选择一种语言</string>
+    <string name="settings_candidate_languages_note">可以多选，打字时一起出现在候选里</string>
+    <string name="settings_about">关于</string>
+    <string name="settings_version">版本 %1$s</string>
+    <string name="settings_about_line">GPL-3.0 · github.com/ccjake/more_keyboard</string>
     <string name="clip_expand">展开剪贴板</string>
     <string name="clip_back">返回</string>
     <string name="clip_paste_selected">粘贴所选</string>

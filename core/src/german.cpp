@@ -78,12 +78,15 @@ bool decodeDictLetter(std::string_view word, std::size_t& i, std::uint32_t& key)
   return true;
 }
 
-bool inputHasOnlyGermanUnits(const std::vector<Unit>& units) {
+bool inputHasOnlyGermanUnits(const std::vector<Unit>& units, bool apostrophes) {
   for (const Unit& u : units) {
-    if (u.kind == UnitKind::Sep || u.kind == UnitKind::Other) return false;
+    if (u.kind == UnitKind::Other) return false;
+    if (u.kind == UnitKind::Sep && !apostrophes) return false;
   }
   return true;
 }
+
+constexpr std::uint32_t kApos = kOtherBase + static_cast<std::uint32_t>('\'');
 
 void letterMatches(std::uint32_t letter, const std::vector<Unit>& units, std::size_t pos,
                    int& full1, int& full2, bool& partial) {
@@ -406,85 +409,109 @@ void GermanDict::topWords(int node, std::size_t k, std::vector<int>& out) const 
   for (const RankedWord& w : cand) out.push_back(w.id);
 }
 
-void GermanDict::query(const std::vector<Unit>& units, std::size_t limit,
-                       std::vector<GermanHit>& out) const {
+void GermanDict::query(const std::vector<Unit>& units, std::size_t limit, std::vector<GermanHit>& out,
+                       bool apostrophes) const {
   out.clear();
-  if (nodes_.empty() || units.empty() || !inputHasOnlyGermanUnits(units)) return;
+  if (nodes_.empty() || units.empty() || !inputHasOnlyGermanUnits(units, apostrophes)) return;
 
   struct State {
     int node;
     std::size_t pos;
+    bool skipped;
   };
   std::vector<State> queue;
-  queue.push_back(State{0, 0});
+  queue.push_back(State{0, 0, false});
   std::unordered_set<std::uint64_t> seen;
-  auto mark = [&](int node, std::size_t pos) -> bool {
-    std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(node)) << 32) |
-                        static_cast<std::uint64_t>(pos);
+  auto mark = [&](int node, std::size_t pos, bool skipped) -> bool {
+    std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(node)) << 33) |
+                        (static_cast<std::uint64_t>(skipped ? 1 : 0) << 32) | static_cast<std::uint64_t>(pos);
     return seen.insert(key).second;
   };
-  mark(0, 0);
+  mark(0, 0, false);
 
-  std::vector<int> exactNodes;
-  std::vector<int> completeNodes;
-  std::vector<int> partialNodes;
+  struct NodeHit {
+    int node;
+    bool skipped;
+  };
+  std::vector<NodeHit> exactNodes;
+  std::vector<NodeHit> completeNodes;
+  std::vector<NodeHit> partialNodes;
+
+  auto trySkipApos = [&](const State& st, const Node& node) {
+    if (!apostrophes) return;
+    for (std::uint32_t ei = 0; ei < node.edgeCount; ++ei) {
+      const Edge edge = edgeAt(node.edgeOff + ei);
+      if (edge.letter != kApos) continue;
+      int child = static_cast<int>(edge.child);
+      if (mark(child, st.pos, true)) queue.push_back(State{child, st.pos, true});
+    }
+  };
 
   for (std::size_t qi = 0; qi < queue.size(); ++qi) {
     State st = queue[qi];
+    const Node node = nodeAt(static_cast<std::size_t>(st.node));
     if (st.pos == units.size()) {
-      completeNodes.push_back(st.node);
-      if (nodeAt(static_cast<std::size_t>(st.node)).wordCount != 0) exactNodes.push_back(st.node);
+      completeNodes.push_back(NodeHit{st.node, st.skipped});
+      if (node.wordCount != 0) exactNodes.push_back(NodeHit{st.node, st.skipped});
+      trySkipApos(st, node);
       continue;
     }
-    const Node node = nodeAt(static_cast<std::size_t>(st.node));
     for (std::uint32_t ei = 0; ei < node.edgeCount; ++ei) {
       const Edge edge = edgeAt(node.edgeOff + ei);
       int child = static_cast<int>(edge.child);
       int full1 = 0, full2 = 0;
       bool partial = false;
-      if (edge.letter >= kOtherBase) {
+      if (apostrophes && edge.letter == kApos) {
+        if (units[st.pos].kind == UnitKind::Sep) full1 = 1;
+      } else if (edge.letter >= kOtherBase) {
         if (otherLetterMatches(edge.letter, units[st.pos])) full1 = 1;
       } else {
         letterMatches(edge.letter, units, st.pos, full1, full2, partial);
       }
       if (full1 > 0) {
         std::size_t np = st.pos + static_cast<std::size_t>(full1);
-        if (mark(child, np)) queue.push_back(State{child, np});
+        if (mark(child, np, st.skipped)) queue.push_back(State{child, np, st.skipped});
       }
       if (full2 > 0) {
         std::size_t np = st.pos + static_cast<std::size_t>(full2);
-        if (mark(child, np)) queue.push_back(State{child, np});
+        if (mark(child, np, st.skipped)) queue.push_back(State{child, np, st.skipped});
       }
-      if (partial && st.pos + 1 == units.size()) partialNodes.push_back(child);
+      if (partial && st.pos + 1 == units.size()) partialNodes.push_back(NodeHit{child, st.skipped});
     }
+    trySkipApos(st, node);
   }
 
   std::unordered_map<std::string, GermanHit> best;
-  auto consider = [&](int id, bool exact) {
+  auto consider = [&](int id, bool exact, bool skipped) {
     const Entry& e = entries_[static_cast<std::size_t>(id)];
     const std::string word(wordAt(e));
     auto it = best.find(word);
     if (it == best.end()) {
-      best.emplace(word, GermanHit{word, germanLower(word), e.count, exact});
+      best.emplace(word, GermanHit{word, germanLower(word), e.count, exact, skipped});
     } else {
-      if (exact && !it->second.exact) it->second.exact = true;
+      if (exact && !it->second.exact) {
+        it->second.exact = true;
+        it->second.skipped = skipped;
+      } else if (exact == it->second.exact && !skipped && it->second.skipped) {
+        it->second.skipped = false;
+      }
       if (e.count > it->second.count) it->second.count = e.count;
     }
   };
 
-  for (int n : exactNodes) {
-    const Node node = nodeAt(static_cast<std::size_t>(n));
+  for (const NodeHit& hit : exactNodes) {
+    const Node node = nodeAt(static_cast<std::size_t>(hit.node));
     for (std::uint32_t w = 0; w < node.wordCount; ++w) {
-      consider(words_[node.wordOff + w], true);
+      consider(words_[node.wordOff + w], true, hit.skipped);
     }
   }
 
   std::size_t need = kTopKeep;
   if (limit > need) need = limit;
   std::vector<int> top;
-  auto takeTop = [&](int n, bool fromPartial) {
-    topWords(n, need, top);
-    const Node node = nodeAt(static_cast<std::size_t>(n));
+  auto takeTop = [&](const NodeHit& hit, bool fromPartial) {
+    topWords(hit.node, need, top);
+    const Node node = nodeAt(static_cast<std::size_t>(hit.node));
     for (int id : top) {
       bool exact = false;
       if (!fromPartial) {
@@ -495,12 +522,12 @@ void GermanDict::query(const std::vector<Unit>& units, std::size_t limit,
           }
         }
       }
-      if (!exact) consider(id, false);
+      if (!exact) consider(id, false, hit.skipped);
     }
   };
 
-  for (int n : completeNodes) takeTop(n, false);
-  for (int n : partialNodes) takeTop(n, true);
+  for (const NodeHit& n : completeNodes) takeTop(n, false);
+  for (const NodeHit& n : partialNodes) takeTop(n, true);
 
   out.reserve(best.size());
   for (auto& kv : best) out.push_back(std::move(kv.second));
@@ -509,6 +536,31 @@ void GermanDict::query(const std::vector<Unit>& units, std::size_t limit,
     if (a.count != b.count) return a.count > b.count;
     return a.text < b.text;
   });
+}
+
+bool GermanDict::contains(std::string_view word) const {
+  if (nodes_.empty() || word.empty()) return false;
+  std::vector<std::uint32_t> letters;
+  if (!parseGermanWord(word, letters)) return false;
+  int node = 0;
+  for (std::uint32_t letter : letters) {
+    const Node n = nodeAt(static_cast<std::size_t>(node));
+    int child = -1;
+    for (std::uint32_t ei = 0; ei < n.edgeCount; ++ei) {
+      const Edge edge = edgeAt(n.edgeOff + ei);
+      if (edge.letter == letter) {
+        child = static_cast<int>(edge.child);
+        break;
+      }
+    }
+    if (child < 0) return false;
+    node = child;
+  }
+  const Node n = nodeAt(static_cast<std::size_t>(node));
+  for (std::uint32_t w = 0; w < n.wordCount; ++w) {
+    if (wordAt(entries_[static_cast<std::size_t>(words_[n.wordOff + w])]) == word) return true;
+  }
+  return false;
 }
 
 }  // namespace detail

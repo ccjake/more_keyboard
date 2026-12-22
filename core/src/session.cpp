@@ -212,7 +212,7 @@ void Session::refresh() {
 
   if (startsWithUppercase(input_)) {
     for (Candidate& cand : kept) {
-      if (cand.lang == Lang::German) capitalizeGerman(cand.text);
+      if (cand.lang == Lang::German || cand.lang == Lang::English) capitalizeGerman(cand.text);
     }
   }
 
@@ -253,7 +253,7 @@ void Session::clearParts() {
 void Session::remember(KeyResult& result, const Candidate& cand, bool explicitChoice) {
   if (cand.lang == Lang::Raw) {
     if (!learnableRaw(cand.text)) return;
-  } else if (cand.lang != Lang::Chinese && cand.lang != Lang::German) {
+  } else if (cand.lang != Lang::Chinese && cand.lang != Lang::German && cand.lang != Lang::English) {
     return;
   }
   WordKey key = cand.key();
@@ -289,6 +289,12 @@ std::string Session::take(std::size_t index) {
   if (chosen.lang == Lang::Chinese) {
     last_ = Lang::Chinese;
     previous_ = chosen.text;
+  } else if (chosen.lang == Lang::English) {
+    last_ = Lang::English;
+    previous_.clear();
+  } else if (chosen.lang == Lang::Raw) {
+    if (last_ != Lang::English) last_ = Lang::German;
+    previous_.clear();
   } else {
     last_ = Lang::German;
     previous_.clear();
@@ -331,7 +337,7 @@ void Session::reset() {
 }
 
 void Session::autoSpace(KeyResult& result, Lang lang) {
-  if ((lang == Lang::German || lang == Lang::Raw) && input_.empty()) {
+  if ((lang == Lang::German || lang == Lang::English || lang == Lang::Raw) && input_.empty()) {
     result.commit.push_back(' ');
     autoSpace_ = true;
   }
@@ -463,7 +469,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
         input_.clear();
         candidates_.clear();
         selected_ = 0;
-        last_ = Lang::German;
+        if (last_ != Lang::English) last_ = Lang::German;
         previous_.clear();
         clearParts();
         return result;

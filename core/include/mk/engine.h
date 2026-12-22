@@ -10,7 +10,18 @@
 
 namespace mk {
 
-enum class Lang { None, Chinese, German, Raw };
+enum class Lang { None, Chinese, German, Raw, English };  // English last: the numbers are stored and sent
+
+// Which languages give candidates. English is off at first.
+struct Languages {
+  bool chinese = true;
+  bool german = true;
+  bool english = false;
+  bool operator==(const Languages& o) const {
+    return chinese == o.chinese && german == o.german && english == o.english;
+  }
+  bool operator!=(const Languages& o) const { return !(*this == o); }
+};
 
 // The text committed before the input, for ranking. Empty: no context.
 struct Context {
@@ -20,7 +31,7 @@ struct Context {
 
 // A word as the user dictionary knows it.
 struct WordKey {
-  Lang lang = Lang::None;  // Chinese or German (a word typed as it is counts as German)
+  Lang lang = Lang::None;  // Chinese or German (Latin words, also English and raw, count as German)
   // Chinese: the full pinyin syllables separated by one space ("tang ping"),
   // whatever was typed (abbreviated, swapped letters). German: the word in lower case.
   std::string code;
@@ -42,7 +53,11 @@ struct Candidate {
   // See WordKey. Raw: the input in lower case. Session uses it to learn and the
   // front end to remove a candidate.
   std::string code;
-  WordKey key() const { return {lang == Lang::Raw ? Lang::German : lang, code, text}; }
+  // German, English and Raw are stored as Latin words, so older devices still
+  // understand the sync messages.
+  WordKey key() const {
+    return {lang == Lang::Chinese ? Lang::Chinese : (lang == Lang::None ? Lang::None : Lang::German), code, text};
+  }
 };
 
 class Engine {
@@ -60,6 +75,14 @@ class Engine {
 
   // One entry per line: word <TAB> count. Same rules as loadPinyin.
   bool loadGerman(std::istream& in, std::string* error = nullptr);
+
+  // Same rules as loadGerman. Apostrophes in the words are kept ("don't").
+  bool loadEnglish(std::istream& in, std::string* error = nullptr);
+
+  // Which languages give candidates. Safe while another thread queries. All
+  // off: ignored. Default: Chinese and German.
+  void setLanguages(const Languages& languages);
+  Languages languages() const;
 
   // One pair per line: first <TAB> second <TAB> weight. The weight is how many times
   // more often than chance the words are neighbours, in tenths. Same rules as

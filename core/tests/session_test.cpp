@@ -26,6 +26,8 @@ void same(const std::string& got, const std::string& want, const std::string& na
 Candidate zh(const char* text, std::size_t consumed) { return {text, Lang::Chinese, consumed, 1.0}; }
 Candidate de(const char* text, std::size_t consumed) { return {text, Lang::German, consumed, 1.0}; }
 
+Candidate en(const char* text, std::size_t consumed) { return {text, Lang::English, consumed, 1.0}; }
+
 struct Fake : CandidateSource {
   std::map<std::string, std::vector<Candidate>> answers;
   Lang last = Lang::None;
@@ -448,7 +450,41 @@ void previousWord() {
 
 }  // namespace
 
+namespace {
+void english() {
+  Fake f;
+  fill(f);
+  f.answers["house"] = {en("house", 5)};
+  f.answers["House"] = {en("house", 5)};
+  f.answers["don't"] = {en("don't", 5)};
+  f.answers["xyz"] = {};
+  Session s(f);
+  s.setSmartSpace(true);
+  same(type(s, f, U"house "), "house ", "an English word gets its space");
+  KeyResult r = press(s, f, Key::Char, U',');
+  check(r.handled && r.deleteBefore == 1 && r.commit == ", ", "comma and space change places after English");
+  type(s, f, U"haus");
+  check(f.last == Lang::English, "the next query knows the last word was English");
+  press(s, f, Key::Escape);
+  same(type(s, f, U"House "), "House ", "capital kept");
+  same(type(s, f, U"don't "), "don't ", "apostrophe inside a word");
+  type(s, f, U"xyz ");
+  type(s, f, U"haus");
+  check(f.last == Lang::English, "raw text keeps English as the last language");
+  press(s, f, Key::Escape);
+  type(s, f, U"house");
+  r = press(s, f, Key::Space);
+  check(r.learned.size() == 1 && r.learned[0] == WordKey{Lang::German, r.learned[0].code, "house"},
+        "learned as a word in Latin letters");
+  type(s, f, U"nihao ");
+  type(s, f, U"xyz ");
+  type(s, f, U"haus");
+  check(f.last == Lang::German, "raw text after Chinese counts as German");
+}
+}  // namespace
+
 int main() {
+  english();
   touch();
   autoSpaceAndPunct();
   typing();
