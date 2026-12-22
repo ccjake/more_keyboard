@@ -641,6 +641,9 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
       std::uint64_t stamp = 0;
     };
     std::vector<Place> places;
+    // The input as it stands is a Chinese word ("shuo"). "n" or "ng" alone mostly abbreviates another.
+    bool chineseExact = input.find_first_of("aeiouvAEIOUV") != std::string_view::npos;
+    if (chineseExact) chineseExact = findBestLang(hits, Lang::Chinese) >= 0;
     for (const Hit& h : hits) {
       const std::string id = keyId(h.cand.key());
       auto it = users->learned.find(id);
@@ -653,6 +656,8 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
       // A word that covers only the start of the input keeps its own place:
       // what was learned must not push it before candidates for the whole input.
       if (!whole) continue;
+      // Then a learned word that needs swapped or missing letters (时候 for "shuo") is no better a guess.
+      if (chineseExact && h.cand.lang == Lang::Chinese && h.zhKind == ZhKind::Fuzzy) continue;
       const bool inDict = dictKeys.count(id) != 0;
       if (h.cand.lang == Lang::German || h.cand.lang == Lang::English) {
         p.want = h.germanExact ? 0 : 2;
@@ -664,6 +669,7 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
       } else {
         p.want = 2;
       }
+      if (chineseExact && h.cand.lang == Lang::Chinese && h.zhKind == ZhKind::Completion) p.want = 2;
       // A learned word of another language yields to an Exact hit of the language just used.
       if (p.want == 0 && enOn && isLang(last) && h.cand.lang != last && !hits.empty() &&
           hits[0].tier == Tier::Exact && hits[0].cand.lang != h.cand.lang) {

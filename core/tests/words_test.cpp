@@ -556,6 +556,17 @@ void learnedInSentences(const std::string& dir) {
     const auto r = e.query(inputs[i], 5);
     check(r[0].text == before[i], std::string("learned words do not make worse sentences: ") + inputs[i], r);
   }
+  // A learned word that only fits with swapped or missing letters does not pass the word that was typed.
+  for (int i = 0; i < 5; ++i) {
+    w.learn(zh("时候", "shi hou"), ++now);
+    w.learn(zh("真", "zhen"), ++now);
+    w.learn(zh("怎么", "zen me"), ++now);
+  }
+  e.setUserWords(w);
+  check(rank(e.query("shuo", 9), "说") == 0, "说 for shuo", e.query("shuo", 9));
+  check(rank(e.query("shihou", 9), "时候") == 0, "时候 for shihou");
+  check(rank(e.query("zhe", 9), "这") == 0, "这 for zhe", e.query("zhe", 9));
+  check(rank(e.query("zm", 9), "怎么") == 0, "learned word for its initials");
   // A word that only the user has works inside a sentence.
   w.learn(zh("柏朝", "bai chao"), ++now);
   w.learn(zh("柏朝", "bai chao"), ++now);
