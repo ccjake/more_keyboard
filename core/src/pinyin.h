@@ -41,7 +41,9 @@ class PinyinDict {
 
   void query(const std::vector<Unit>& units, std::size_t inputSize, std::size_t limit,
              std::vector<ChineseHit>& out, const Bigrams* bigrams = nullptr,
-             int previousWord = -1) const;
+             int previousWord = -1, const PinyinDict* learned = nullptr) const;
+  // Only words, no sentences.
+  void queryWords(const std::vector<Unit>& units, std::size_t inputSize, std::vector<ChineseHit>& out) const;
 
   static bool parseSyllables(std::string_view field, std::vector<std::string>& out);
 
@@ -100,13 +102,20 @@ class PinyinDict {
     int swaps = 0;
   };
 
+  // Which syllables fit at each position of the input.
+  struct Tables {
+    std::vector<std::vector<SylMatch>> complete;
+    std::vector<std::vector<SylMatch>> swapped;
+    std::vector<std::vector<std::uint16_t>> prefixes;
+    std::vector<char> suffixClean;
+  };
+  Tables tablesFor(const std::vector<Unit>& units) const;
+  void addWords(const std::vector<Unit>& units, std::size_t inputSize, const std::vector<Match>& matches,
+                std::vector<ChineseHit>& out) const;
   int childOf(int node, std::uint16_t syl) const;
   void buildTextIndex();
   void collectFrom(const std::vector<Unit>& units, std::size_t start, bool allowIncomplete,
-                   const std::vector<std::vector<SylMatch>>& complete,
-                   const std::vector<std::vector<SylMatch>>& swapped,
-                   const std::vector<std::vector<std::uint16_t>>& prefixes,
-                   const std::vector<char>& suffixClean, int& fuzzyBudget, std::vector<Match>& out) const;
+                   const Tables& tables, int& fuzzyBudget, std::vector<Match>& out) const;
   std::size_t consumedBytes(const std::vector<Unit>& units, std::size_t endUnit,
                             std::size_t inputSize) const;
   std::vector<Entry> entries_;

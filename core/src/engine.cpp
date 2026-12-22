@@ -227,7 +227,7 @@ struct Engine::Impl {
       if (w.key.lang == Lang::Chinese) {
         std::vector<std::string> syllables;
         if (detail::PinyinDict::parseSyllables(w.key.code, syllables)) {
-          const std::uint64_t count = 1000000ull * (w.weight == 0 ? 1 : w.weight);
+          const std::uint64_t count = w.weight == 0 ? 1 : w.weight;
           zhExtra.push_back(detail::PinyinDict::Incoming{w.key.text, std::move(syllables), count});
         }
       } else if (w.key.lang == Lang::German) {
@@ -525,7 +525,8 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
 
   std::vector<ChineseHit> zhHits;
   if (zhOn) {
-    zhDict.query(units, input.size(), limit, zhHits, impl_->bigrams.empty() ? nullptr : &impl_->bigrams, prevId);
+    zhDict.query(units, input.size(), limit, zhHits, impl_->bigrams.empty() ? nullptr : &impl_->bigrams, prevId,
+                 useUsers && users->hasChinese ? &users->chinese : nullptr);
   }
 
   auto mixed = [&](double unigram, std::string_view text) {
@@ -542,7 +543,7 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
   }
   if (zhOn && useUsers && users->hasChinese) {
     std::vector<ChineseHit> learnedHits;
-    users->chinese.query(units, input.size(), limit, learnedHits);
+    users->chinese.queryWords(units, input.size(), learnedHits);
     for (ChineseHit& z : learnedHits) {
       if (dictKeys.count(keyId(WordKey{Lang::Chinese, z.code, z.text})) != 0) continue;
       z.count = 1;  // ranked as the rarest word; placed below as a learned word

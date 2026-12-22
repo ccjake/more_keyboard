@@ -534,6 +534,36 @@ void sessionRequery(const std::string& dir) {
   check(s.selected() == 0, "selection back to the first");
 }
 
+// Sentences from learned words compete fairly with those from the dictionary.
+void learnedInSentences(const std::string& dir) {
+  Engine e;
+  std::ifstream p(dir + "/../dict/pinyin.tsv", std::ios::binary), b(dir + "/../dict/bigram.tsv", std::ios::binary);
+  check(e.loadPinyin(p) && e.loadBigrams(b), "large dictionaries load");
+  const char* inputs[] = {"zhezmkn", "zhezenmekeneng", "woxhn", "jintianwanshangwomenquchifan"};
+  std::vector<std::string> before;
+  for (const char* q : inputs) before.push_back(e.query(q, 5)[0].text);
+  check(before[0] == "这怎么可能", "abbreviated sentence without learned words: " + before[0]);
+  UserWords w(kA);
+  std::uint64_t now = 10;
+  for (const auto& k : {zh("这周", "zhe zhou"), zh("门口", "men kou"), zh("你", "ni"), zh("嗯", "n"), zh("能", "neng"),
+                        zh("这", "zhe"), zh("张", "zhang"), zh("们", "men"), zh("看", "kan"), zh("您", "nin"),
+                        zh("我", "wo"), zh("想", "xiang"), zh("好", "hao"), zh("今天", "jin tian"), zh("去", "qu"),
+                        zh("玩", "wan"), zh("上", "shang")}) {
+    w.learn(k, ++now);
+  }
+  e.setUserWords(w);
+  for (std::size_t i = 0; i < before.size(); ++i) {
+    const auto r = e.query(inputs[i], 5);
+    check(r[0].text == before[i], std::string("learned words do not make worse sentences: ") + inputs[i], r);
+  }
+  // A word that only the user has works inside a sentence.
+  w.learn(zh("柏朝", "bai chao"), ++now);
+  w.learn(zh("柏朝", "bai chao"), ++now);
+  e.setUserWords(w);
+  const auto r = e.query("jintianbaichaolaile", 5);
+  check(rank(r, "今天柏朝来了") >= 0, "a learned word inside a sentence", r);
+}
+
 // Learned words when three languages are on.
 void threeLanguages() {
   Engine e;
@@ -589,6 +619,7 @@ int main(int argc, char** argv) {
   concurrent(dir);
   sessionLearning(dir);
   sessionRequery(dir);
+  learnedInSentences(dir);
   threeLanguages();
   std::cout << checks << " checks, " << failures << " failures\n";
   return failures == 0 ? 0 : 1;

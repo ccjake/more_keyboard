@@ -94,6 +94,10 @@ constexpr int kFuzzyStateCap = 1024;
 // For a whole query: odd input such as 64 times "z" must not make a key slow.
 constexpr int kFuzzyQueryBudget = 8000;
 constexpr std::uint32_t kFuzzyWords = 4;
+// In a sentence, choosing a word once counts like this many uses in the dictionary's texts.
+constexpr double kLearnedCount = 1000.0;
+constexpr std::size_t kWordsPerSpan = 4;
+constexpr std::size_t kBeam = 4;
 
 char packedLetter(std::uint8_t packed) {
   return packed == kUe ? 'v' : static_cast<char>('a' + packed);
@@ -409,11 +413,11 @@ void PinyinDict::rebuild() {
 }
 
 void PinyinDict::collectFrom(const std::vector<Unit>& units, std::size_t start, bool allowIncomplete,
-                             const std::vector<std::vector<SylMatch>>& complete,
-                             const std::vector<std::vector<SylMatch>>& swapped,
-                             const std::vector<std::vector<std::uint16_t>>& prefixes,
-                             const std::vector<char>& suffixClean, int& fuzzyBudget,
-                             std::vector<Match>& out) const {
+                             const Tables& tables, int& fuzzyBudget, std::vector<Match>& out) const {
+  const auto& complete = tables.complete;
+  const auto& swapped = tables.swapped;
+  const auto& prefixes = tables.prefixes;
+  const auto& suffixClean = tables.suffixClean;
   out.clear();
   if (nodes_.empty() || start >= units.size()) return;
   if (units[start].kind == UnitKind::Sep) return;
@@ -576,17 +580,17 @@ std::size_t PinyinDict::consumedBytes(const std::vector<Unit>& units, std::size_
   return bytes;
 }
 
-void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, std::size_t limit,
-                       std::vector<ChineseHit>& out, const Bigrams* bigrams,
-                       int previousWord) const {
-  out.clear();
-  if (entries_.empty() || units.empty() || !chineseUnitsOk(units) || nodes_.empty()) return;
-
+PinyinDict::Tables PinyinDict::tablesFor(const std::vector<Unit>& units) const {
   const std::size_t n = units.size();
-  std::vector<std::vector<SylMatch>> complete(n);
-  std::vector<std::vector<SylMatch>> swapped(n);
-  std::vector<std::vector<std::uint16_t>> prefixes(n);
-  std::vector<char> suffixClean(n, 0);
+  Tables tables;
+  tables.complete.resize(n);
+  tables.swapped.resize(n);
+  tables.prefixes.resize(n);
+  tables.suffixClean.assign(n, 0);
+  auto& complete = tables.complete;
+  auto& swapped = tables.swapped;
+  auto& prefixes = tables.prefixes;
+  auto& suffixClean = tables.suffixClean;
   bool clean = true;
   for (std::size_t pos = n; pos-- > 0;) {
     if (units[pos].kind == UnitKind::Sep) clean = false;
@@ -622,11 +626,12 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
       }
     }
   }
+  return tables;
+}
 
+void PinyinDict::addWords(const std::vector<Unit>& units, std::size_t inputSize, const std::vector<Match>& matches,
+                          std::vector<ChineseHit>& out) const {
   const double total = total_ > 0 ? static_cast<double>(total_) : 1.0;
-  std::vector<Match> matches;
-  int fuzzyBudget = kFuzzyQueryBudget;
-  collectFrom(units, 0, true, complete, swapped, prefixes, suffixClean, fuzzyBudget, matches);
   for (const Match& m : matches) {
     const Entry& e = entries_[static_cast<std::size_t>(m.entry)];
     ChineseHit hit;
@@ -655,9 +660,34 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
       if (hit.consumed > 0 && hit.consumed < inputSize) out.push_back(std::move(hit));
     }
   }
+}
+
+void PinyinDict::queryWords(const std::vector<Unit>& units, std::size_t inputSize,
+                            std::vector<ChineseHit>& out) const {
+  out.clear();
+  if (entries_.empty() || units.empty() || !chineseUnitsOk(units) || nodes_.empty()) return;
+  std::vector<Match> matches;
+  int fuzzyBudget = kFuzzyQueryBudget;
+  collectFrom(units, 0, true, tablesFor(units), fuzzyBudget, matches);
+  addWords(units, inputSize, matches, out);
+}
+
+void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, std::size_t limit,
+                       std::vector<ChineseHit>& out, const Bigrams* bigrams,
+                       int previousWord, const PinyinDict* learned) const {
+  out.clear();
+  if (entries_.empty() || units.empty() || !chineseUnitsOk(units) || nodes_.empty()) return;
+
+  const std::size_t n = units.size();
+  const Tables tables = tablesFor(units);
+  const double total = total_ > 0 ? static_cast<double>(total_) : 1.0;
+  std::vector<Match> matches;
+  int fuzzyBudget = kFuzzyQueryBudget;
+  collectFrom(units, 0, true, tables, fuzzyBudget, matches);
+  addWords(units, inputSize, matches, out);
 
   (void)limit;
-  constexpr std::size_t beam = 4;
+  constexpr std::size_t beam = kBeam;
   constexpr std::size_t maxSentences = 3;
 
   struct DpMatch {
@@ -666,8 +696,18 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
     double logp = 0.0;
     bool guessedSingle = false;  // one syllable, given by an initial or a swap
   };
+  // Learned words take part in sentences too. Their entries are numbered after those of this dictionary.
+  const bool useLearned = learned != nullptr && !learned->nodes_.empty();
+  const int own = static_cast<int>(entries_.size());
+  auto entryAt = [&](int id) -> const Entry& {
+    return id < own ? entries_[static_cast<std::size_t>(id)] : learned->entries_[static_cast<std::size_t>(id - own)];
+  };
+  auto textAt = [&](int id) { return id < own ? textOf(id) : learned->textOf(id - own); };
+  auto codeAt = [&](int id) { return id < own ? codeOf(id) : learned->codeOf(id - own); };
+  const Tables learnedTables = useLearned ? learned->tablesFor(units) : Tables{};
+  int learnedBudget = kFuzzyQueryBudget;
   std::vector<std::vector<DpMatch>> from(n);
-  auto pruneMatches = [&](std::vector<Match>& src, std::vector<DpMatch>& dst) {
+  auto pruneMatches = [&](const std::vector<Match>& src, std::vector<DpMatch>& dst) {
     dst.clear();
     std::vector<Match> kept;
     for (const Match& m : src) {
@@ -681,28 +721,35 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
     for (std::size_t i = 0; i < kept.size();) {
       std::size_t j = i + 1;
       while (j < kept.size() && kept[j].endUnit == kept[i].endUnit) ++j;
-      std::vector<Match> group(kept.begin() + static_cast<std::ptrdiff_t>(i),
-                               kept.begin() + static_cast<std::ptrdiff_t>(j));
-      std::sort(group.begin(), group.end(), [&](const Match& a, const Match& b) {
-        const Entry& ea = entries_[static_cast<std::size_t>(a.entry)];
-        const Entry& eb = entries_[static_cast<std::size_t>(b.entry)];
-        const double sa =
-            std::log(static_cast<double>(ea.count) / total) + fuzzyPenalty(a.initials, a.swaps);
-        const double sb =
-            std::log(static_cast<double>(eb.count) / total) + fuzzyPenalty(b.initials, b.swaps);
-        if (sa != sb) return sa > sb;
-        if (ea.count != eb.count) return ea.count > eb.count;
-        return textOf(a.entry) < textOf(b.entry);
+      std::vector<DpMatch> group;
+      group.reserve(j - i);
+      for (std::size_t k = i; k < j; ++k) {
+        const Match& m = kept[k];
+        const Entry& e = entryAt(m.entry);
+        const double count = m.entry < own ? static_cast<double>(e.count) : kLearnedCount * static_cast<double>(e.count);
+        group.push_back(DpMatch{m.entry, m.endUnit, std::log(count / total) + fuzzyPenalty(m.initials, m.swaps),
+                                e.sylCount == 1 && (m.initials > 0 || m.swaps > 0)});
+      }
+      // A learned word that the dictionary has as well: its count grows.
+      for (std::size_t k = 0; k < group.size(); ++k) {
+        if (group[k].entry < own) continue;
+        for (DpMatch& g : group) {
+          if (g.entry >= own || textAt(g.entry) != textAt(group[k].entry)) continue;
+          g.logp = std::log(std::exp(g.logp) + std::exp(group[k].logp));
+          break;
+        }
+      }
+      std::sort(group.begin(), group.end(), [&](const DpMatch& a, const DpMatch& b) {
+        if (a.logp != b.logp) return a.logp > b.logp;
+        if (entryAt(a.entry).count != entryAt(b.entry).count) return entryAt(a.entry).count > entryAt(b.entry).count;
+        return textAt(a.entry) < textAt(b.entry);
       });
       std::unordered_set<std::string> seenText;
       std::size_t taken = 0;
-      for (const Match& m : group) {
-        const Entry& e = entries_[static_cast<std::size_t>(m.entry)];
-        if (!seenText.insert(std::string(textOf(m.entry))).second) continue;
-        dst.push_back(DpMatch{m.entry, m.endUnit,
-                              std::log(static_cast<double>(e.count) / total) + fuzzyPenalty(m.initials, m.swaps),
-                              e.sylCount == 1 && (m.initials > 0 || m.swaps > 0)});
-        if (++taken >= beam) break;
+      for (const DpMatch& m : group) {
+        if (!seenText.insert(std::string(textAt(m.entry))).second) continue;
+        dst.push_back(m);
+        if (++taken >= kWordsPerSpan) break;
       }
       i = j;
     }
@@ -711,6 +758,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
   std::vector<char> reachable(n + 1, 0);
   reachable[0] = 1;
   std::vector<Match> scratch;
+  std::vector<Match> learnedScratch;
   for (std::size_t i = 0; i < n; ++i) {
     if (!reachable[i]) continue;
     if (units[i].kind == UnitKind::Sep) {
@@ -718,7 +766,14 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
       continue;
     }
     if (i == 0) scratch = matches;
-    else collectFrom(units, i, true, complete, swapped, prefixes, suffixClean, fuzzyBudget, scratch);
+    else collectFrom(units, i, true, tables, fuzzyBudget, scratch);
+    if (useLearned) {
+      learned->collectFrom(units, i, true, learnedTables, learnedBudget, learnedScratch);
+      for (Match m : learnedScratch) {
+        m.entry += own;
+        scratch.push_back(m);
+      }
+    }
     pruneMatches(scratch, from[i]);
     for (const DpMatch& m : from[i]) {
       if (m.endUnit <= n) reachable[m.endUnit] = 1;
@@ -774,7 +829,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
     const std::vector<int> ids = walkIds(h);
     std::string text;
     for (int i = static_cast<int>(ids.size()) - 1; i >= 0; --i) {
-      text += textOf(ids[static_cast<std::size_t>(i)]);
+      text += textAt(ids[static_cast<std::size_t>(i)]);
     }
     return text;
   };
@@ -783,7 +838,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
     const std::vector<int> ids = walkIds(h);
     std::string code;
     for (int i = static_cast<int>(ids.size()) - 1; i >= 0; --i) {
-      const std::string part = codeOf(ids[static_cast<std::size_t>(i)]);
+      const std::string part = codeAt(ids[static_cast<std::size_t>(i)]);
       if (part.empty()) continue;
       if (!code.empty()) code.push_back(' ');
       code += part;
@@ -835,9 +890,9 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
     for (const DpMatch& m : from[i]) {
       std::size_t j = m.endUnit;
       if (j > n || !canReach[j]) continue;
-      const Entry& e = entries_[static_cast<std::size_t>(m.entry)];
+      const Entry& e = entryAt(m.entry);
       const std::size_t hypCount = hyps[i].size();
-      const int word = bigrams != nullptr ? wordId(textOf(m.entry)) : -1;
+      const int word = bigrams != nullptr ? wordId(textAt(m.entry)) : -1;
       for (std::size_t hi = 0; hi < hypCount; ++hi) {
         const Hyp prev = hyps[i][hi];
         Hyp nh;
@@ -855,7 +910,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
         nh.guessedSingles = prev.guessedSingles + (m.guessedSingle ? 1 : 0);
         nh.longWords = prev.longWords + (e.sylCount >= 2 ? 1 : 0);
         nh.textLen = prev.textLen + static_cast<std::uint32_t>(e.textLen);
-        nh.hash = extendHash(prev.hash, textOf(m.entry));
+        nh.hash = extendHash(prev.hash, textAt(m.entry));
         addHyp(j, nh);
       }
     }
