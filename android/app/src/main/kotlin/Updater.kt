@@ -163,11 +163,8 @@ object Updater {
                 }
             }
             val filter = IntentFilter(ACTION_INSTALLED)
-            if (Build.VERSION.SDK_INT >= 33) {
-                app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                app.registerReceiver(receiver, filter)
-            }
+            // The flags argument exists since API 26; older systems ignore the value.
+            app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
             val intent = Intent(ACTION_INSTALLED).setPackage(app.packageName)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
