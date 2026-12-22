@@ -28,7 +28,7 @@ if ([Threading.EventWaitHandle]::TryOpenExisting('Local\more_keyboard.stop', [re
 $left = @()
 $known = 'dict\pinyin.tsv', 'dict\german.tsv', 'dict\english.tsv', 'dict\bigram.tsv', 'dict\README.md', 'mk_server.exe', 'more_keyboard.dll'
 $paths = @($known | ForEach-Object { Join-Path $target $_ }) +
-         @(Get-ChildItem -LiteralPath $target -Filter 'more_keyboard.dll.*.old' | ForEach-Object FullName)
+         @(Get-ChildItem -LiteralPath $target -Filter '*.old' | ForEach-Object FullName)
 foreach ($path in $paths) {
   if (Test-Path -LiteralPath $path) {
     try { Remove-Item -LiteralPath $path -Force } catch { $left += $path }
