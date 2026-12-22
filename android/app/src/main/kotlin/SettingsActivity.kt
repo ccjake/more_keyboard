@@ -82,6 +82,7 @@ class SettingsActivity : Activity() {
             height,
             layout,
             ui.row(getString(R.string.settings_modifier_title), null) { open(PAGE_MODIFIER) },
+            vibrationRow(),
         )
         root.addView(keyboard)
 
@@ -125,6 +126,23 @@ class SettingsActivity : Activity() {
         line.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
         ui.addRows(about, version, line)
         root.addView(about)
+    }
+
+    private fun vibrationRow(): LinearLayout {
+        fun shown(strength: Int) = if (strength == 0) getString(R.string.settings_vibration_off) else "$strength%"
+        val haptics = Haptics(this)
+        val strength = KeyboardPrefs.vibration(this)
+        val slider = ui.sliderRow(
+            getString(R.string.settings_vibration),
+            getString(R.string.settings_vibration_note),
+            strength,
+            ::shown,
+        ) {
+            KeyboardPrefs.setVibration(this, it)
+            haptics.strength = it
+            haptics.tick()
+        }
+        return slider
     }
 
     private fun open(target: String) {

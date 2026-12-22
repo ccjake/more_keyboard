@@ -819,7 +819,7 @@ class KeyboardTest {
     fun modifierCursorStaysInTheField() {
         // Arrow keys on the last line would move the focus to the field below.
         set("eins\nzwei")
-        val stepY = (32 * activity.resources.displayMetrics.density).toInt() + 4
+        val stepY = (24 * activity.resources.displayMetrics.density).toInt() + 4
         val shift = find("修饰键").let { Rect(it.left + 2, it.top + 4, it.left + 2, it.top + 4) }
         val down = SystemClock.uptimeMillis()
         touch(down, MotionEvent.ACTION_DOWN, shift)
@@ -838,7 +838,10 @@ class KeyboardTest {
             moveTo(shift.top - 20 - stepY)  // one line up: "eins" at the same column
             waitFor("one line up") { selection() == 4 to 4 }
             moveTo(shift.top - 20 + 3 * stepY)  // far down: the end, not the next field
-            waitFor("end") { selection() == 9 to 9 }
+            // Same column of the last line, not its end, and not the next field.
+            waitFor("last line") { selection().first >= 5 }
+            SystemClock.sleep(500)
+            assertTrue("in the last line: ${selection()}", selection().first in 5..9)
         } finally {
             touch(down, MotionEvent.ACTION_UP, Rect(shift.left, y, shift.left, y))
         }
@@ -847,6 +850,67 @@ class KeyboardTest {
         instrumentation.runOnMainSync { focused = first.hasFocus() }
         assertTrue("still in the first field", focused)
         assertEquals("eins\nzwei", text(first))
+    }
+
+    @Test
+    fun modifierFollowsWrappedLines() {
+        // One paragraph that the field wraps: up and down go along the lines on the screen.
+        val words = "wort ".repeat(60)
+        set(words)
+        var starts = listOf<Int>()
+        fun lineOf(p: Int) = starts.indexOfLast { it <= p }
+        instrumentation.runOnMainSync {
+            val layout = first.layout
+            starts = (0 until layout.lineCount).map { layout.getLineStart(it) }
+            first.setSelection(layout.getLineStart(3) + 10)
+        }
+        assertTrue("wrapped: $starts", starts.size >= 5)
+        val column = 10
+        val from = starts[3] + column
+        waitFor("placed") { selection() == from to from }
+        val step = (24 * activity.resources.displayMetrics.density).toInt() + 2
+        val key = find("修饰键").let { Rect(it.left + 2, it.top + 4, it.left + 2, it.top + 4) }
+        var y = key.top
+        val down = SystemClock.uptimeMillis()
+        fun moveBy(d: Int, vararg others: Rect) {
+            val to = y + d
+            while (y != to) {
+                y = if (to > y) minOf(to, y + 12) else maxOf(to, y - 12)
+                touch(down, MotionEvent.ACTION_MOVE, Rect(key.left, y, key.left, y), *others)
+                SystemClock.sleep(8)
+            }
+            SystemClock.sleep(500)
+        }
+        touch(down, MotionEvent.ACTION_DOWN, key)
+        SystemClock.sleep(400)
+        try {
+            moveBy(-20)
+            moveBy(-step)
+            assertEquals("one line up of $starts from $from: ${selection()}", 2, lineOf(selection().first))
+            assertTrue("column kept", kotlin.math.abs(selection().first - starts[2] - column) <= 2)
+            moveBy(-step)
+            assertEquals(1, lineOf(selection().first))
+            moveBy(-4 * step)  // past the first line: it stays there, not at the start of the text
+            assertEquals(0, lineOf(selection().first))
+            assertTrue("column kept: ${selection()}", kotlin.math.abs(selection().first - column) <= 3)
+            moveBy(2 * step + step / 3)  // the part of a step left over from going up
+            assertEquals(2, lineOf(selection().first))
+            // Selecting goes along the lines too.
+            val anchor = selection().first
+            val select = find("选择")
+            val here = Rect(key.left, y, key.left, y)
+            touch(down, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), here, select)
+            SystemClock.sleep(50)
+            touch(down, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), here, select)
+            SystemClock.sleep(200)
+            moveBy(-step - step / 3)
+            val (a, b) = selection()
+            assertEquals(anchor, maxOf(a, b))
+            assertEquals(1, lineOf(minOf(a, b)))
+        } finally {
+            touch(down, MotionEvent.ACTION_UP, Rect(key.left, y, key.left, y))
+        }
+        assertEquals(words, text(first))
     }
 
     @Test

@@ -20,6 +20,8 @@ object KeyboardPrefs {
     const val LAYOUT_QWERTZ = "qwertz"
     const val KEY_HEIGHT = "key_height"
     const val KEY_ENGLISH_PUNCT = "english_punct"
+    const val KEY_VIBRATION = "vibration"
+    const val DEFAULT_VIBRATION = 40
     const val KEY_LANG_ZH = "lang_zh"
     const val KEY_LANG_DE = "lang_de"
     const val KEY_LANG_EN = "lang_en"
@@ -96,6 +98,14 @@ object KeyboardPrefs {
     fun setKeyHeightPercent(context: Context, percent: Int) {
         val clamped = percent.coerceIn(MIN_KEY_HEIGHT, MAX_KEY_HEIGHT)
         prefs(context).edit().putInt(KEY_HEIGHT, clamped).commit()
+    }
+
+    /** How strong a key vibrates, 0 (off) to 100. */
+    fun vibration(context: Context): Int =
+        prefs(context).getInt(KEY_VIBRATION, DEFAULT_VIBRATION).coerceIn(0, 100)
+
+    fun setVibration(context: Context, strength: Int) {
+        prefs(context).edit().putInt(KEY_VIBRATION, strength.coerceIn(0, 100)).commit()
     }
 
     fun englishPunct(context: Context): Boolean =

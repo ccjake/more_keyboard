@@ -41,6 +41,9 @@
     <string name="setup_todo">去完成</string>
     <string name="setup_try">在这里打字试试</string>
     <string name="settings_keyboard">键盘</string>
+    <string name="settings_vibration">按键震动</string>
+    <string name="settings_vibration_off">关</string>
+    <string name="settings_vibration_note">拖到最左边关闭；松手时震一下试试强度</string>
     <string name="settings_typing">输入</string>
     <string name="settings_layout_note">QWERTZ 是德语键盘的排列，Y 和 Z 对调</string>
     <string name="update_check">检查更新</string>

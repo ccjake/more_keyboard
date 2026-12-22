@@ -206,6 +206,29 @@ class SettingsTest {
     }
 
     @Test
+    fun vibrationSlider() {
+        KeyboardPrefs.setVibration(context, 40)
+        try {
+            openPage(SettingsActivity.PAGE_MAIN)
+            waitView("40%")
+            val slider = view("按键震动") as android.widget.SeekBar
+            scrollTo(slider)
+            val at = IntArray(2)
+            instrumentation.runOnMainSync { slider.getLocationOnScreen(at) }
+            val y = at[1] + slider.height / 2f
+            val down = SystemClock.uptimeMillis()
+            inject(down, MotionEvent.ACTION_DOWN, at[0] + slider.width * 0.4f, y)
+            for (i in 1..10) inject(down, MotionEvent.ACTION_MOVE, at[0] + slider.width * (0.4f + 0.06f * i), y)
+            inject(down, MotionEvent.ACTION_UP, at[0] + slider.width.toFloat() - 1, y)
+            instrumentation.waitForIdleSync()
+            assertEquals(100, KeyboardPrefs.vibration(context))
+            waitView("100%")
+        } finally {
+            KeyboardPrefs.setVibration(context, KeyboardPrefs.DEFAULT_VIBRATION)
+        }
+    }
+
+    @Test
     fun layoutPage() {
         val stored = KeyboardPrefs.prefs(context)
         stored.edit().putString(KeyboardPrefs.KEY_LAYOUT, KeyboardPrefs.LAYOUT_QWERTY).commit()

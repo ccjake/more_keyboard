@@ -11,8 +11,8 @@ import android.text.InputType
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 
@@ -66,6 +66,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
+        cursor.cancel()
         abandonComposition()  // also after a restart: the app has replaced the text
         readField(info)
     }
@@ -370,62 +371,29 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         refreshCandidates()
     }
 
-    // The text of the field while the modifier finger moves the cursor; it does not change meanwhile.
-    private var cursorText: CharSequence? = null
-    private var cursorOffset = 0
-    private var cursorAnchor = 0
-    private var cursorFocus = 0
+    private val cursor = CursorDriver { currentInputConnection }
 
     override fun onCursorMoveStart() {
-        cursorText = null
         if (typeNull) return
         dismissOfferIfShown()
         val current = session
         if (current != null && (current.isComposing() || composingActive)) finishCompositionLikeEnter()
-        val ic = currentInputConnection ?: return
-        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0) ?: return
-        val text = extracted.text ?: return
-        if (extracted.selectionStart < 0 || extracted.selectionEnd < 0) return
-        cursorText = text
-        cursorOffset = extracted.startOffset
-        cursorAnchor = extracted.selectionStart.coerceIn(0, text.length)
-        cursorFocus = extracted.selectionEnd.coerceIn(0, text.length)
+        val type = currentInputEditorInfo?.inputType ?: 0
+        cursor.start(
+            type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
+                type and (InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE) != 0,
+        )
     }
 
-    /**
-     * Moves the cursor inside the text of the field, never out of it: arrow keys at the first or
-     * last line would move the focus to another view, so they are only used when the editor does
-     * not give its text.
-     */
     override fun onMoveCursor(dx: Int, dy: Int, select: Boolean) {
-        if (typeNull) return
-        val ic = currentInputConnection ?: return
-        val text = cursorText
-        if (text == null) {
-            moveWithArrows(ic, dx, select)
-            return
-        }
-        var focus = cursorFocus
-        if (dy != 0) focus = CursorMoves.lines(text, focus, dy)
-        if (dx != 0) focus = CursorMoves.chars(text, focus, dx)
-        if (!select) cursorAnchor = focus
-        cursorFocus = focus
-        ic.setSelection(cursorAnchor + cursorOffset, focus + cursorOffset)
+        if (!typeNull) cursor.move(dx, dy, select)
     }
 
-    private fun moveWithArrows(ic: InputConnection, dx: Int, select: Boolean) {
-        if (dx == 0) return
-        val meta = if (select) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0
-        val code = if (dx < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
-        // Text views read a held shift from their own state, so the shift key itself goes first.
-        val shiftDown = SystemClock.uptimeMillis()
-        if (select) ic.sendKeyEvent(KeyEvent(shiftDown, shiftDown, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 0, meta))
-        repeat(kotlin.math.abs(dx)) {
-            val now = SystemClock.uptimeMillis()
-            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta))
-            ic.sendKeyEvent(KeyEvent(now, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, code, 0, meta))
-        }
-        if (select) ic.sendKeyEvent(KeyEvent(shiftDown, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0, 0))
+    override fun onCursorMoveEnd() = cursor.stop()
+
+    override fun onUpdateCursorAnchorInfo(info: CursorAnchorInfo?) {
+        super.onUpdateCursorAnchorInfo(info)
+        if (info != null) cursor.onAnchorInfo(info)
     }
 
     private fun sendUndoRedo(redo: Boolean) {
@@ -723,6 +691,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
                 KeyboardPrefs.LAYOUT_QWERTZ,
         )
         keyboard?.setModifierActions(KeyboardPrefs.modifierActions(this))
+        keyboard?.setVibration(KeyboardPrefs.vibration(this))
         keyboard?.setKeyHeightPercent(KeyboardPrefs.keyHeightPercent(this))
         session?.setEnglishPunct(KeyboardPrefs.englishPunct(this))
         Dictionaries.applyLanguages(this)

@@ -11,7 +11,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -41,6 +40,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         fun onMoveCursor(dx: Int, dy: Int, select: Boolean) {}
         /** The modifier finger just left its key: moving the cursor starts. */
         fun onCursorMoveStart() {}
+        /** The modifier was released, or another key is used while it is held. */
+        fun onCursorMoveEnd() {}
         /** The bar above the keys was dragged; [done] once the finger lifts. */
         fun onResize(percent: Int, done: Boolean) {}
         /** The current clipboard offer, or null. The view does not log it. */
@@ -102,6 +103,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private var navLeft = 0
     private var navRight = 0
     private var actionsByLetter: Map<Char, ModifierAction> = KeyboardPrefs.DEFAULT_ACTIONS
+    private val haptics = Haptics(context)
     private var modifierHold = false
     private var cursorMode = false
     private var cursorX = 0f
@@ -352,7 +354,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         removeCancel.visibility = VISIBLE
         styleRemoveConfirm()
         candidateScroll.scrollTo(0, 0)
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        haptics.tick()
     }
 
     private fun endRemoveConfirm() {
@@ -1386,6 +1388,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     /** With two thumbs the next key often goes down before this one is released. */
     internal fun onKeyDown(key: KeyView) {
+        haptics.tick()
         val before = touched
         touched = key
         if (key.special == Special.Modifier) beginModifierHold()
@@ -1409,6 +1412,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     }
 
     internal fun onModifierReleased() {
+        if (cursorMode) listener?.onCursorMoveEnd()
         modifierHold = false
         cursorMode = false
         selectLatched = false
@@ -1435,13 +1439,31 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         }
         val stepX = dp(CURSOR_STEP_X_DP).toFloat()
         val stepY = dp(CURSOR_STEP_Y_DP).toFloat()
-        val dx = ((x - cursorX) / stepX).toInt()
-        val dy = ((y - cursorY) / stepY).toInt()
+        // A finger going up or down also drifts sideways: only the larger way counts.
+        val sideways = kotlin.math.abs(x - cursorX) >= kotlin.math.abs(y - cursorY)
+        val dx = if (sideways) ((x - cursorX) / stepX).toInt() else 0
+        val dy = if (sideways) 0 else ((y - cursorY) / stepY).toInt()
         if (dx == 0 && dy == 0) return
-        cursorX += dx * stepX
-        cursorY += dy * stepY
+        if (dx != 0) {
+            cursorX += dx * stepX
+            cursorY = y
+        } else {
+            cursorY += dy * stepY
+            cursorX = x
+        }
         if (selectKey != null) selectMoved = true
         listener?.onMoveCursor(dx, dy, isSelecting())
+    }
+
+    /** Text may change now; moving on afterwards starts again from the new cursor. */
+    private fun endCursorMode() {
+        if (!cursorMode) return
+        cursorMode = false
+        listener?.onCursorMoveEnd()
+    }
+
+    fun setVibration(strength: Int) {
+        haptics.strength = strength
     }
 
     internal fun isModifierHold(): Boolean = modifierHold
@@ -1460,8 +1482,14 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                         selectMoved = false
                         refreshKeyLooks(this)
                     }
-                    is ModifierAction.Command -> listener?.onShortcut(action.shortcut)
-                    is ModifierAction.Emoji -> insertEmoji(action.text)
+                    is ModifierAction.Command -> {
+                        endCursorMode()
+                        listener?.onShortcut(action.shortcut)
+                    }
+                    is ModifierAction.Emoji -> {
+                        endCursorMode()
+                        insertEmoji(action.text)
+                    }
                     null -> {}
                 }
             }
@@ -1507,7 +1535,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         if (key.kind == Kind.Letter) {
             val extra = longPressLetter(key.letter)
             if (extra != null) {
-                key.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                haptics.tick()
                 listener?.onCodePoint(extra)
                 if (shift == Shift.Once) {
                     shift = Shift.Off
@@ -1516,19 +1544,19 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                 return true
             }
             if (key.symbol.isNotEmpty()) {
-                key.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                haptics.tick()
                 listener?.onCodePoint(key.symbol.codePointAt(0))
                 return true
             }
             return false
         }
         if (key.kind == Kind.Char && key.symbol.isNotEmpty()) {
-            key.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            haptics.tick()
             listener?.onCodePoint(key.symbol.codePointAt(0))
             return true
         }
         if (key.special == Special.Space) {
-            key.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            haptics.tick()
             listener?.onShowInputMethodPicker()
             return true
         }
@@ -1625,7 +1653,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             if (special == Special.Backspace) {
                 repeating = true
                 longFired = true
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                owner.haptics.tick()
                 owner.listener?.onBackspace()
                 keyHandler.postDelayed(repeatBackspace, BACKSPACE_REPEAT_MS)
                 return@Runnable
@@ -1904,7 +1932,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private companion object {
         const val RESIZE_BAR_DP = 28
         const val CURSOR_STEP_X_DP = 12
-        const val CURSOR_STEP_Y_DP = 32
+        const val CURSOR_STEP_Y_DP = 24
         const val RESIZE_STEP = 5
         const val CANDIDATE_POOL = 48
         const val BACKSPACE_DELAY_MS = 400L

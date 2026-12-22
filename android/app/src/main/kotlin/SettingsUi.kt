@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.CompoundButton
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 
@@ -134,6 +135,50 @@ class SettingsUi(private val activity: Activity) {
             block.addView(line)
         }
         block.setOnClickListener { click() }
+        return block
+    }
+
+    /** A title with the value on the right, a slider from 0 to 100, and a note; [done] when it is let go. */
+    fun sliderRow(text: String, note: String, value: Int, shown: (Int) -> String, done: (Int) -> Unit): LinearLayout {
+        val block = LinearLayout(activity)
+        block.orientation = LinearLayout.VERTICAL
+        block.setPadding(dp(16), dp(14), dp(16), dp(12))
+        val row = LinearLayout(activity)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        val name = label(text)
+        name.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        val number = TextView(activity)
+        number.text = shown(value)
+        number.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        number.setTextColor(theme.secondary)
+        row.addView(name)
+        row.addView(number)
+        val slider = SeekBar(activity)
+        slider.max = 100
+        slider.progress = value
+        slider.contentDescription = text
+        slider.progressTintList = ColorStateList.valueOf(theme.accent)
+        slider.thumbTintList = ColorStateList.valueOf(theme.accent)
+        slider.progressBackgroundTintList = ColorStateList.valueOf(theme.secondary)
+        slider.setPadding(dp(8), dp(12), dp(8), dp(12))
+        slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            private var dragging = false
+            override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                number.text = shown(progress)
+                if (fromUser && !dragging) done(progress)  // from the keyboard or a screen reader
+            }
+            override fun onStartTrackingTouch(bar: SeekBar) {
+                dragging = true
+            }
+            override fun onStopTrackingTouch(bar: SeekBar) {
+                dragging = false
+                done(bar.progress)
+            }
+        })
+        block.addView(row)
+        block.addView(slider)
+        block.addView(note(note))
         return block
     }
 
