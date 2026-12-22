@@ -18,6 +18,7 @@ class SyncActivity : Activity(), ClipboardSync.Observer {
     private lateinit var root: LinearLayout
     private lateinit var devices: LinearLayout
     private lateinit var enableSwitch: Switch
+    private lateinit var imagesSwitch: Switch
     private lateinit var wordsSwitch: Switch
     private lateinit var nameView: TextView
     private lateinit var statusView: TextView
@@ -38,6 +39,16 @@ class SyncActivity : Activity(), ClipboardSync.Observer {
             if (!filling) ClipboardSync.enabled = checked
         }
         root.addView(enableSwitch)
+
+        imagesSwitch = Switch(this)
+        imagesSwitch.text = getString(R.string.sync_images)
+        imagesSwitch.setOnCheckedChangeListener { _, checked ->
+            if (!filling) ClipboardSync.syncImages = checked
+        }
+        root.addView(imagesSwitch)
+        val imagesNote = TextView(this)
+        imagesNote.text = getString(R.string.sync_images_note)
+        root.addView(imagesNote)
 
         wordsSwitch = Switch(this)
         wordsSwitch.text = getString(R.string.sync_words)
@@ -106,6 +117,7 @@ class SyncActivity : Activity(), ClipboardSync.Observer {
         if (!::root.isInitialized) return
         filling = true
         enableSwitch.isChecked = ClipboardSync.enabled
+        imagesSwitch.isChecked = ClipboardSync.syncImages
         wordsSwitch.isChecked = ClipboardSync.syncWords
         filling = false
         nameView.text = getString(R.string.sync_device_name, ClipboardSync.selfName)

@@ -13,6 +13,7 @@ namespace mk::win {
 
 struct SyncCallbacks {  // all run on the node's thread and must return quickly
   std::function<void(const std::string& text)> text;  // put it on the clipboard
+  std::function<void(mk::sync::Bytes image)> image;  // the same for a PNG or JPEG
   std::function<void(std::uint64_t pairing, const std::string& code, const mk::sync::Device& peer)> code;
   std::function<void(std::uint64_t pairing, bool success)> pairingEnded;
   std::function<void()> devicesChanged;  // members or connected devices changed
@@ -39,8 +40,10 @@ class SyncNode {
   void remove(const std::string& deviceId);  // from the group, on all devices
   void leave();                              // the group, with this device
   void localText(const std::string& text, bool sensitive);
+  void localImage(std::shared_ptr<const mk::sync::Bytes> image);  // PNG or JPEG, see usableImage
   void wordsChanged();
   void syncWords(bool enabled);
+  void syncImages(bool enabled);  // on at first; off: none goes out and none is taken
   std::vector<std::string> connected() const;  // ids
 
  private:

@@ -43,6 +43,14 @@ internal object NativeSync {
     external fun sendText(channel: Long, text: ByteArray): ByteArray
     external fun sendGroup(channel: Long, list: ByteArray): ByteArray
     external fun sendWords(channel: Long, message: ByteArray): ByteArray
+    /** Sends the image that [onLocalImage] put into [gate], in parts: [sendImagePart] while [imagePending]. */
+    external fun startImage(channel: Long, gate: Long): Boolean
+    external fun imagePending(channel: Long): Boolean
+    external fun sendImagePart(channel: Long): ByteArray
+    /** Something newer was copied: ends unfinished images in both directions. */
+    external fun dropImages(channel: Long)
+    /** 2 to 4, or 0 until the channel is ready. Words need 3, images 4. */
+    external fun protocol(channel: Long): Int
     external fun words(channel: Long): Boolean
     external fun silent(channel: Long): Boolean
     external fun destroy(channel: Long)
@@ -55,5 +63,9 @@ internal object NativeSync {
     external fun catchUp(gate: Long, peer: ByteArray): ByteArray
     /** A connection to [peer] ended just after a text was sent: [catchUp] gives the text again. */
     external fun lost(gate: Long, peer: ByteArray)
+    external fun onLocalImage(gate: Long, image: ByteArray, missed: ByteArray): Boolean
+    external fun onRemoteImage(gate: Long, image: ByteArray): Boolean
+    /** True: [peer] missed the image that is in the gate, so [startImage]. */
+    external fun catchUpImage(gate: Long, peer: ByteArray): Boolean
     external fun destroyGate(gate: Long)
 }

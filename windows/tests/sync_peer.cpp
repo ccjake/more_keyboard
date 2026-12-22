@@ -1,6 +1,6 @@
 // A device for tests with Android: mk_sync_peer <folder> [port]. Listens on
-// 127.0.0.1, accepts every pairing and answers every text. Learned words: it
-// starts with "Windowswort", and answers the word 躺平 with "Zurück". Every line of its
+// 127.0.0.1, accepts every pairing and answers every text and sends every
+// image back with one byte more. Learned words: it starts with "Windowswort", and answers the word 躺平 with "Zurück". Every line of its
 // input is copied. Not a test itself.
 #include "crypto_cng.h"
 #include "device_store.h"
@@ -27,6 +27,11 @@ int wmain(int argc, wchar_t** argv) {
   cb.text = [&](const std::string& text) {
     std::cout << "text " << text.size() << std::endl;
     node->localText("Windows: " + text, false);
+  };
+  cb.image = [&](mk::sync::Bytes image) {
+    std::cout << "image " << image.size() << std::endl;
+    image.push_back(0);
+    node->localImage(std::make_shared<const mk::sync::Bytes>(std::move(image)));
   };
   cb.code = [&](std::uint64_t id, const std::string& code, const mk::sync::Device&) {
     std::cout << "code " << code << std::endl;

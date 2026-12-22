@@ -25,6 +25,7 @@ class SyncNode(
 ) {
     private val life = Any()
     private val commands = ConcurrentLinkedQueue<Command>()
+    private val imagesOn = AtomicBoolean(true)  // not in the queue: off counts at once, also for what is arriving
     private val pairingBusy = AtomicBoolean(false)
     private val nextPairingId = AtomicLong(1)
     private val stopRequested = AtomicBoolean(false)
@@ -169,12 +170,23 @@ class SyncNode(
         post(Command.Local(text, sensitive))
     }
 
+    /** A PNG or JPEG that was copied here. */
+    fun localImage(image: ByteArray) {
+        post(Command.LocalImage(image))
+    }
+
     fun wordsChanged() {
         post(Command.WordsChanged)
     }
 
     fun syncWords(enabled: Boolean) {
         post(Command.SyncWords(enabled))
+    }
+
+    /** On at first. Off: no image goes out and none is taken. */
+    fun syncImages(enabled: Boolean) {
+        imagesOn.set(enabled)
+        if (!enabled) post(Command.ImagesOff)
     }
 
     fun connected(): Set<String> = synchronized(connectedLock) { connectedIds }
@@ -189,7 +201,7 @@ class SyncNode(
     }
 
     private fun loop(sel: Selector, server: ServerSocketChannel) {
-        val state = State(store, callbacks, pairingBusy, nextPairingId, words)
+        val state = State(store, callbacks, pairingBusy, nextPairingId, words, imagesOn)
         state.selector = sel
         try {
             while (!stopRequested.get()) {
@@ -277,6 +289,8 @@ class SyncNode(
         object Leave : Command()
         object Network : Command()
         class Local(val text: String, val sensitive: Boolean) : Command()
+        class LocalImage(val image: ByteArray) : Command()
+        object ImagesOff : Command()
         object WordsChanged : Command()
         class SyncWords(val enabled: Boolean) : Command()
     }
@@ -309,7 +323,7 @@ class SyncNode(
         var closed = false
         var pairedSaved = false
         var deadline = 0L
-        var textAt = 0L  // when the last clipboard text was sent
+        var textAt = 0L  // when the last clipboard text or part of an image was sent
         var pending: ByteBuffer? = null
     }
 
@@ -319,6 +333,7 @@ class SyncNode(
         val pairingBusy: AtomicBoolean,
         val nextPairingId: AtomicLong,
         val words: UserWordStore?,
+        val imagesOn: AtomicBoolean,
     ) {
         val self = store.self
         val selfId = utf8(self.id)
@@ -337,7 +352,6 @@ class SyncNode(
         var livePairing = 0L
         var livePairingEnded = false
         var syncWords = true
-        var pairingRetriedOld = false
         var pairingAddress = ""
         var pairingPort = 0
 
@@ -389,6 +403,8 @@ class SyncNode(
         fun hasReady(id: String): Boolean =
             conns.any { !it.closed && it.ready && it.peerId == id }
 
+        fun away(): ByteArray = utf8(store.members().filter { !hasReady(it.id) }.joinToString("") { it.id })
+
         fun hasOutgoingAttempt(id: String): Boolean =
             conns.any { !it.closed && !it.incoming && it.peerId == id }
 
@@ -436,19 +452,19 @@ class SyncNode(
             conn.closed = true
             conn.ready = false
             closeSocket(conn)
-            if (lost && outgoing && silent && protocol == PROTOCOL_WORDS) {
-                if (pairing && pairingId != 0L && !pairingRetriedOld && pairingPort != 0) {
-                    pairingRetriedOld = true
+            // An older device closes at once. Silence until the end of the time says nothing about it.
+            if (lost && outgoing && silent && protocol > PROTOCOL_OLD && now() < conn.deadline) {
+                if (pairing && pairingId != 0L && pairingPort != 0) {
                     val sel = selector
                     if (sel != null &&
-                        beginConnect(sel, pairingAddress, pairingPort, true, "", pairingId, PROTOCOL_OLD)
+                        beginConnect(sel, pairingAddress, pairingPort, true, "", pairingId, protocol - 1)
                     ) {
                         return
                     }
                     finishPairing(pairingId, false)
                     return
                 }
-                if (!pairing && peerId.isNotEmpty()) oldProtocol[peerId] = SystemClock.elapsedRealtime()
+                if (!pairing && peerId.isNotEmpty()) oldProtocol[peerId] = Older(protocol - 1, SystemClock.elapsedRealtime())
             }
             if (pairingId != 0L) finishPairing(pairingId, saved)
             if (wasReady) notifyDevices()
@@ -523,8 +539,9 @@ class SyncNode(
         }
 
         fun sendPending(conn: Conn) {
-            // It speaks protocol 3 after all (a drop was a network hiccup, or it was updated).
-            if (conn.ready && conn.native != 0L && conn.peerId.isNotEmpty() && NativeSync.words(conn.native)) {
+            // It speaks a newer protocol after all (a drop was a network hiccup, or it was updated).
+            val older = oldProtocol[conn.peerId]
+            if (older != null && conn.native != 0L && NativeSync.protocol(conn.native) > older.protocol) {
                 oldProtocol.remove(conn.peerId)
             }
             val storeWords = words ?: return
@@ -539,9 +556,39 @@ class SyncNode(
         fun sendCatchUp(conn: Conn) {
             if (gate == 0L || conn.closed || !conn.ready || conn.native == 0L || conn.peerId.isEmpty()) return
             val text = NativeSync.catchUp(gate, utf8(conn.peerId))
-            if (text.isEmpty()) return
-            sendClip(conn, text)
-            wipe(text)
+            if (text.isNotEmpty()) {
+                sendClip(conn, text)
+                wipe(text)
+                return
+            }
+            if (imagesOn.get() && NativeSync.protocol(conn.native) >= PROTOCOL_IMAGES &&
+                NativeSync.catchUpImage(gate, utf8(conn.peerId))
+            ) {
+                sendImage(conn)
+            }
+        }
+
+        /** The image in the gate. */
+        fun sendImage(conn: Conn) {
+            if (conn.closed || !conn.ready || conn.native == 0L || !NativeSync.startImage(conn.native, gate)) return
+            pumpImage(conn)
+        }
+
+        /** As much as the socket takes; the rest when it is writable again. In between texts go out. */
+        fun pumpImage(conn: Conn) {
+            while (!conn.closed && conn.ready && (conn.pending?.remaining() ?: 0) < IMAGE_AHEAD &&
+                NativeSync.imagePending(conn.native)
+            ) {
+                conn.textAt = now()
+                handleOutput(conn, NativeSync.sendImagePart(conn.native))
+            }
+        }
+
+        /** Something newer was copied. */
+        fun dropImages() {
+            for (conn in conns) {
+                if (!conn.closed && conn.native != 0L) NativeSync.dropImages(conn.native)
+            }
         }
 
         fun sendClip(conn: Conn, text: ByteArray) {
@@ -677,6 +724,7 @@ class SyncNode(
                     3 -> {
                         val bytes = utf8(event.text)
                         if (gate != 0L && NativeSync.onRemote(gate, bytes)) {
+                            dropImages()
                             try {
                                 callbacks.onText(event.text)
                             } catch (_: Exception) {
@@ -730,6 +778,15 @@ class SyncNode(
                             if (received.changed) sendPendingToReady(conn)
                         }
                     }
+                    7 -> {  // 6 is a failure
+                        if (imagesOn.get() && gate != 0L && NativeSync.onRemoteImage(gate, event.data)) {
+                            dropImages()
+                            try {
+                                callbacks.onImage(event.data)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
                     else -> {
                         wipe(event.data)
                         dropConn(conn, true)
@@ -770,7 +827,7 @@ class SyncNode(
             pairing: Boolean,
             peerId: String,
             pairingId: Long,
-            protocol: Int = PROTOCOL_WORDS,
+            protocol: Int = PROTOCOL_IMAGES,
         ): Boolean {
             if (port !in 1..65535) return false
             val inet = try {
@@ -841,7 +898,7 @@ class SyncNode(
                     val remote = channel.remoteAddress as? InetSocketAddress
                     val address = remote?.address?.hostAddress ?: ""
                     val key = channel.register(sel, SelectionKey.OP_READ)
-                    val conn = Conn(channel, key, native, true, false, false, 0, "", address, 0, PROTOCOL_WORDS)
+                    val conn = Conn(channel, key, native, true, false, false, 0, "", address, 0, PROTOCOL_IMAGES)
                     key.attach(conn)
                     conns.add(conn)
                     startChannel(conn)
@@ -894,7 +951,7 @@ class SyncNode(
         }
 
         fun onWritable(conn: Conn) {
-            if (!flushSend(conn)) dropConn(conn, true)
+            if (flushSend(conn)) pumpImage(conn) else dropConn(conn, true)
         }
 
         fun compact() {
@@ -921,10 +978,12 @@ class SyncNode(
             }
             peer.delayConnect = false
             peer.retryAt = 0
-            val markedAt = oldProtocol[peer.id]
-            val stillOld = markedAt != null && SystemClock.elapsedRealtime() - markedAt < OLD_PROTOCOL_MS
-            if (markedAt != null && !stillOld) oldProtocol.remove(peer.id)  // try protocol 3 again
-            val protocol = if (stillOld) PROTOCOL_OLD else PROTOCOL_WORDS
+            var older = oldProtocol[peer.id]
+            if (older != null && SystemClock.elapsedRealtime() - older.at >= OLD_PROTOCOL_MS) {
+                oldProtocol.remove(peer.id)  // try the newest again
+                older = null
+            }
+            val protocol = older?.protocol ?: PROTOCOL_IMAGES
             if (!beginConnect(sel, peer.address, peer.port, false, peer.id, 0, protocol)) scheduleRetry(peer.id)
         }
 
@@ -937,10 +996,9 @@ class SyncNode(
                 is Command.Pair -> {
                     beginPairing(command.id)
                     pairingBusy.set(true)
-                    pairingRetriedOld = false
                     pairingAddress = command.address
                     pairingPort = command.port
-                    if (!beginConnect(sel, command.address, command.port, true, "", command.id, PROTOCOL_WORDS)) {
+                    if (!beginConnect(sel, command.address, command.port, true, "", command.id)) {
                         finishPairing(command.id, false)
                     }
                 }
@@ -1011,8 +1069,8 @@ class SyncNode(
                 }
                 is Command.Local -> {
                     val bytes = utf8(command.text)
-                    val missed = store.members().filter { !hasReady(it.id) }.joinToString("") { it.id }
-                    if (gate != 0L && NativeSync.onLocal(gate, bytes, command.sensitive, utf8(missed))) {
+                    if (gate != 0L && NativeSync.onLocal(gate, bytes, command.sensitive, away())) {
+                        dropImages()
                         for (conn in conns) {
                             if (conn.closed || !conn.ready || conn.native == 0L) continue
                             sendClip(conn, bytes)
@@ -1020,6 +1078,13 @@ class SyncNode(
                     }
                     wipe(bytes)
                 }
+                is Command.LocalImage -> {
+                    if (imagesOn.get() && gate != 0L && NativeSync.onLocalImage(gate, command.image, away())) {
+                        dropImages()
+                        for (conn in conns) sendImage(conn)
+                    }
+                }
+                Command.ImagesOff -> dropImages()
                 Command.WordsChanged -> sendPendingToReady(null)
                 is Command.SyncWords -> {
                     syncWords = command.enabled
@@ -1099,15 +1164,22 @@ class SyncNode(
 
     private class Output(val send: ByteArray, val events: List<Event>)
 
+    private class Older(val protocol: Int, val at: Long)
+
     companion object {
-        private const val PROTOCOL_WORDS = 3
+        private const val PROTOCOL_IMAGES = 4
         private const val PROTOCOL_OLD = 2
-        /** Members that dropped a protocol-3 connection silently, with the time; tried again later. */
-        private val oldProtocol = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        /**
+         * Members that dropped a connection silently: the protocol before that one, with the time.
+         * The newest is tried again later.
+         */
+        private val oldProtocol = java.util.concurrent.ConcurrentHashMap<String, Older>()
         private const val OLD_PROTOCOL_MS = 10 * 60 * 1000L
         private const val MAX_INCOMING = 16
         private const val MAX_INCOMING_NOT_READY = 4
         private const val MAX_PENDING = 2 * 1024 * 1024
+        /** Of an image, queued before the socket takes more. */
+        private const val IMAGE_AHEAD = 256 * 1024
         private const val MAX_STRANGERS = 64
         private const val CONNECT_HANDSHAKE_MS = 10000L
         private const val PAIR_HANDSHAKE_MS = 10000L

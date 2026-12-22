@@ -63,6 +63,7 @@ struct Event {
     Group,   // `data` is the list of a member, for Group::merge
     Words,   // `data` is a message for UserWords::receive (protocol 3 only)
     Failed,  // the channel is dead; close the connection
+    Image,   // `data` is a complete PNG or JPEG (protocol 4 only)
   };
   Kind kind = Kind::Failed;
   std::string text;
@@ -76,9 +77,10 @@ struct Output {
 };
 
 // One connection. After a failure it sends and reports nothing any more.
-// Protocol 3 adds the user's words. A device with protocol 3 still talks to one
-// with protocol 2: it accepts both, and when it opens a connection that the
-// other side drops before anything arrives, it tries again with 2.
+// Protocol 3 adds the user's words, 4 adds images. A device still talks to older
+// ones: it accepts all three, and when it opens a connection that the other side
+// drops before anything arrives, it tries again with the protocol before.
+inline constexpr int kProtocolImages = 4;
 inline constexpr int kProtocolWords = 3;
 inline constexpr int kProtocolOld = 2;
 
@@ -89,10 +91,10 @@ class Channel {
 
   // The device that opened the connection. Without `pair`, `peerId` must be a
   // paired device, and any other device that answers is refused.
-  // `protocol`: kProtocolWords, or kProtocolOld for a device that dropped it.
+  // `protocol`: kProtocolImages, or an older one for a device that dropped it.
   static Channel connect(Crypto& crypto, Self self, std::string peerId, KeyKind kind, KeyLookup keys,
-                         int protocol = kProtocolWords);
-  static Channel pair(Crypto& crypto, Self self, int protocol = kProtocolWords);
+                         int protocol = kProtocolImages);
+  static Channel pair(Crypto& crypto, Self self, int protocol = kProtocolImages);
   // The device that accepted it. Pairing requests fail unless `allowPairing`.
   static Channel accept(Crypto& crypto, Self self, KeyLookup keys, bool allowPairing);
 
@@ -107,10 +109,21 @@ class Channel {
   Output sendGroup(const Bytes& list);     // ignored unless ready and 1..kMaxText bytes
   Output sendWords(const Bytes& message);  // ignored unless ready, words() and 1..kMaxText bytes
 
+
+  // An image goes out in parts, so that other messages do not wait for it. While
+  // imagePending, call sendImagePart whenever there is room to send. A text that
+  // is sent or received ends an unfinished image: it is newer.
+  bool startImage(std::shared_ptr<const Bytes> image);  // false unless ready, images() and usableImage
+  bool imagePending() const;
+  Output sendImagePart();
+  void dropImages();  // unfinished ones in both directions: something newer was copied
+
   bool ready() const;
   bool failed() const;
-  // Both sides speak protocol 3 (known once ready).
+  // Both sides speak protocol 3 or later (known once ready).
   bool words() const;
+  bool images() const;  // the same for protocol 4
+  int protocol() const;  // 0 until ready
   // Nothing at all came from the other side yet (for the retry with protocol 2).
   bool silent() const;
 
@@ -132,12 +145,23 @@ class ClipboardGate {
   // `peer` was away, still the newest; send it. Only once, and only for the newest copy:
   // a newer copy here, a sensitive one or a text from another device cancels it.
   std::string catchUp(const std::string& peer);
+
+  // The same for images; text and images replace each other. An image must be usableImage.
+  bool onLocalImage(std::shared_ptr<const Bytes> image, std::vector<std::string> missed = {});
+  bool onRemoteImage(const Bytes& image);
+  bool catchUpImage(const std::string& peer);  // true: send localImage()
+  std::shared_ptr<const Bytes> localImage() const { return image_; }
+
   // A connection ended so soon after a text went to `peer` that nobody knows whether it
-  // arrived. If the newest text is a local copy, catchUp gives it to `peer` again.
+  // arrived. If the newest copy is a local one, `peer` gets it again.
   void lost(const std::string& peer);
 
  private:
+  bool takeMissed(const std::string& peer);
+
   std::string current_;  // what both clipboards hold, as far as known
+  std::shared_ptr<const Bytes> image_;  // or this image, copied here
+  std::size_t imageHash_ = 0;           // of image_ or of an image from another device; 0: a text
   bool local_ = false;   // current_ was copied here
   std::vector<std::string> missed_;  // members that have not got current_, a local copy
 };

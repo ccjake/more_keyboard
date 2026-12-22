@@ -41,6 +41,13 @@
             android:theme="@style/Setup"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- Images from other devices, for the app that pastes them. -->
+        <provider
+            android:name=".ClipImageProvider"
+            android:authorities="${applicationId}.clip"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <service
             android:name=".MoreKeyboardService"
             android:exported="true"

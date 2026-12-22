@@ -175,7 +175,7 @@ int main(int argc, char** argv) {
       RECT all{};
       GetClientRect(s, &all);
       std::vector<RECT> rows;
-      for (UINT id : {mk::win::kSetSync, mk::win::kSetSyncHint, mk::win::kSetWords, mk::win::kSetSelf, mk::win::kSetTray,
+      for (UINT id : {mk::win::kSetSync, mk::win::kSetSyncHint, mk::win::kSetImages, mk::win::kSetWords, mk::win::kSetSelf, mk::win::kSetTray,
                       mk::win::kSetEnglishPunct, mk::win::kSetLangLabel, mk::win::kSetLangZh, mk::win::kSetLangDe,
                       mk::win::kSetLangEn, mk::win::kSetGroupBox, mk::win::kSetAddBox, mk::win::kSetStatus,
                       mk::win::kSetAbout, mk::win::kSetUpdate, mk::win::kSetTitleInput, mk::win::kSetTitleSync,
@@ -242,6 +242,11 @@ int main(int argc, char** argv) {
     pump(app);
     check(SendDlgItemMessageW(s, mk::win::kSetSync, BM_GETCHECK, 0, 0) == BST_CHECKED, "sync box is on");
     check(enabled(s, mk::win::kSetWords) && enabled(s, mk::win::kSetAllow), "sync on: words and allow");
+    check(enabled(s, mk::win::kSetImages) && i.syncImagesOn && ticked(mk::win::kSetImages), "images are on at first");
+    click(mk::win::kSetImages, false);
+    check(!i.syncImagesOn && !i.readSyncImagesSetting() && !ticked(mk::win::kSetImages), "images switched off and stored");
+    click(mk::win::kSetImages, true);
+    check(i.syncImagesOn && i.readSyncImagesSetting(), "images switched on again");
     check(SendDlgItemMessageW(s, mk::win::kSetFound, LB_GETCOUNT, 0, 0) == 3, "found devices without this one");
     check(static_cast<std::size_t>(SendDlgItemMessageW(s, mk::win::kSetMembers, LB_GETCOUNT, 0, 0)) ==
               i.store->members().size(),

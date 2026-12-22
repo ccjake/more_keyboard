@@ -4,10 +4,13 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <dpapi.h>
+#include <objbase.h>
 
 #include "clipboard.h"
 #include "crypto_cng.h"
 #include "device_store.h"
+#include "image_codec.h"
+#include "mk/image_transfer.h"
 #include "sync_node.h"
 #include "word_store.h"
 
@@ -124,6 +127,7 @@ struct Side {
   std::unique_ptr<SyncNode> node;
   mutable std::mutex m;
   std::vector<std::string> texts;
+  std::vector<Bytes> images;
   std::map<std::uint64_t, std::string> codes;
   std::map<std::uint64_t, std::vector<bool>> ended;
   std::function<void()> onText;
@@ -137,6 +141,10 @@ struct Side {
       }
       if (onText) onText();
       else node->localText(t, false);  // as the clipboard does when something is written
+    };
+    cb.image = [this](Bytes image) {
+      std::lock_guard<std::mutex> l(m);
+      images.push_back(std::move(image));
     };
     cb.code = [this](std::uint64_t id, const std::string& code, const Device&) {
       std::lock_guard<std::mutex> l(m);
@@ -155,6 +163,14 @@ struct Side {
   std::size_t textCount() const {
     std::lock_guard<std::mutex> l(m);
     return texts.size();
+  }
+  std::size_t imageCount() const {
+    std::lock_guard<std::mutex> l(m);
+    return images.size();
+  }
+  bool lastImageIs(const Bytes& image) const {
+    std::lock_guard<std::mutex> l(m);
+    return !images.empty() && images.back() == image;
   }
   std::string lastText() const {
     std::lock_guard<std::mutex> l(m);
@@ -473,6 +489,94 @@ void nodes(mk::sync::Crypto& c) {
   check(!a.devices->key(b.id(), kind).empty() && a.devices->key(b.id(), kind) == b.devices->key(a.id(), kind), "same key");
 }
 
+Bytes picture(std::size_t size, std::uint8_t fill) {
+  Bytes out(size);
+  std::uint32_t r = fill;
+  for (auto& b : out) b = static_cast<std::uint8_t>((r = r * 1664525u + 1013904223u) >> 24);
+  const std::uint8_t head[] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+  std::copy(std::begin(head), std::end(head), out.begin());
+  return out;
+}
+
+void images(mk::sync::Crypto& c) {
+  auto share = [](const Bytes& b) { return std::make_shared<const Bytes>(b); };
+  Side a(c, L"ia"), b(c, L"ib");
+  check(a.start() && b.start(), "image nodes start");
+  if (!pair(a, b, true, true)) return;
+  check(waitFor([&] { return a.connectedTo(b) && b.connectedTo(a); }), "image nodes connect");
+  const Bytes big = picture(mk::sync::kMaxImage, 1);
+  const auto begin = std::chrono::steady_clock::now();
+  a.node->localImage(share(big));
+  check(waitFor([&] { return b.lastImageIs(big); }, 20000), "largest image");
+  std::cout << "10 MB on this computer: "
+            << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count() << " ms\n";
+  b.node->localImage(share(picture(500, 2)));
+  check(waitFor([&] { return a.lastImageIs(picture(500, 2)); }), "image in the other direction");
+  a.node->localImage(share(picture(500, 2)));  // as if the clipboard reported it
+  a.node->localImage(share(Bytes(100, 1)));
+  Sleep(200);
+  check(a.imageCount() == 1 && b.imageCount() == 1, "no echo, nothing that is not an image");
+  a.node->localImage(share(big));
+  a.node->localText("neuer", false);
+  check(waitFor([&] { return b.lastText() == "neuer"; }), "a text right after an image");
+  a.node->localText("zuletzt", false);
+  check(waitFor([&] { return b.lastText() == "zuletzt"; }), "and one more");
+  a.node->syncImages(false);
+  const std::size_t before = b.imageCount();
+  a.node->localImage(share(picture(600, 3)));
+  b.node->localImage(share(picture(600, 4)));
+  Sleep(300);
+  check(b.imageCount() == before && a.imageCount() == 1, "switched off: no image goes out or comes in");
+  a.node->syncImages(true);
+  // Copied while b is away.
+  b.node->stop();
+  check(waitFor([&] { return a.node->connected().empty(); }), "b is away");
+  a.node->localImage(share(picture(700000, 5)));
+  check(b.start(), "b starts again");
+  a.node->deviceFound(b.id(), "127.0.0.1", b.node->port());
+  b.node->deviceFound(a.id(), "127.0.0.1", a.node->port());
+  check(waitFor([&] { return b.lastImageIs(picture(700000, 5)); }, 8000), "a missed image arrives later");
+  a.node->stop();
+  b.node->stop();
+}
+
+Bytes makeDib(LONG w, LONG h) {
+  BITMAPINFOHEADER head{};
+  head.biSize = sizeof(head);
+  head.biWidth = w;
+  head.biHeight = h;
+  head.biPlanes = 1;
+  head.biBitCount = 32;
+  Bytes out(sizeof(head) + static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
+  CopyMemory(out.data(), &head, sizeof(head));
+  for (std::size_t i = sizeof(head); i < out.size(); ++i) out[i] = i % 4 == 3 ? 255 : static_cast<std::uint8_t>(i * 7);
+  return out;
+}
+
+void codec() {
+  const Bytes dib = makeDib(37, 21);
+  Bytes png, back, jpeg;
+  check(encodeDib(dib.data(), dib.size(), mk::sync::kMaxImage, png) && mk::sync::usableImage(png) && png[0] == 0x89, "DIB to PNG");
+  check(decodeToDib(png, back) && back.size() == dib.size() && std::equal(dib.begin() + 40, dib.end(), back.begin() + 40),
+        "PNG to the same DIB");
+  Bytes noise = makeDib(400, 300);
+  std::uint32_t r = 1;
+  for (std::size_t i = 40; i < noise.size(); ++i) noise[i] = static_cast<std::uint8_t>((r = r * 1664525u + 1013904223u) >> 24);
+  check(encodeDib(noise.data(), noise.size(), 340000, jpeg) && jpeg[0] == 0xFF, "JPEG when the PNG is too long");
+  // The same JPEG with EXIF data that says: turn right by 90 degrees.
+  const std::uint8_t exif[] = {0xFF, 0xE1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8,
+                               0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0};
+  jpeg.insert(jpeg.begin() + 2, std::begin(exif), std::end(exif));
+  BITMAPINFOHEADER head{};
+  const bool turned = decodeToDib(jpeg, back);
+  if (turned) CopyMemory(&head, back.data(), sizeof(head));
+  check(turned && head.biWidth == 300 && head.biHeight == 400, "a photo is turned as its EXIF data says");
+  for (std::size_t size : {std::size_t{0}, std::size_t{39}, std::size_t{40}}) {
+    check(!encodeDib(dib.data(), size, mk::sync::kMaxImage, png), "broken DIB");
+  }
+  check(!decodeToDib(picture(5000, 9), back) && !decodeToDib({}, back), "broken image");
+}
+
 bool hasWord(const WordStore& w, const std::string& text) {
   auto t = w.liveTexts();
   return std::find(t.begin(), t.end(), text) != t.end();
@@ -577,6 +681,54 @@ void clipboard() {
   check(pump(before + 2) && seen.back().text == "danach", "an older text is reported again after another one");
 }
 
+void copyDib(const Bytes& dib) {
+  HWND w = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+  if (OpenClipboard(w)) {
+    EmptyClipboard();
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, dib.size());
+    CopyMemory(GlobalLock(g), dib.data(), dib.size());
+    GlobalUnlock(g);
+    SetClipboardData(CF_DIB, g);
+    CloseClipboard();
+  }
+  DestroyWindow(w);
+}
+
+void clipboardImages() {
+  std::vector<ClipboardText> seen;
+  Clipboard c([&](const ClipboardText& t) { seen.push_back(t); });
+  auto pump = [&](std::size_t want) {
+    return waitFor([&] {
+      MSG m;
+      while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+      return seen.size() >= want;
+    }, 1000);
+  };
+  const Bytes dib = makeDib(20, 10);
+  copyDib(dib);
+  check(pump(1) && seen.back().image.empty() && seen.back().text.empty(), "images are not read at first");
+  c.readImages(true);
+  copyDib(dib);
+  check(pump(2) && seen.back().dib && seen.back().image == dib, "copied image is seen");
+  copyDib(dib);
+  pump(3);
+  check(seen.size() == 2, "the same image is reported once");
+  Bytes png, back;
+  check(encodeDib(dib.data(), dib.size(), mk::sync::kMaxImage, png) && decodeToDib(png, back), "convert");
+  check(c.writeImage(png, back), "image is written");
+  pump(3);
+  check(seen.size() == 2, "own image is not reported");
+  bool there = false;
+  if (OpenClipboard(nullptr)) {
+    HANDLE h = GetClipboardData(RegisterClipboardFormatW(L"PNG"));
+    there = h != nullptr && GlobalSize(h) == png.size() && GetClipboardData(CF_BITMAP) != nullptr;
+    CloseClipboard();
+  }
+  check(there, "PNG and bitmap are there");
+  copyAs(L"danach", nullptr, 0);
+  check(pump(3) && seen.back().text == "danach" && seen.back().image.empty(), "text after an image");
+}
+
 bool leaveUserClipboard() {
   HWINSTA own = GetProcessWindowStation();
   HWINSTA station = CreateWindowStationW(nullptr, 0, WINSTA_ALL_ACCESS, nullptr);
@@ -606,12 +758,18 @@ int main() {
   nodes(*crypto);
   update(*crypto);
   words(*crypto);
+  images(*crypto);
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  codec();
   sensitive();
-  if (separate) clipboard();
-  else std::cout << "SKIPPED clipboard tests: no window station of its own\n";
+  if (separate) {
+    clipboard();
+    clipboardImages();
+  } else std::cout << "SKIPPED clipboard tests: no window station of its own\n";
   WSACleanup();
   for (const wchar_t* name : {L"a", L"b", L"d", L"e", L"f", L"g", L"h", L"sub\\devices", L"wa", L"wb", L"wa.words",
-                              L"wb.words", L"wc.words", L"wc.words.damaged", L"wa.words.tmp", L"wb.words.tmp"}) {
+                              L"wb.words", L"wc.words", L"wc.words.damaged", L"wa.words.tmp", L"wb.words.tmp",
+                              L"ia", L"ib", L"ia.words", L"ib.words", L"ia.words.tmp", L"ib.words.tmp"}) {
     DeleteFileW(file(name).c_str());
   }
   RemoveDirectoryW((folder + L"\\sub").c_str());

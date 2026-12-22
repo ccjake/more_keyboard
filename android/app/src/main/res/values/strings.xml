@@ -92,6 +92,8 @@
     <string name="candidate_remove_cancel">取消</string>
     <string name="candidate_remove_ask">删除选词：%1$s</string>
     <string name="sync_enable">剪贴板同步</string>
+    <string name="sync_images">同步图片</string>
+    <string name="sync_images_note">复制的图片也会同步，最大 10 MB。能否粘贴取决于所用的应用。</string>
     <string name="sync_words">同步学到的词</string>
     <string name="sync_words_note">在设备组的设备之间同步学到的词和删除的选词。</string>
     <string name="sync_device_name">本机名称：%s</string>

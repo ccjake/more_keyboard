@@ -63,6 +63,7 @@ class SyncTest {
     private inner class Side(name: String) : SyncCallbacks {
         val store = DeviceStore(File(folder, name), "Gerät $name")
         val texts = CopyOnWriteArrayList<String>()
+        val images = CopyOnWriteArrayList<ByteArray>()
         val codes = ConcurrentHashMap<Long, String>()
         val ended = CopyOnWriteArrayList<Pair<Long, Boolean>>()
         var stopOnText = false
@@ -76,6 +77,7 @@ class SyncTest {
             texts += text
             if (stopOnText) node.stop() else node.localText(text, false)  // as the clipboard listener does
         }
+        override fun onImage(image: ByteArray) { images += image }
         override fun onCode(pairing: Long, code: String, peer: SyncDevice) { codes[pairing] = code }
         override fun onPairingEnded(pairing: Long, success: Boolean) { ended += pairing to success }
         override fun onDevicesChanged() = Unit
@@ -337,6 +339,56 @@ class SyncTest {
         assertTrue("Privatwort" !in b.words.liveTexts() && "VonB" !in a.words.liveTexts())
         a.node.syncWords(true)
         waitFor("on again") { "Privatwort" in b.words.liveTexts() && "VonB" in a.words.liveTexts() }
+    }
+
+    /** Not a real one: only the first bytes count on the way. */
+    private fun picture(size: Int, seed: Int) = java.util.Random(seed.toLong()).let { random ->
+        ByteArray(size).also {
+            random.nextBytes(it)
+            hex("89504e470d0a1a0a").copyInto(it)
+        }
+    }
+
+    @Test
+    fun images() {
+        val a = Side("a").start()
+        val b = Side("b").start()
+        pair(a, b)
+        waitConnected(a, b)
+        val big = picture(ClipImages.MAX_BYTES, 1)
+        val begin = SystemClock.elapsedRealtime()
+        a.node.localImage(big)
+        waitFor("largest image", 30000) { b.images.size == 1 }
+        android.util.Log.i("SyncTest", "10 MB in ${SystemClock.elapsedRealtime() - begin} ms")
+        assertArrayEquals(big, b.images[0])
+        b.node.localImage(picture(500, 2))
+        waitFor("image back") { a.images.size == 1 }
+        a.node.localImage(picture(500, 2))  // as if the clipboard reported it
+        a.node.localImage(ByteArray(100))
+        a.node.localImage(picture(ClipImages.MAX_BYTES + 1, 3))
+        SystemClock.sleep(300)
+        assertEquals("no echo, nothing unusable", 1, b.images.size)
+        a.node.localImage(big)
+        a.node.localText("neuer", false)
+        waitFor("a text right after an image") { b.texts.lastOrNull() == "neuer" }
+        a.node.localText("zuletzt", false)
+        waitFor("and one more") { b.texts.lastOrNull() == "zuletzt" }
+
+        a.node.syncImages(false)
+        val before = b.images.size
+        a.node.localImage(picture(600, 4))
+        b.node.localImage(picture(600, 5))
+        SystemClock.sleep(300)
+        assertEquals("switched off", listOf(1, before), listOf(a.images.size, b.images.size))
+        a.node.syncImages(true)
+
+        b.node.stop()
+        waitFor("loss") { a.node.connected().isEmpty() }
+        a.node.localImage(picture(700_000, 6))
+        b.start()
+        a.node.deviceFound(b.found())
+        b.node.deviceFound(a.found())
+        waitFor("a missed image arrives later") { b.images.lastOrNull().contentEquals(picture(700_000, 6)) }
     }
 
     @Test
@@ -690,6 +742,47 @@ class SyncTest {
                 instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it)
             }
 
+            // Images: a file of an app goes out, and one from the PC can be opened through its address.
+            fun bitmap(color: Int) = Bitmap.createBitmap(40, 30, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+            fun encoded(format: Bitmap.CompressFormat, color: Int) =
+                java.io.ByteArrayOutputStream().also { bitmap(color).compress(format, 100, it) }.toByteArray()
+            fun insert(type: String, data: ByteArray): Uri {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "mk_test_${SystemClock.elapsedRealtimeNanos()}")
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, type)
+                }
+                val uri = context.contentResolver
+                    .insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+                context.contentResolver.openOutputStream(uri)!!.use { it.write(data) }
+                return uri
+            }
+            val inserted = mutableListOf<Uri>()
+            try {
+                val png = encoded(Bitmap.CompressFormat.PNG, 0x7F00FF00)
+                inserted += insert("image/png", png)
+                main { clipboard.setPrimaryClip(ClipData.newUri(context.contentResolver, "", inserted.last())) }
+                waitFor("image at the peer") { peer.images.size == 1 }
+                assertArrayEquals("a PNG stays as it is", png, peer.images[0])
+                @Suppress("DEPRECATION")
+                inserted += insert("image/webp", encoded(Bitmap.CompressFormat.WEBP, 0xFF0000FF.toInt()))
+                main { clipboard.setPrimaryClip(ClipData.newUri(context.contentResolver, "", inserted.last())) }
+                waitFor("converted image at the peer") { peer.images.size == 2 }
+                assertNotNull(ClipImages.type(peer.images[1]))
+            } finally {
+                inserted.forEach { context.contentResolver.delete(it, null, null) }
+            }
+            for (format in listOf(Bitmap.CompressFormat.PNG, Bitmap.CompressFormat.JPEG)) {
+                val image = encoded(format, 0xFFFF0000.toInt())
+                peer.node.localImage(image)
+                val type = ClipImages.type(image)!!
+                waitFor("image on the clipboard") { main { clipboard.primaryClipDescription?.hasMimeType(type) } == true }
+                val uri = main { clipboard.primaryClip!!.getItemAt(0).uri }
+                assertEquals(type, context.contentResolver.getType(uri))
+                assertArrayEquals(image, context.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+            }
+            SystemClock.sleep(300)
+            assertEquals("no echo", 2, peer.images.size)
+
             main { ClipboardSync.enabled = false }
             waitFor("off") { peer.node.connected().isEmpty() }
             main { clipboard.setPrimaryClip(ClipData.newPlainText("", "aus")) }
@@ -723,6 +816,15 @@ class SyncTest {
         for (text in listOf("Grüße 你好 😀", "x".repeat(200_000))) {
             a.node.localText(text, false)
             waitFor("answer") { a.texts.lastOrNull() == "Windows: $text" }
+        }
+        // Images both ways: it answers with one byte more.
+        for (size in listOf(300_000, 2_000_000, 5_000_000, ClipImages.MAX_BYTES - 1)) {
+            val image = picture(size, size)
+            val begin = SystemClock.elapsedRealtime()
+            a.node.localImage(image)
+            waitFor("image from Windows", 60000) { a.images.lastOrNull()?.size == size + 1 }
+            android.util.Log.i("SyncTest", "$size bytes there and back in ${SystemClock.elapsedRealtime() - begin} ms")
+            assertArrayEquals(image + 0, a.images.last())
         }
         // Again, now with the stored key.
         a.node.stop()

@@ -26,6 +26,7 @@ namespace {
 constexpr int kMaxIncoming = 16;
 constexpr int kMaxIncomingNotReady = 4;
 constexpr std::size_t kMaxPending = 2u * 1024u * 1024u;
+constexpr std::size_t kImageAhead = 256 * 1024;  // of an image, queued before the socket takes more
 constexpr ULONGLONG kConnectHandshakeMs = 10000;
 constexpr ULONGLONG kPairHandshakeMs = 10000;
 constexpr ULONGLONG kCodeWaitMs = 120000;
@@ -93,7 +94,8 @@ std::string ipv4ToString(const in_addr& addr) {
 }  // namespace
 
 struct SyncNode::Impl {
-  enum class CmdType { AllowPairing, Pair, Answer, DeviceFound, Remove, Leave, LocalText, WordsChanged, SyncWords, Stop };
+  enum class CmdType { AllowPairing, Pair, Answer, DeviceFound, Remove, Leave, LocalText, LocalImage, WordsChanged,
+                       SyncWords, SyncImages, Stop };
 
   struct Command {
     CmdType type = CmdType::Stop;
@@ -102,6 +104,7 @@ struct SyncNode::Impl {
     std::uint16_t port = 0;
     std::string a;
     std::string b;
+    std::shared_ptr<const mk::sync::Bytes> image;
   };
 
   struct Conn {
@@ -122,11 +125,10 @@ struct SyncNode::Impl {
     mk::sync::Bytes out;
     std::size_t outAt = 0;
     ULONGLONG deadline = 0;
-    ULONGLONG textAt = 0;  // when the last clipboard text was sent
+    ULONGLONG textAt = 0;  // when the last clipboard text or part of an image was sent
     bool closing = false;
     bool closeLost = false;
-    int protocol = mk::sync::kProtocolWords;
-    bool pairingRetried = false;
+    int protocol = mk::sync::kProtocolImages;
   };
 
   struct Found {
@@ -150,8 +152,14 @@ struct SyncNode::Impl {
   SyncCallbacks callbacks;
   WordStore* words = nullptr;
   std::atomic<bool> syncWordsOn{true};
-  // Members that dropped a protocol-3 connection silently, with the time; tried again later.
-  std::map<std::string, ULONGLONG> oldProtocol;
+  std::atomic<bool> syncImagesOn{true};
+  // Members that dropped a connection silently: the protocol before that one, with the time.
+  // The newest is tried again later.
+  struct Older {
+    int protocol = 0;
+    ULONGLONG at = 0;
+  };
+  std::map<std::string, Older> oldProtocol;
 
   std::mutex cmdMu;
   std::vector<Command> cmds;
@@ -251,6 +259,14 @@ struct SyncNode::Impl {
     return false;
   }
 
+  std::vector<std::string> away() const {
+    std::vector<std::string> ids;
+    for (const auto& member : store.members()) {
+      if (!hasReady(member.id)) ids.push_back(member.id);
+    }
+    return ids;
+  }
+
   bool hasOutgoingAttempt(const std::string& id) const {
     for (const auto& conn : conns) {
       if (conn && !conn->closed && !conn->incoming && conn->peerId == id) return true;
@@ -307,16 +323,22 @@ struct SyncNode::Impl {
 
   int protocolFor(const std::string& id) {
     auto it = oldProtocol.find(id);
-    if (id.empty() || it == oldProtocol.end()) return mk::sync::kProtocolWords;
-    if (nowMs() - it->second >= kOldProtocolMs) {
-      oldProtocol.erase(it);  // try protocol 3 again
-      return mk::sync::kProtocolWords;
+    if (id.empty() || it == oldProtocol.end()) return mk::sync::kProtocolImages;
+    if (nowMs() - it->second.at >= kOldProtocolMs) {
+      oldProtocol.erase(it);
+      return mk::sync::kProtocolImages;
     }
-    return mk::sync::kProtocolOld;
+    return it->second.protocol;
   }
 
-  void rememberOldProtocol(const std::string& id) {
-    if (!id.empty()) oldProtocol[id] = nowMs();
+  void rememberOldProtocol(const std::string& id, int protocol) {
+    if (!id.empty()) oldProtocol[id] = Older{protocol, nowMs()};
+  }
+
+  // It speaks a newer one after all (a drop was a network hiccup, or it was updated).
+  void checkOldProtocol(const Conn& conn) {
+    auto it = oldProtocol.find(conn.peerId);
+    if (it != oldProtocol.end() && conn.channel && conn.channel->protocol() > it->second.protocol) oldProtocol.erase(it);
   }
 
   void forgetWords(const std::string& id) {
@@ -328,8 +350,6 @@ struct SyncNode::Impl {
   }
 
   void sendWordsTo(Conn& conn) {
-    // It speaks protocol 3 after all (a drop was a network hiccup, or it was updated).
-    if (conn.ready && conn.channel && conn.channel->words() && !conn.peerId.empty()) oldProtocol.erase(conn.peerId);
     if (words == nullptr || !syncWordsOn.load() || conn.closed || !conn.ready || !conn.channel) return;
     if (!conn.channel->words() || conn.peerId.empty()) return;
     std::optional<mk::sync::Bytes> pending;
@@ -353,6 +373,27 @@ struct SyncNode::Impl {
     handleOutput(conn, conn.channel->sendText(text));
   }
 
+  void sendImage(Conn& conn, const std::shared_ptr<const mk::sync::Bytes>& image) {
+    if (conn.closed || !conn.ready || !conn.channel || !conn.channel->startImage(image)) return;
+    pumpImage(conn);
+  }
+
+  // As much as the socket takes; the rest when it is writable again. In between texts go out.
+  void pumpImage(Conn& conn) {
+    while (!conn.closed && conn.ready && conn.channel && conn.channel->imagePending() &&
+           conn.out.size() - conn.outAt < kImageAhead) {
+      conn.textAt = nowMs();
+      handleOutput(conn, conn.channel->sendImagePart());
+    }
+  }
+
+  // Something newer was copied.
+  void dropImages() {
+    for (auto& slot : conns) {
+      if (slot && !slot->closed && slot->channel) slot->channel->dropImages();
+    }
+  }
+
   void dropConn(Conn& conn, bool lost) {
     if (conn.closed) return;
     if (conn.textAt != 0 && nowMs() - conn.textAt < kUnsureMs && isMember(conn.peerId)) gate.lost(conn.peerId);
@@ -364,21 +405,21 @@ struct SyncNode::Impl {
     const bool started = conn.started;
     const bool silent = conn.channel && conn.channel->silent();
     const bool pairing = conn.pairing;
-    const bool pairingRetried = conn.pairingRetried;
     const int protocol = conn.protocol;
     const std::string address = conn.address;
     const std::uint16_t port = conn.port;
     conn.closed = true;
     conn.ready = false;
     closeSocket(conn);
-    const bool silentDrop = outgoing && started && silent;
-    if (silentDrop && pairing && pairingId != 0 && !pairingRetried && protocol == mk::sync::kProtocolWords) {
-      if (beginConnect(address, port, true, {}, pairingId, mk::sync::kProtocolOld, true)) return;
+    // An older device closes at once. Silence until the end of the time says nothing about it.
+    const bool silentDrop = outgoing && started && silent && nowMs() < conn.deadline && protocol > mk::sync::kProtocolOld;
+    if (silentDrop && pairing && pairingId != 0) {
+      if (beginConnect(address, port, true, {}, pairingId, protocol - 1)) return;
       finishPairing(pairingId, false);
       if (wasReady) notifyDevices();
       return;
     }
-    if (silentDrop && !pairing) rememberOldProtocol(peerId);
+    if (silentDrop && !pairing) rememberOldProtocol(peerId, protocol - 1);
     if (pairingId != 0) finishPairing(pairingId, saved);
     if (wasReady) notifyDevices();
     if (lost && !peerId.empty() && isMember(peerId) && !hasReady(peerId)) scheduleRetry(peerId);
@@ -577,6 +618,7 @@ struct SyncNode::Impl {
           if (!conn.incoming && conn.port != 0) peer.port = conn.port;
           replaceOlderReady(conn);
           if (conn.pairingId != 0) finishPairing(conn.pairingId, conn.pairedSaved);
+          checkOldProtocol(conn);
           sendList(conn);
           sendWordsTo(conn);
           if (!conn.closed && conn.channel) {  // what was copied here while it was away
@@ -585,14 +627,28 @@ struct SyncNode::Impl {
               sendClip(conn, missed);
               wipeString(missed);
             }
+            if (syncImagesOn.load() && conn.channel && conn.channel->images() && gate.catchUpImage(conn.peerId)) {
+              sendImage(conn, gate.localImage());
+            }
           }
           notifyDevices();
           break;
         }
         case mk::sync::Event::Kind::Text: {
           if (gate.onRemote(event.text) && callbacks.text) {
+            dropImages();
             try {
               callbacks.text(event.text);
+            } catch (...) {
+            }
+          }
+          break;
+        }
+        case mk::sync::Event::Kind::Image: {
+          if (syncImagesOn.load() && gate.onRemoteImage(event.data) && callbacks.image) {
+            dropImages();
+            try {
+              callbacks.image(std::move(event.data));
             } catch (...) {
             }
           }
@@ -676,7 +732,7 @@ struct SyncNode::Impl {
 
   bool beginConnect(const std::string& address, std::uint16_t port, bool pairing,
                     const std::string& peerId, std::uint64_t pairingId,
-                    int protocol = mk::sync::kProtocolWords, bool pairingRetried = false) {
+                    int protocol = mk::sync::kProtocolImages) {
     in_addr addr{};
     if (!parseIpv4(address, addr) || port == 0) return false;
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -692,7 +748,6 @@ struct SyncNode::Impl {
     conn->address = address;
     conn->port = port;
     conn->protocol = protocol;
-    conn->pairingRetried = pairingRetried;
     conn->deadline = nowMs() + (pairing ? kPairHandshakeMs : kConnectHandshakeMs);
     if (!attachSocket(*conn)) {
       closeSocket(*conn);
@@ -818,6 +873,8 @@ struct SyncNode::Impl {
         dropConn(conn, conn.closeLost);
         return;
       }
+      pumpImage(conn);
+      if (conn.closed) return;
     }
     if ((ev.lNetworkEvents & FD_CLOSE) != 0) {
       onReadable(conn);
@@ -879,7 +936,7 @@ struct SyncNode::Impl {
         livePairing = cmd.pairing;
         livePairingEnded = false;
         pairingBusy.store(true);
-        if (!beginConnect(cmd.a, cmd.port, true, {}, cmd.pairing, mk::sync::kProtocolWords, false)) {
+        if (!beginConnect(cmd.a, cmd.port, true, {}, cmd.pairing)) {
           finishPairing(cmd.pairing, false);
         }
         break;
@@ -941,12 +998,22 @@ struct SyncNode::Impl {
         notifyDevices();
         break;
       }
-      case CmdType::LocalText: {
-        std::vector<std::string> missed;
-        for (const auto& member : store.members()) {
-          if (!hasReady(member.id)) missed.push_back(member.id);
+      case CmdType::LocalImage:
+        if (syncImagesOn.load() && gate.onLocalImage(std::move(cmd.image), away())) {
+          dropImages();
+          const auto image = gate.localImage();
+          for (auto& slot : conns) {
+            if (slot) sendImage(*slot, image);
+          }
         }
+        break;
+      case CmdType::SyncImages:
+        if (!cmd.flag) dropImages();
+        break;
+      case CmdType::LocalText: {
+        std::vector<std::string> missed = away();
         if (gate.onLocal(cmd.a, cmd.flag, std::move(missed))) {
+          dropImages();
           for (auto& slot : conns) {
             if (!slot || slot->closed || !slot->ready || !slot->channel) continue;
             sendClip(*slot, cmd.a);
@@ -1346,6 +1413,30 @@ void SyncNode::localText(const std::string& text, bool sensitive) {
     cmd.type = Impl::CmdType::LocalText;
     cmd.a = text;
     cmd.flag = sensitive;
+    impl_->post(std::move(cmd));
+  } catch (...) {
+  }
+}
+
+void SyncNode::localImage(std::shared_ptr<const mk::sync::Bytes> image) {
+  try {
+    if (!impl_ || !image || !impl_->running.load() || impl_->stopRequested.load()) return;
+    Impl::Command cmd;
+    cmd.type = Impl::CmdType::LocalImage;
+    cmd.image = std::move(image);
+    impl_->post(std::move(cmd));
+  } catch (...) {
+  }
+}
+
+void SyncNode::syncImages(bool enabled) {
+  try {
+    if (!impl_) return;
+    impl_->syncImagesOn.store(enabled);
+    if (!impl_->running.load() || impl_->stopRequested.load()) return;
+    Impl::Command cmd;
+    cmd.type = Impl::CmdType::SyncImages;
+    cmd.flag = enabled;
     impl_->post(std::move(cmd));
   } catch (...) {
   }

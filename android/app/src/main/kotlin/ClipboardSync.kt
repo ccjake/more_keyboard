@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import java.io.File
+import java.util.concurrent.Executors
 
 /** Process-wide clipboard sync. Main thread only. */
 object ClipboardSync {
@@ -31,6 +32,7 @@ object ClipboardSync {
     private const val PREFS = "sync"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_SYNC_WORDS = "sync_words"
+    private const val KEY_SYNC_IMAGES = "sync_images"
     private const val MAX_TEXT = 256 * 1024
     private const val FORGET_MS = 5 * 60 * 1000L
     private const val REFRESH_MS = 60_000L
@@ -51,6 +53,11 @@ object ClipboardSync {
     private var watching = false
     private var lastRefresh = 0L
     private var lastClip: String? = null
+    private var lastImage: String? = null  // the same for an image: its address and time
+    private var copies = 0L  // counts what was copied here or arrived
+    private val imageWork by lazy {
+        Executors.newSingleThreadExecutor { Thread(it, "clip-images").apply { isDaemon = true } }
+    }
     private var pairing: Pairing? = null
     private var lastResult: Boolean? = null
     private var started = false
@@ -109,6 +116,17 @@ object ClipboardSync {
             val context = app ?: return
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SYNC_WORDS, value).apply()
             node?.syncWords(value)
+        }
+
+    var syncImages: Boolean
+        get() {
+            val context = app ?: return true
+            return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SYNC_IMAGES, true)
+        }
+        set(value) {
+            val context = app ?: return
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SYNC_IMAGES, value).apply()
+            node?.syncImages(value)
         }
 
     val selfName: String
@@ -219,6 +237,10 @@ object ClipboardSync {
                 later { writeClip(text) }
             }
 
+            override fun onImage(image: ByteArray) {
+                later { writeImage(image) }
+            }
+
             override fun onCode(pairing: Long, code: String, peer: SyncDevice) {
                 later { pairingCode(pairing, code, peer) }
             }
@@ -239,6 +261,7 @@ object ClipboardSync {
             return
         }
         syncNode.syncWords(syncWords)
+        syncNode.syncImages(syncImages)
         val disc = Discovery(context) { device ->
             onFound(device)
         }
@@ -297,6 +320,8 @@ object ClipboardSync {
         watching = false
         clipboard = null
         lastClip = null
+        lastImage = null
+        copies++
     }
 
     private fun startNetwork(context: Context) {
@@ -331,8 +356,11 @@ object ClipboardSync {
         } ?: return
         val plain = desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)
         val html = desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
-        if (!plain && !html) return
         val sensitive = isSensitive(desc)
+        if (!plain && !html) {
+            if (desc.hasMimeType("image/*")) onImageCopied(clip, desc, sensitive)
+            return
+        }
         val text = if (sensitive) {
             ""
         } else {
@@ -346,7 +374,51 @@ object ClipboardSync {
         // text again while a newer one from another device is on its way to the clipboard.
         if (!sensitive && text == lastClip) return
         lastClip = if (sensitive) null else text
+        lastImage = null
+        copies++
         node?.localText(text, sensitive)
+    }
+
+    private fun onImageCopied(clip: ClipData, desc: ClipDescription, sensitive: Boolean) {
+        val context = app ?: return
+        if (sensitive) {
+            lastClip = null
+            lastImage = null
+            copies++
+            node?.localText("", true)
+            return
+        }
+        if (!syncImages || clip.itemCount <= 0) return
+        val uri = clip.getItemAt(0)?.uri ?: return
+        if (ClipImages.isOwn(context, uri)) return
+        val seen = "$uri ${desc.timestamp}"
+        if (seen == lastImage) return
+        lastImage = seen
+        lastClip = null
+        val copy = ++copies
+        val from = node
+        imageWork.execute {
+            val image = ClipImages.read(context.contentResolver, uri) ?: return@execute
+            main.post { if (copy == copies && node === from) from?.localImage(image) }
+        }
+    }
+
+    private fun writeImage(image: ByteArray) {
+        if (!started) return
+        val context = app ?: return
+        val copy = ++copies
+        imageWork.execute {
+            val clip = ClipImages.store(context, image) ?: return@execute
+            main.post {
+                if (copy != copies || !started) return@post  // something newer was copied meanwhile
+                lastClip = null
+                lastImage = null
+                try {
+                    clipboard?.setPrimaryClip(clip)
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     private fun clipText(clip: ClipData): String? {
@@ -366,6 +438,8 @@ object ClipboardSync {
         if (!started) return
         val manager = clipboard ?: return
         lastClip = text
+        lastImage = null
+        copies++
         try {
             manager.setPrimaryClip(ClipData.newPlainText("more_keyboard", text))
         } catch (_: Exception) {

@@ -1,9 +1,11 @@
 #include "mk/sync.h"
 
+#include "mk/image_transfer.h"
 #include "sync_util.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -28,6 +30,7 @@ constexpr std::uint8_t kTypeConfirm = 5;
 constexpr std::uint8_t kTypeText = 6;
 constexpr std::uint8_t kTypeGroup = 7;
 constexpr std::uint8_t kTypeWords = 8;
+constexpr std::uint8_t kTypeImage = 9;
 constexpr std::uint8_t kModeConnectOld = 0;
 constexpr std::uint8_t kModePair = 1;
 constexpr std::uint8_t kModeConnectIdentity = 2;
@@ -45,6 +48,14 @@ bool equalConst(const Bytes& a, const Bytes& b) {
 
 bool usableText(std::string_view text) {
   return !text.empty() && text.size() <= kMaxText && validUtf8(text);
+}
+
+bool knownProtocol(int protocol) { return protocol >= kProtocolOld && protocol <= kProtocolImages; }
+
+std::size_t hashOf(const Bytes& data) {
+  const std::string_view view(reinterpret_cast<const char*>(data.data()), data.size());
+  const std::size_t hash = std::hash<std::string_view>{}(view);
+  return hash == 0 ? 1 : hash;
 }
 
 void appendU32(Bytes& out, std::uint32_t v) {
@@ -186,6 +197,8 @@ struct Channel::Impl {
   Bytes sendKey;
   Bytes recvKey;
   Bytes codeBlock;
+  ImageSender imageOut;
+  ImageReceiver imageIn;
 
   Impl(Crypto& c, Role r, Mode m, KeyKind kind, Self s, std::string pid, KeyLookup k, bool allow,
        int proto)
@@ -221,6 +234,8 @@ struct Channel::Impl {
     wipeBytes(recvKey);
     wipeBytes(codeBlock);
     wipeBytes(inbuf);
+    imageOut.cancel();
+    imageIn.reset();
   }
 
   Output fail(Output out) {
@@ -451,10 +466,7 @@ struct Channel::Impl {
     if (!take(body, i, 4, p)) return false;
     if (p[0] != 'M' || p[1] != 'K' || p[2] != 'S' || p[3] != 'Y') return false;
     if (!take(body, i, 1, p)) return false;
-    if (p[0] != static_cast<std::uint8_t>(kProtocolOld) &&
-        p[0] != static_cast<std::uint8_t>(kProtocolWords)) {
-      return false;
-    }
+    if (!knownProtocol(p[0])) return false;
     protocol = p[0];
     if (!take(body, i, 1, p)) return false;
     if (p[0] == kModeConnectOld || p[0] == kModeConnectIdentity) {
@@ -609,6 +621,8 @@ struct Channel::Impl {
     }
     Event e;
     e.kind = Event::Kind::Text;
+    imageOut.cancel();
+    imageIn.reset();
     e.text = std::move(text);
     out.events.push_back(std::move(e));
     return true;
@@ -630,7 +644,7 @@ struct Channel::Impl {
   }
 
   bool handleWords(const Bytes& header, const Bytes& body, Output& out) {
-    if (!ready || phase != Phase::Ready || protocol != kProtocolWords) return false;
+    if (!ready || phase != Phase::Ready || protocol < kProtocolWords) return false;
     Bytes plain;
     if (!openSealed(header, body, plain)) return false;
     if (plain.empty() || plain.size() > kMaxText) {
@@ -642,6 +656,18 @@ struct Channel::Impl {
     e.data = std::move(plain);
     out.events.push_back(std::move(e));
     return true;
+  }
+
+  bool handleImage(const Bytes& header, const Bytes& body, Output& out) {
+    if (!ready || phase != Phase::Ready || protocol < kProtocolImages) return false;
+    Bytes plain;
+    if (!openSealed(header, body, plain)) return false;
+    Event e;
+    e.kind = Event::Kind::Image;
+    const ImageReceiver::Result result = imageIn.take(plain, e.data);
+    wipeBytes(plain);
+    if (result == ImageReceiver::Result::Done) out.events.push_back(std::move(e));
+    return result != ImageReceiver::Result::Bad;
   }
 
   bool handleFrame(std::uint8_t type, const Bytes& header, const Bytes& body, Output& out) {
@@ -668,6 +694,8 @@ struct Channel::Impl {
         return handleGroup(header, body, out);
       case kTypeWords:
         return handleWords(header, body, out);
+      case kTypeImage:
+        return handleImage(header, body, out);
       default:
         return false;
     }
@@ -682,7 +710,7 @@ struct Channel::Impl {
       return fail(std::move(out));
     }
     if (role == Role::Initiator) {
-      if (protocol != kProtocolOld && protocol != kProtocolWords) return fail(std::move(out));
+      if (!knownProtocol(protocol)) return fail(std::move(out));
       if (mode == Mode::Connect) {
         if (keyKind != KeyKind::Old && keyKind != KeyKind::Identity) return fail(std::move(out));
         if (!validId(peerId) || peerId == self.device.id) return fail(std::move(out));
@@ -779,12 +807,24 @@ struct Channel::Impl {
     Output out;
     if (failed || !ready) return out;
     if (!usableText(text)) return out;
+    imageOut.cancel();
+    imageIn.reset();
     Bytes plain(text.begin(), text.end());
     if (!sealFrame(kTypeText, plain, out.send)) {
       wipeBytes(plain);
       return fail(std::move(out));
     }
     wipeBytes(plain);
+    return out;
+  }
+
+  Output sendImagePart() {
+    Output out;
+    if (failed || !ready || !imageOut.active()) return out;
+    Bytes part = imageOut.next();
+    const bool sealed = sealFrame(kTypeImage, part, out.send);
+    wipeBytes(part);
+    if (!sealed) return fail(std::move(out));
     return out;
   }
 
@@ -798,7 +838,7 @@ struct Channel::Impl {
 
   Output sendWords(const Bytes& message) {
     Output out;
-    if (failed || !ready || protocol != kProtocolWords) return out;
+    if (failed || !ready || protocol < kProtocolWords) return out;
     if (message.empty() || message.size() > kMaxText) return out;
     if (!sealFrame(kTypeWords, message, out.send)) return fail(std::move(out));
     return out;
@@ -909,13 +949,42 @@ Output Channel::sendWords(const Bytes& message) {
   }
 }
 
+Output Channel::sendImagePart() {
+  if (!impl_) return {};
+  try {
+    return impl_->sendImagePart();
+  } catch (...) {
+    try {
+      return impl_->fail({});
+    } catch (...) {
+      return {};
+    }
+  }
+}
+
+bool Channel::startImage(std::shared_ptr<const Bytes> image) {
+  return images() && impl_->imageOut.start(std::move(image));
+}
+
+bool Channel::imagePending() const { return images() && impl_->imageOut.active(); }
+
+void Channel::dropImages() {
+  if (!impl_) return;
+  impl_->imageOut.cancel();
+  impl_->imageIn.reset();
+}
+
 bool Channel::ready() const { return impl_ && impl_->ready && !impl_->failed; }
 
 bool Channel::failed() const { return impl_ && impl_->failed; }
 
 bool Channel::words() const {
-  return impl_ && impl_->ready && !impl_->failed && impl_->protocol == kProtocolWords;
+  return protocol() >= kProtocolWords;
 }
+
+bool Channel::images() const { return protocol() >= kProtocolImages; }
+
+int Channel::protocol() const { return impl_ && impl_->ready && !impl_->failed ? impl_->protocol : 0; }
 
 bool Channel::silent() const { return impl_ && !impl_->receivedAny; }
 
@@ -923,12 +992,16 @@ bool ClipboardGate::onLocal(std::string_view text, bool sensitive, std::vector<s
   try {
     if (sensitive) {
       current_.clear();
+      image_.reset();
+      imageHash_ = 0;
       local_ = false;
       missed_.clear();
       return false;
     }
     if (!usableText(text) || text == current_) return false;
     current_.assign(text.begin(), text.end());
+    image_.reset();
+    imageHash_ = 0;
     local_ = true;
     missed_ = std::move(missed);
     return true;
@@ -942,6 +1015,8 @@ bool ClipboardGate::onRemote(std::string_view text) {
   try {
     if (!usableText(text) || text == current_) return false;
     current_.assign(text.begin(), text.end());
+    image_.reset();
+    imageHash_ = 0;
     local_ = false;
     missed_.clear();
     return true;
@@ -952,19 +1027,55 @@ bool ClipboardGate::onRemote(std::string_view text) {
 
 std::string ClipboardGate::catchUp(const std::string& peer) {
   try {
-    for (auto it = missed_.begin(); it != missed_.end(); ++it) {
-      if (*it != peer) continue;
-      missed_.erase(it);
-      return current_;
-    }
+    if (!current_.empty() && takeMissed(peer)) return current_;
   } catch (...) {
   }
   return {};
 }
 
+bool ClipboardGate::onLocalImage(std::shared_ptr<const Bytes> image, std::vector<std::string> missed) {
+  try {
+    if (!image || !usableImage(*image)) return false;
+    const std::size_t hash = hashOf(*image);
+    if (hash == imageHash_) return false;
+    current_.clear();
+    image_ = std::move(image);
+    imageHash_ = hash;
+    local_ = true;
+    missed_ = std::move(missed);
+    return true;
+  } catch (...) {
+    missed_.clear();
+    return false;
+  }
+}
+
+bool ClipboardGate::onRemoteImage(const Bytes& image) {
+  if (!usableImage(image)) return false;
+  const std::size_t hash = hashOf(image);
+  if (hash == imageHash_) return false;
+  current_.clear();
+  image_.reset();
+  imageHash_ = hash;
+  local_ = false;
+  missed_.clear();
+  return true;
+}
+
+bool ClipboardGate::catchUpImage(const std::string& peer) { return image_ && takeMissed(peer); }
+
+bool ClipboardGate::takeMissed(const std::string& peer) {
+  for (auto it = missed_.begin(); it != missed_.end(); ++it) {
+    if (*it != peer) continue;
+    missed_.erase(it);
+    return true;
+  }
+  return false;
+}
+
 void ClipboardGate::lost(const std::string& peer) {
   try {
-    if (!local_ || current_.empty() || peer.empty()) return;
+    if (!local_ || (current_.empty() && !image_) || peer.empty()) return;
     for (const auto& id : missed_) {
       if (id == peer) return;
     }

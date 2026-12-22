@@ -1,11 +1,14 @@
 #include "crypto_cng.h"
 #include "mk/group.h"
+#include "mk/image_transfer.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <deque>
 #include <iostream>
+#include <iterator>
 #include <map>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -769,6 +772,97 @@ void groupsAgree(Crypto& c) {
 
 }  // namespace
 
+Bytes picture(std::size_t size, std::uint8_t fill = 7) {
+  Bytes out(size, fill);
+  const std::uint8_t head[] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+  std::copy(std::begin(head), std::end(head), out.begin());
+  return out;
+}
+
+void imageParts() {
+  using Result = ImageReceiver::Result;
+  const auto image = std::make_shared<const Bytes>(picture(kImagePart * 3 + 17));
+  ImageSender s;
+  ImageReceiver r;
+  Bytes got;
+  int parts = 0;
+  Result last = Result::More;
+  check(s.start(image), "image starts");
+  while (s.active()) {
+    last = r.take(s.next(), got);
+    ++parts;
+  }
+  check(parts == 4 && last == Result::Done && got == *image && s.next().empty(), "image in parts");
+  s.start(image);
+  r.take(s.next(), got);
+  s.start(std::make_shared<const Bytes>(picture(100)));
+  check(r.take(s.next(), got) == Result::Done && got == picture(100), "a new image replaces an unfinished one");
+  s.start(image);
+  r.take(s.next(), got);
+  r.reset();
+  check(r.take(s.next(), got) == Result::More, "parts left over are skipped");
+  for (const Bytes& bad : {Bytes{}, Bytes{2, 1}, Bytes{0, 0, 0, 0, 2, 1, 2, 3}, Bytes{0, 0xFF, 0, 0, 0, 1},
+                           Bytes{0, 0, 0, 0, 3, 1, 2, 3}, Bytes{0, 0, 0, 0, 0, 1}}) {
+    check(r.take(bad, got) == Result::Bad, "broken part");
+  }
+  check(!usableImage(raw("GIF89a")) && !usableImage({}) && !usableImage(picture(kMaxImage + 1)) &&
+            usableImage(picture(kMaxImage)) && usableImage({0xFF, 0xD8, 0xFF, 0xE0}), "usable images");
+}
+
+void images(Crypto& c, const Bytes& key) {
+  End a(Channel::connect(c, me(kA, "PC"), kB, kId, store({{kB, key}})));
+  End b(Channel::accept(c, me(kB, "Phone"), store({{kA, key}}), false));
+  Link l{a, b};
+  b.take(b.ch.start());
+  const auto big = std::make_shared<const Bytes>(picture(1000000));
+  check(!a.ch.startImage(big), "no image before the connection is ready");
+  l.toB = a.take(a.ch.start());
+  l.run();
+  check(a.ch.images() && b.ch.images() && !a.ch.imagePending(), "both know images");
+  auto part = [&] {
+    l.toB = a.take(a.ch.sendImagePart());
+    l.run();
+  };
+  check(a.ch.startImage(big), "image is accepted");
+  part();
+  l.toB = a.take(a.ch.sendWords(Bytes{1}));
+  l.run();
+  check(b.count(Kind::Words) == 1 && b.count(Kind::Image) == 0, "words do not wait for an image");
+  while (a.ch.imagePending()) part();
+  check(b.count(Kind::Image) == 1 && b.find(Kind::Image)->data == *big, "image arrives");
+  b.events.clear();
+  a.ch.startImage(big);
+  part();
+  l.toB = a.take(a.ch.sendText("neuer"));
+  l.run();
+  check(!a.ch.imagePending() && b.count(Kind::Text) == 1 && a.ch.sendImagePart().send.empty(), "a newer text ends the image");
+  a.ch.startImage(big);
+  part();
+  b.ch.dropImages();
+  while (a.ch.imagePending()) part();
+  check(b.count(Kind::Image) == 0 && !b.ch.failed(), "an image that is not wanted any more is skipped");
+  check(!a.ch.startImage(std::make_shared<const Bytes>(raw("text"))) && !a.ch.startImage(nullptr), "not an image");
+}
+
+void imageGate() {
+  auto share = [](Bytes b) { return std::make_shared<const Bytes>(std::move(b)); };
+  ClipboardGate g;
+  check(g.onLocalImage(share(picture(20))) && !g.onLocalImage(share(picture(20))), "the same image is sent once");
+  check(g.onRemoteImage(picture(30)) && !g.onLocalImage(share(picture(30))) && !g.onRemoteImage(picture(30)),
+        "a received image is not sent back");
+  check(!g.localImage(), "a received image is not kept");
+  check(g.onLocal("text", false) && g.onRemoteImage(picture(30)) && g.onLocal("text", false), "text and images replace each other");
+  check(g.onLocalImage(share(picture(20)), {"p", "q"}) && g.catchUp("p").empty() && g.catchUpImage("p") &&
+            !g.catchUpImage("p") && *g.localImage() == picture(20), "p gets a missed image once");
+  check(g.onLocal("neuer", false, {"p"}) && !g.catchUpImage("p") && !g.catchUpImage("q") && g.catchUp("p") == "neuer",
+        "a newer text replaces the image");
+  g.onLocalImage(share(picture(21)));
+  g.lost("p");
+  check(g.catchUpImage("p"), "an image that may be lost is sent again");
+  g.lost("p");
+  check(!g.onLocal("geheim", true) && !g.catchUpImage("p") && !g.localImage(), "nothing after a sensitive copy");
+}
+
 void protocols(Crypto& c, const Bytes& key) {
   // Both new: words go both ways.
   for (bool pairFirst : {false, true}) {
@@ -785,7 +879,7 @@ void protocols(Crypto& c, const Bytes& key) {
       l.toA = b.take(b.ch.confirm(true));
       l.run();
     }
-    check(a.ch.ready() && b.ch.ready() && a.ch.words() && b.ch.words(), "protocol 3 on both sides");
+    check(a.ch.ready() && b.ch.ready() && a.ch.words() && b.ch.words(), "the newest protocol on both sides");
     const Bytes words(70000, 0x42);
     l.toB = a.take(a.ch.sendWords(words));
     l.toA = b.take(b.ch.sendWords(Bytes{1, 2, 3}));
@@ -821,6 +915,17 @@ void protocols(Crypto& c, const Bytes& key) {
     l.run();
     check(b.count(Kind::Text) == 1 && a.count(Kind::Group) == 1, "text and list with protocol 2");
   }
+  {  // A device that knows only words.
+    End a(Channel::connect(c, me(kA, "PC"), kB, kId, store({{kB, key}}), kProtocolWords));
+    End b(Channel::accept(c, me(kB, "Phone"), store({{kA, key}}), false));
+    Link l{a, b};
+    b.take(b.ch.start());
+    l.toB = a.take(a.ch.start());
+    l.run();
+    check(a.ch.words() && b.ch.words() && !a.ch.images() && !b.ch.images() && a.ch.protocol() == 3, "protocol 3 on both sides");
+    check(!b.ch.startImage(std::make_shared<const Bytes>(picture(50))) && b.ch.sendImagePart().send.empty() && !b.ch.failed(),
+          "no images with protocol 3");
+  }
   Channel bad = Channel::connect(c, me(kA, "A"), kB, kId, store({{kB, key}}), 7);
   Output o = bad.start();
   check(bad.failed() && o.send.empty(), "unknown protocol is refused");
@@ -842,6 +947,9 @@ int main() {
   byHand(c, key);
   garbage(c, key);
   protocols(c, key);
+  imageParts();
+  images(c, key);
+  imageGate();
   gate();
   groupBasics(c);
   groupOldFormat(c);

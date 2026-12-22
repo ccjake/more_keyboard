@@ -10,6 +10,8 @@ data class FoundDevice(val device: SyncDevice, val address: String, val port: In
 interface SyncCallbacks {
     /** Put it on the clipboard. */
     fun onText(text: String)
+    /** The same for a PNG or JPEG. */
+    fun onImage(image: ByteArray)
     /** Show the code; the user compares it with the other screen, then [SyncNode.answer]. */
     fun onCode(pairing: Long, code: String, peer: SyncDevice)
     /** Exactly once for every pairing that [SyncNode.pair] or [onCode] reported. */

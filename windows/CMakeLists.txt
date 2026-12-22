@@ -53,9 +53,11 @@ endforeach()
 
 add_library(mk_sync_win STATIC
   sync/crypto_cng.cpp sync/device_store.cpp sync/clipboard.cpp sync/sync_node.cpp
+  sync/image_codec.cpp
   sync/discovery.cpp sync/word_store.cpp)
 target_include_directories(mk_sync_win PUBLIC sync)
-target_link_libraries(mk_sync_win PUBLIC mk_core PRIVATE bcrypt crypt32 ws2_32 user32)
+target_link_libraries(mk_sync_win PUBLIC mk_core PRIVATE bcrypt crypt32 ws2_32 user32
+  windowscodecs ole32 oleaut32 propsys)
 
 add_executable(mk_sync_test tests/sync_test.cpp)
 target_link_libraries(mk_sync_test PRIVATE mk_sync_win)
@@ -64,7 +66,7 @@ set_tests_properties(sync PROPERTIES TIMEOUT 60)
 
 # Uses 127.0.0.1 only and a clipboard of its own.
 add_executable(mk_node_test tests/node_test.cpp)
-target_link_libraries(mk_node_test PRIVATE mk_sync_win user32 ws2_32)
+target_link_libraries(mk_node_test PRIVATE mk_sync_win user32 ws2_32 ole32)
 add_test(NAME node COMMAND mk_node_test)
 set_tests_properties(node PROPERTIES TIMEOUT 120)
 

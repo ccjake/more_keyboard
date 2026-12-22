@@ -4,6 +4,7 @@
 #include <ws2ipdef.h>
 #include <iphlpapi.h>
 #include <windows.h>
+#include <objbase.h>
 #include <shellapi.h>
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -14,18 +15,22 @@
 #include "crypto_cng.h"
 #include "device_store.h"
 #include "discovery.h"
+#include "image_codec.h"
+#include "mk/image_transfer.h"
 #include "mk/sync.h"
 #include "sync_node.h"
 #include "update.h"
 #include "word_store.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -37,6 +42,7 @@
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "uxtheme.lib")
+#pragma comment(lib, "ole32.lib")
 // Buttons in the style of the system.
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' \
 version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -56,6 +62,7 @@ constexpr UINT kMsgPairEnd = WM_APP + 5;
 constexpr UINT kMsgDevices = WM_APP + 6;
 constexpr UINT kMsgNet = WM_APP + 7;
 constexpr UINT kMsgUpdate = WM_APP + 8;
+constexpr UINT kMsgImage = WM_APP + 9;
 constexpr UINT kTimerRefresh = 1;
 constexpr UINT kTimerNet = 2;
 constexpr UINT kTimerSettings = 3;
@@ -64,6 +71,7 @@ constexpr UINT kIdAllow = 101;
 constexpr UINT kIdLeave = 102;
 constexpr UINT kIdSyncWords = 103;
 constexpr UINT kIdSettings = 104;
+constexpr UINT kIdSyncImages = 105;
 constexpr UINT kIdPairBase = 200;
 constexpr UINT kIdUnpairBase = 400;
 constexpr UINT kPairSame = 501;
@@ -93,6 +101,7 @@ constexpr UINT kSetUpdate = 721;        // button: look for a new version, downl
 constexpr UINT kSetTitleInput = 722;    // static: titles of the cards
 constexpr UINT kSetTitleSync = 723;
 constexpr UINT kSetTitleDevices = 724;
+constexpr UINT kSetImages = 725;        // checkbox: images on the clipboard too
 constexpr int kCardRadius = 8;
 constexpr int kButtonRadius = 6;
 constexpr DWORD kSettingsRefreshMs = 3000;
@@ -168,6 +177,20 @@ struct TextMsg {
   ~TextMsg() { wipeString(text); }
 };
 
+// An image on its way between the clipboard and the node.
+struct ImageMsg {
+  enum class Step {
+    Encode,  // copied here: becomes `image`
+    Encoded,
+    Decode,  // arrived as `image`: becomes `dib` too
+    Decoded,
+  };
+  Step step = Step::Encode;
+  std::uint64_t copy = 0;  // Impl::copies when it started; anything copied later is newer
+  mk::sync::Bytes image;
+  mk::sync::Bytes dib;
+};
+
 struct CodeMsg {
   std::uint64_t pairing = 0;
   std::string code;
@@ -185,6 +208,59 @@ bool postOwned(HWND hwnd, UINT msg, void* payload) {
   }
   return false;
 }
+
+// Converts images away from the window's thread: a large one takes half a second.
+class ImageWorker {
+ public:
+  explicit ImageWorker(HWND target) : target_(target), thread_([this] { run(); }) {}
+  ~ImageWorker() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stop_ = true;
+    }
+    wake_.notify_one();
+    thread_.join();
+  }
+  void add(std::unique_ptr<ImageMsg> job) {  // replaces one that waits: it is older
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      job_ = std::move(job);
+    }
+    wake_.notify_one();
+  }
+
+ private:
+  void run() {
+    const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    for (;;) {
+      std::unique_ptr<ImageMsg> job;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        wake_.wait(lock, [this] { return stop_ || job_; });
+        if (stop_) break;
+        job = std::move(job_);
+      }
+      bool ok = false;
+      if (job->step == ImageMsg::Step::Encode) {
+        ok = job->dib.empty() || encodeDib(job->dib.data(), job->dib.size(), mk::sync::kMaxImage, job->image);
+        job->dib = {};
+        job->step = ImageMsg::Step::Encoded;
+      } else if (job->step == ImageMsg::Step::Decode) {
+        ok = decodeToDib(job->image, job->dib);
+        job->step = ImageMsg::Step::Decoded;
+      }
+      if (ok && postOwned(target_, kMsgImage, job.get())) job.release();
+    }
+    if (com) CoUninitialize();
+  }
+
+  HWND target_;
+  std::mutex mutex_;
+  std::condition_variable wake_;
+  std::unique_ptr<ImageMsg> job_;
+  bool stop_ = false;
+  std::thread thread_;  // last: it uses the others
+};
 
 HICON appIcon() {
   HICON icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
@@ -310,6 +386,7 @@ struct SyncApp::Impl {
   std::atomic<bool> englishPunctOn{false};
   bool syncOn = false;
   bool syncWordsOn = true;
+  bool syncImagesOn = true;
   bool classRegistered = false;
   bool pairClassRegistered = false;
   bool settingsClassRegistered = false;
@@ -321,6 +398,8 @@ struct SyncApp::Impl {
   std::unique_ptr<SyncNode> node;
   std::unique_ptr<Discovery> discovery;
   std::unique_ptr<Clipboard> clipboard;
+  std::unique_ptr<ImageWorker> imageWorker;
+  std::uint64_t copies = 0;  // counts what was copied here or arrived
 
   enum class UpdateStep { Check, Busy, Download, Install };
   std::unique_ptr<Updater> updater;
@@ -414,6 +493,14 @@ struct SyncApp::Impl {
 
   void writeSyncWordsSetting(bool on) const {
     WritePrivateProfileStringW(L"more_keyboard", L"sync_words", on ? L"1" : L"0", settingsPath.c_str());
+  }
+
+  bool readSyncImagesSetting() const {
+    return GetPrivateProfileIntW(L"more_keyboard", L"sync_images", 1, settingsPath.c_str()) != 0;
+  }
+
+  void writeSyncImagesSetting(bool on) const {
+    WritePrivateProfileStringW(L"more_keyboard", L"sync_images", on ? L"1" : L"0", settingsPath.c_str());
   }
 
   HWND dialogOwner() const {
@@ -639,6 +726,7 @@ struct SyncApp::Impl {
       }
     }
     clipboard.reset();
+    imageWorker.reset();
     if (discovery) {
       discovery->stop();
       discovery.reset();
@@ -687,6 +775,12 @@ struct SyncApp::Impl {
       }
       if (!postOwned(self->hwnd, kMsgText, msg)) delete msg;
     };
+    cb.image = [self](mk::sync::Bytes image) {
+      auto msg = std::make_unique<ImageMsg>();
+      msg->step = ImageMsg::Step::Decode;
+      msg->image = std::move(image);
+      if (postOwned(self->hwnd, kMsgImage, msg.get())) msg.release();
+    };
     cb.code = [self](std::uint64_t pairing, const std::string& code, const mk::sync::Device& peer) {
       auto* msg = new (std::nothrow) CodeMsg;
       if (msg == nullptr) return;
@@ -711,6 +805,8 @@ struct SyncApp::Impl {
     node = std::make_unique<SyncNode>(*crypto, *store, std::move(cb), words);
     syncWordsOn = readSyncWordsSetting();
     node->syncWords(syncWordsOn);
+    syncImagesOn = readSyncImagesSetting();
+    node->syncImages(syncImagesOn);
     if (words) {
       Impl* app = this;
       words->setListener([app] {
@@ -739,8 +835,16 @@ struct SyncApp::Impl {
     }
     clipboard = std::make_unique<Clipboard>([self](const ClipboardText& clip) {
       if (!self->node) return;
-      self->node->localText(clip.text, clip.sensitive);
+      ++self->copies;
+      if (clip.image.empty()) {
+        self->node->localText(clip.text, clip.sensitive);
+        return;
+      }
+      auto job = std::make_unique<ImageMsg>();
+      (clip.dib ? job->dib : job->image) = clip.image;
+      self->convert(std::move(job));
     });
+    clipboard->readImages(syncImagesOn);
     if (!clipboard->ok()) {
       failStart(L"无法启动同步：剪贴板不可用");
       return false;
@@ -750,6 +854,27 @@ struct SyncApp::Impl {
     lastRefresh = GetTickCount64();
     refreshSettings();
     return true;
+  }
+
+  void convert(std::unique_ptr<ImageMsg> job) {
+    job->copy = copies;
+    if (!imageWorker) imageWorker = std::make_unique<ImageWorker>(hwnd);
+    imageWorker->add(std::move(job));
+  }
+
+  void onImage(std::unique_ptr<ImageMsg> msg) {
+    if (!node || !clipboard || !syncImagesOn) return;
+    if (msg->step == ImageMsg::Step::Decode) {
+      ++copies;
+      convert(std::move(msg));
+      return;
+    }
+    if (msg->copy != copies) return;  // something newer was copied meanwhile
+    if (msg->step == ImageMsg::Step::Encoded) {
+      node->localImage(std::make_shared<const mk::sync::Bytes>(std::move(msg->image)));
+    } else if (msg->step == ImageMsg::Step::Decoded) {
+      clipboard->writeImage(msg->image, msg->dib);
+    }
   }
 
   void requestRefresh(bool force) {
@@ -800,6 +925,8 @@ struct SyncApp::Impl {
     AppendMenuW(menu,
                 MF_STRING | (syncWordsOn ? MF_CHECKED : MF_UNCHECKED) | (syncOn ? 0 : MF_GRAYED), kIdSyncWords,
                 L"同步学到的词");
+    AppendMenuW(menu, MF_STRING | (syncImagesOn ? MF_CHECKED : MF_UNCHECKED) | (syncOn ? 0 : MF_GRAYED), kIdSyncImages,
+                L"同步图片");
 
     HMENU pairMenu = CreatePopupMenu();
     menuFound.clear();
@@ -884,6 +1011,14 @@ struct SyncApp::Impl {
     node->syncWords(syncWordsOn);
   }
 
+  void setSyncImages(bool on) {
+    if (!syncOn || !node) return;
+    syncImagesOn = on;
+    writeSyncImagesSetting(on);
+    node->syncImages(on);
+    if (clipboard) clipboard->readImages(on);
+  }
+
   void allowJoin() {
     if (!syncOn || !node) return;
     node->allowPairing(true);
@@ -918,6 +1053,11 @@ struct SyncApp::Impl {
     }
     if (cmd == kIdSyncWords) {
       setSyncWords(!syncWordsOn);
+      refreshSettings();
+      return;
+    }
+    if (cmd == kIdSyncImages) {
+      setSyncImages(!syncImagesOn);
       refreshSettings();
       return;
     }
@@ -962,7 +1102,7 @@ struct SyncApp::Impl {
     settingsFont = makeUiFont(9, settingsDpi);
     titleFont = makeUiFont(9, settingsDpi, FW_SEMIBOLD);
     const int w = scale(520, settingsDpi);
-    const int h = scale(592, settingsDpi);
+    const int h = scale(632, settingsDpi);
     RECT rc{0, 0, w, h};
     AdjustWindowRectExForDpi(&rc, static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_STYLE)), FALSE,
                              static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_EXSTYLE)), settingsDpi);
@@ -1012,31 +1152,33 @@ struct SyncApp::Impl {
     move(kSetTray, 28, 118, 464, 32);
 
     move(kSetTitleSync, 20, 164, 200, 18);
-    cards.push_back(rect(16, 186, 504, 280));
+    cards.push_back(rect(16, 186, 504, 320));
     move(kSetSync, 28, 191, 464, 28);
     move(kSetSyncHint, 28, 219, 400, 18);
     line(240);
-    move(kSetWords, 28, 244, 464, 32);
+    move(kSetImages, 28, 244, 464, 32);
+    line(280);
+    move(kSetWords, 28, 284, 464, 32);
 
-    move(kSetTitleDevices, 20, 290, 160, 18);
-    move(kSetSelf, 200, 290, 300, 18);
-    cards.push_back(rect(16, 312, 504, 508));
-    move(kSetGroupBox, 28, 320, 220, 18);
-    move(kSetAddBox, 272, 320, 220, 18);
-    frames.push_back(rect(28, 342, 248, 424));
-    frames.push_back(rect(272, 342, 492, 424));
-    move(kSetMembers, 32, 346, 212, 74);
-    move(kSetFound, 276, 346, 212, 74);
-    move(kSetRemove, 28, 432, 106, 28);
-    move(kSetLeave, 142, 432, 106, 28);
-    move(kSetPair, 272, 432, 76, 28);
-    move(kSetAllow, 356, 432, 136, 28);
-    move(kSetHint, 28, 466, 464, 32);
+    move(kSetTitleDevices, 20, 330, 160, 18);
+    move(kSetSelf, 200, 330, 300, 18);
+    cards.push_back(rect(16, 352, 504, 548));
+    move(kSetGroupBox, 28, 360, 220, 18);
+    move(kSetAddBox, 272, 360, 220, 18);
+    frames.push_back(rect(28, 382, 248, 464));
+    frames.push_back(rect(272, 382, 492, 464));
+    move(kSetMembers, 32, 386, 212, 74);
+    move(kSetFound, 276, 386, 212, 74);
+    move(kSetRemove, 28, 472, 106, 28);
+    move(kSetLeave, 142, 472, 106, 28);
+    move(kSetPair, 272, 472, 76, 28);
+    move(kSetAllow, 356, 472, 136, 28);
+    move(kSetHint, 28, 506, 464, 32);
 
-    cards.push_back(rect(16, 518, 504, 558));
-    move(kSetAbout, 28, 529, 330, 18);
-    move(kSetUpdate, 372, 524, 120, 28);
-    move(kSetStatus, 20, 566, 480, 18);
+    cards.push_back(rect(16, 558, 504, 598));
+    move(kSetAbout, 28, 569, 330, 18);
+    move(kSetUpdate, 372, 564, 120, 28);
+    move(kSetStatus, 20, 606, 480, 18);
     for (UINT id : {kSetMembers, kSetFound}) {
       SendDlgItemMessageW(settingsHwnd, static_cast<int>(id), LB_SETITEMHEIGHT, 0, px(24));
     }
@@ -1070,6 +1212,7 @@ struct SyncApp::Impl {
     if (settingsHwnd == nullptr) return;
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetSync), syncOn ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetWords), syncWordsOn ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(settingsHwnd, static_cast<int>(kSetImages), syncImagesOn ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetTray), trayOn ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetEnglishPunct),
                    englishPunctOn.load() ? BST_CHECKED : BST_UNCHECKED);
@@ -1077,6 +1220,7 @@ struct SyncApp::Impl {
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetLangDe), languagesOn.german ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetLangEn), languagesOn.english ? BST_CHECKED : BST_UNCHECKED);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetWords)), syncOn ? TRUE : FALSE);
+    EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetImages)), syncOn ? TRUE : FALSE);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetAllow)), syncOn ? TRUE : FALSE);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetFound)), syncOn ? TRUE : FALSE);
     EnableWindow(GetDlgItem(settingsHwnd, static_cast<int>(kSetMembers)), syncOn ? TRUE : FALSE);
@@ -1140,7 +1284,7 @@ struct SyncApp::Impl {
     }
     settingsHwnd = CreateWindowExW(WS_EX_APPWINDOW, kSettingsClass, L"more_keyboard 设置",
                                    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN, CW_USEDEFAULT,
-                                   CW_USEDEFAULT, 520, 592, nullptr, nullptr, GetModuleHandleW(nullptr), this);
+                                   CW_USEDEFAULT, 520, 632, nullptr, nullptr, GetModuleHandleW(nullptr), this);
     if (settingsHwnd == nullptr) return;
     HICON icon = appIcon();
     if (icon != nullptr) {
@@ -1158,7 +1302,8 @@ struct SyncApp::Impl {
     makeButton(L"在任务栏右下角显示图标", kSetTray, Look::Switch);
     makeChild(L"STATIC", L"同步", label, kSetTitleSync);
     makeButton(L"剪贴板同步", kSetSync, Look::Switch);
-    makeChild(L"STATIC", L"同一 Wi-Fi 下，设备组里的设备互相同步复制的文字。", label, kSetSyncHint);
+    makeChild(L"STATIC", L"同一 Wi-Fi 下，设备组里的设备互相同步复制的内容。", label, kSetSyncHint);
+    makeButton(L"同步图片（最大 10 MB）", kSetImages, Look::Switch);
     makeButton(L"同步学到的词", kSetWords, Look::Switch);
     makeChild(L"STATIC", L"设备", label, kSetTitleDevices);
     makeChild(L"STATIC", L"", SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS, kSetSelf);
@@ -1292,6 +1437,11 @@ struct SyncApp::Impl {
         return;
       }
       setLanguages(next);
+      refreshSettings();
+      return;
+    }
+    if (id == kSetImages && code == BN_CLICKED) {
+      setSyncImages(SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetImages), BM_GETCHECK, 0, 0) == BST_CHECKED);
       refreshSettings();
       return;
     }
@@ -1483,6 +1633,7 @@ struct SyncApp::Impl {
       else if (msg.message == kMsgCode) delete reinterpret_cast<CodeMsg*>(msg.lParam);
       else if (msg.message == kMsgPairEnd) delete reinterpret_cast<PairEndMsg*>(msg.lParam);
     }
+    while (PeekMessageW(&msg, hwnd, kMsgImage, kMsgImage, PM_REMOVE)) delete reinterpret_cast<ImageMsg*>(msg.lParam);
   }
 
   static LRESULT CALLBACK pairProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -1644,7 +1795,15 @@ struct SyncApp::Impl {
         }
         case kMsgText: {
           std::unique_ptr<TextMsg> owned(reinterpret_cast<TextMsg*>(lParam));
-          if (owned && impl->clipboard) impl->clipboard->write(owned->text);
+          if (owned && impl->clipboard) {
+            ++impl->copies;
+            impl->clipboard->write(owned->text);
+          }
+          return 0;
+        }
+        case kMsgImage: {
+          std::unique_ptr<ImageMsg> owned(reinterpret_cast<ImageMsg*>(lParam));
+          if (owned) impl->onImage(std::move(owned));
           return 0;
         }
         case kMsgCode: {
@@ -1707,6 +1866,7 @@ SyncApp::SyncApp(std::wstring folder, WordStore* words, std::function<void(const
     impl_->words = words;
     impl_->onLanguages = std::move(onLanguages);
     impl_->syncWordsOn = impl_->readSyncWordsSetting();
+    impl_->syncImagesOn = impl_->readSyncImagesSetting();
     impl_->englishPunctOn.store(impl_->readEnglishPunctSetting());
     impl_->languagesOn = impl_->readLanguagesSetting();
     if (impl_->onLanguages) impl_->onLanguages(impl_->languagesOn);
@@ -1799,6 +1959,7 @@ SyncApp::~SyncApp() {
       }
     }
     impl_->clipboard.reset();
+    impl_->imageWorker.reset();
     if (impl_->discovery) {
       impl_->discovery->stop();
       impl_->discovery.reset();

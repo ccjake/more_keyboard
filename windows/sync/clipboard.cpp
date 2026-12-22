@@ -1,10 +1,14 @@
 #include "clipboard.h"
 
+#include "mk/image_transfer.h"
 #include "mk/sync.h"
 
 #include <windows.h>
 
+#include <cstdint>
+#include <functional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace mk::win {
@@ -90,6 +94,52 @@ bool utf8ToWide(const std::string& text, std::wstring& out) {
   return true;
 }
 
+constexpr wchar_t kPng[] = L"PNG";  // browsers, Office and screenshot tools know this name
+constexpr std::size_t kMaxDib = 256u * 1024u * 1024u;
+
+std::size_t hashOf(const mk::sync::Bytes& data) {
+  return std::hash<std::string_view>{}(std::string_view(reinterpret_cast<const char*>(data.data()), data.size()));
+}
+
+bool readBytes(UINT format, std::size_t limit, mk::sync::Bytes& out) {
+  out.clear();
+  if (format == 0 || IsClipboardFormatAvailable(format) == FALSE) return false;
+  HANDLE data = GetClipboardData(format);
+  if (data == nullptr) return false;
+  const SIZE_T size = GlobalSize(data);
+  if (size == 0 || size > limit) return false;
+  const auto* locked = static_cast<const std::uint8_t*>(GlobalLock(data));
+  if (locked == nullptr) return false;
+  try {
+    out.assign(locked, locked + size);
+  } catch (...) {
+    GlobalUnlock(data);
+    throw;
+  }
+  GlobalUnlock(data);
+  return true;
+}
+
+// The PNG keeps transparency; every program that copies an image has a DIB, if only from the system.
+void readImage(ClipboardText& out) {
+  if (readBytes(formatId(kPng), mk::sync::kMaxImage, out.image) && mk::sync::usableImage(out.image)) return;
+  out.image.clear();
+  out.dib = readBytes(CF_DIB, kMaxDib, out.image);
+}
+
+HGLOBAL globalCopy(const mk::sync::Bytes& data) {
+  HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, data.size());
+  if (mem == nullptr) return nullptr;
+  void* locked = GlobalLock(mem);
+  if (locked == nullptr) {
+    GlobalFree(mem);
+    return nullptr;
+  }
+  CopyMemory(locked, data.data(), data.size());
+  GlobalUnlock(mem);
+  return mem;
+}
+
 bool readUnicodeText(std::string& out) {
   out.clear();
   HANDLE data = GetClipboardData(CF_UNICODETEXT);
@@ -135,6 +185,8 @@ struct Clipboard::Impl {
   HWND hwnd = nullptr;
   DWORD ownSeq = 0;
   std::string last;  // text of the last report or write
+  std::size_t lastImage = 0;  // the same for an image: its hash
+  bool images = false;
   bool watching = false;
   bool classRegistered = false;
 
@@ -155,6 +207,7 @@ struct Clipboard::Impl {
       } else {
         result.sensitive = false;
         readUnicodeText(result.text);
+        if (images && result.text.empty() && IsClipboardFormatAvailable(CF_UNICODETEXT) == FALSE) readImage(result);
       }
     } catch (...) {
       CloseClipboard();
@@ -169,6 +222,9 @@ struct Clipboard::Impl {
       wipeUtf8(result.text);
       return;
     }
+    const std::size_t image = result.image.empty() ? 0 : hashOf(result.image);
+    if (image != 0 && image == lastImage) return;
+    lastImage = image;
     wipeUtf8(last);
 
     try {
@@ -303,6 +359,41 @@ bool Clipboard::write(const std::string& text) {
     if (ok) {
       impl_->ownSeq = GetClipboardSequenceNumber();
       impl_->last = text;
+      impl_->lastImage = 0;
+    }
+    return ok;
+  } catch (...) {
+    return false;
+  }
+}
+
+void Clipboard::readImages(bool enabled) {
+  if (impl_) impl_->images = enabled;
+}
+
+bool Clipboard::writeImage(const mk::sync::Bytes& image, const mk::sync::Bytes& dib) {
+  try {
+    if (!impl_ || impl_->hwnd == nullptr || image.empty() || dib.empty()) return false;
+    const bool png = image[0] == 0x89;
+    HGLOBAL first = png ? globalCopy(image) : nullptr;
+    HGLOBAL second = globalCopy(dib);
+    bool ok = false;
+    if (second != nullptr && openClipboardRetry(impl_->hwnd)) {
+      if (EmptyClipboard() != FALSE) {
+        if (first != nullptr && SetClipboardData(formatId(kPng), first) != nullptr) first = nullptr;  // owned by the system
+        if (SetClipboardData(CF_DIB, second) != nullptr) {
+          second = nullptr;
+          ok = true;
+        }
+      }
+      CloseClipboard();
+    }
+    if (first != nullptr) GlobalFree(first);
+    if (second != nullptr) GlobalFree(second);
+    if (ok) {
+      impl_->ownSeq = GetClipboardSequenceNumber();
+      wipeUtf8(impl_->last);
+      impl_->lastImage = hashOf(png ? image : dib);
     }
     return ok;
   } catch (...) {

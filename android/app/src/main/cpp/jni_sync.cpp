@@ -90,6 +90,15 @@ mk::sync::ClipboardGate* findGate(jlong handle) {
   return it->second.get();
 }
 
+// missed: the device ids (32 characters each) one after the other.
+std::vector<std::string> splitIds(JNIEnv* env, jbyteArray missed) {
+  std::string joined;
+  if (missed != nullptr && !fromJavaBytes(env, missed, joined)) joined.clear();
+  std::vector<std::string> ids;
+  for (std::size_t at = 0; at + 32 <= joined.size(); at += 32) ids.push_back(joined.substr(at, 32));
+  return ids;
+}
+
 mk::sync::Channel::KeyLookup makeLookup(jobject keys) {
   return [keys](const std::string& deviceId, mk::sync::KeyKind kind) -> mk::sync::Bytes {
     mk::sync::Bytes out;
@@ -180,9 +189,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_NativeSync
     }
     ChannelHolder holder;
     holder.keys = global;
-    const int proto = protocol == mk::sync::kProtocolOld ? mk::sync::kProtocolOld : mk::sync::kProtocolWords;
     holder.channel = std::make_unique<mk::sync::Channel>(
-        mk::sync::Channel::connect(jniCrypto(), self, peer, keyKind, makeLookup(global), proto));
+        mk::sync::Channel::connect(jniCrypto(), self, peer, keyKind, makeLookup(global), protocol));
     wipeSelf(self);
     std::lock_guard<std::mutex> lock(g_mutex);
     const jlong handle = nextHandle();
@@ -202,8 +210,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_NativeSync
       return 0;
     }
     ChannelHolder holder;
-    const int proto = protocol == mk::sync::kProtocolOld ? mk::sync::kProtocolOld : mk::sync::kProtocolWords;
-    holder.channel = std::make_unique<mk::sync::Channel>(mk::sync::Channel::pair(jniCrypto(), self, proto));
+    holder.channel = std::make_unique<mk::sync::Channel>(mk::sync::Channel::pair(jniCrypto(), self, protocol));
     wipeSelf(self);
     std::lock_guard<std::mutex> lock(g_mutex);
     const jlong handle = nextHandle();
@@ -360,6 +367,62 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Nativ
   }
 }
 
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_startImage(JNIEnv*, jclass,
+                                                                                             jlong channel, jlong gate) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ChannelHolder* holder = findChannel(channel);
+    mk::sync::ClipboardGate* from = findGate(gate);
+    if (holder == nullptr || !holder->channel || from == nullptr) return JNI_FALSE;
+    return holder->channel->startImage(from->localImage()) ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_imagePending(JNIEnv*, jclass,
+                                                                                               jlong channel) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ChannelHolder* holder = findChannel(channel);
+    return holder != nullptr && holder->channel && holder->channel->imagePending() ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_sendImagePart(JNIEnv* env, jclass,
+                                                                                                  jlong channel) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ChannelHolder* holder = findChannel(channel);
+    if (holder == nullptr || !holder->channel) return emptyOutput(env);
+    mk::sync::Output output = holder->channel->sendImagePart();
+    return outputBytes(env, output);
+  } catch (...) {
+    return emptyOutput(env);
+  }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_dropImages(JNIEnv*, jclass, jlong channel) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ChannelHolder* holder = findChannel(channel);
+    if (holder != nullptr && holder->channel) holder->channel->dropImages();
+  } catch (...) {
+  }
+}
+
+extern "C" JNIEXPORT jint JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_protocol(JNIEnv*, jclass, jlong channel) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ChannelHolder* holder = findChannel(channel);
+    return holder != nullptr && holder->channel ? holder->channel->protocol() : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
 extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_words(JNIEnv*, jclass,
                                                                                         jlong channel) {
   try {
@@ -418,11 +481,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeS
   try {
     std::string plain;
     if (!fromJavaBytes(env, text, plain)) return JNI_FALSE;
-    // missed: the device ids (32 characters each) one after the other.
-    std::string joined;
-    if (missed != nullptr && !fromJavaBytes(env, missed, joined)) joined.clear();
-    std::vector<std::string> ids;
-    for (std::size_t at = 0; at + 32 <= joined.size(); at += 32) ids.push_back(joined.substr(at, 32));
+    std::vector<std::string> ids = splitIds(env, missed);
     std::lock_guard<std::mutex> lock(g_mutex);
     mk::sync::ClipboardGate* holder = findGate(gate);
     const bool send = holder != nullptr && holder->onLocal(plain, sensitive == JNI_TRUE, std::move(ids));
@@ -481,6 +540,47 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_
     mk::sync::ClipboardGate* holder = findGate(gate);
     if (holder != nullptr) holder->lost(id);
   } catch (...) {
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_onLocalImage(
+    JNIEnv* env, jclass, jlong gate, jbyteArray image, jbyteArray missed) {
+  try {
+    mk::sync::Bytes bytes;
+    if (!fromJavaBytes(env, image, bytes)) return JNI_FALSE;
+    const auto shared = std::make_shared<const mk::sync::Bytes>(std::move(bytes));
+    std::vector<std::string> ids = splitIds(env, missed);
+    std::lock_guard<std::mutex> lock(g_mutex);
+    mk::sync::ClipboardGate* holder = findGate(gate);
+    return holder != nullptr && holder->onLocalImage(shared, std::move(ids)) ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_onRemoteImage(
+    JNIEnv* env, jclass, jlong gate, jbyteArray image) {
+  try {
+    mk::sync::Bytes bytes;
+    if (!fromJavaBytes(env, image, bytes)) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    mk::sync::ClipboardGate* holder = findGate(gate);
+    return holder != nullptr && holder->onRemoteImage(bytes) ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeSync_catchUpImage(
+    JNIEnv* env, jclass, jlong gate, jbyteArray peer) {
+  try {
+    std::string id;
+    if (!fromJavaBytes(env, peer, id)) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    mk::sync::ClipboardGate* holder = findGate(gate);
+    return holder != nullptr && holder->catchUpImage(id) ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
   }
 }
 
