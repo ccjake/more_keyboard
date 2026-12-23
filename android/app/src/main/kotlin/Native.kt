@@ -43,6 +43,18 @@ internal object Native {
 
     external fun choose(session: Long, index: Int): ByteArray?
 
+    /**
+     * While nothing is composed: the phrases whose whole code ends [before], the text before the
+     * cursor with the digit just typed. Separated by line feeds; the next key ends them.
+     */
+    external fun suggest(session: Long, before: ByteArray): ByteArray
+
+    /** Like [choose], for one of [suggest]. */
+    external fun takeSuggestion(session: Long, index: Int): ByteArray?
+
+    /** What `deleteBefore` of the last key or choice has to find before the cursor; empty: spaces. */
+    external fun deleteText(session: Long): ByteArray
+
     external fun finish(session: Long): ByteArray?
 
     external fun reset(session: Long)

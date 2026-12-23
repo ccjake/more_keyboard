@@ -54,15 +54,15 @@ class UserWords {
   // Leaves the phrases alone.
   bool forgetLearned(std::uint64_t nowMs);
 
-  // Phrases: text the user put on a code of letters. Typing exactly that code offers it
+  // Phrases: text the user put on a code of letters and digits. Typing exactly that code offers it
   // first, whichever languages are on. A candidate the user put first is one too.
   struct Phrase {
     std::string code;  // folded, see phraseCode
     std::string text;
     std::size_t consumed = 0;  // bytes of the input it replaces; 0: all
   };
-  // In lower case. Empty if it cannot be a code: letters (also äöüß), digits and apostrophes after
-  // the first. Devices from before digits store and pass on such a phrase, but do not offer it.
+  // In lower case. Empty if it cannot be a code: letters (also äöüß), digits and, after the first,
+  // apostrophes. Devices from before digits (v0.20.1; as the first: v0.21.0) store and pass on such a phrase, but do not offer it.
   static std::string phraseCode(std::string_view typed);
   static bool validPhraseText(std::string_view text);
   // Phrases travel as words with a code that starts with '=', which older devices store and

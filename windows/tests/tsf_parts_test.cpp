@@ -226,6 +226,19 @@ void settingsButton(const std::string& folder) {
   CandidateViewModel word = notice;
   word.notice = false;
   check(ln.size.cx > 0 && ln.size.cx < layoutCandidates(dc, word, 144, 4000).size.cx, "a notice has no number");
+  for (const bool dark : {false, true}) {
+    CandidateViewModel tab{{L"上海市", L"Hauptstr. 5"}, 2, false, false, true};
+    tab.tab = true;
+    const CandidateLayout lt = layoutCandidates(dc, tab, 144, 4000);
+    check(lt.items.size() == 2 && lt.items[0].right <= lt.items[1].left && lt.items[1].right <= lt.settings.left, "items with the Tab key");
+    HBITMAP b = CreateCompatibleBitmap(screen, lt.size.cx, lt.size.cy);
+    HGDIOBJ old = SelectObject(dc, b);
+    drawCandidates(dc, tab, lt, 144, dark);
+    GdiFlush();
+    SelectObject(dc, old);
+    if (!folder.empty()) saveBitmap(folder + (dark ? "/bar_tab_dark.bmp" : "/bar_tab_light.bmp"), dc, b, lt.size);
+    DeleteObject(b);
+  }
   if (!folder.empty()) {
     HBITMAP b = CreateCompatibleBitmap(screen, ln.size.cx, ln.size.cy);
     HGDIOBJ old = SelectObject(dc, b);

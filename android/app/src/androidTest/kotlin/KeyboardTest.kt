@@ -1299,6 +1299,43 @@ class KeyboardTest {
     }
 
     @Test
+    fun codeOfDigits() {
+        val words = Words.get(instrumentation.targetContext)
+        assertTrue(words.pin(Phrase("778", "上海市").key))
+        assertTrue(words.pin(Phrase("7ni", "北京市").key))
+        tap("数字")
+        tap("7")
+        tap("7")
+        tap("8")
+        waitFor("phrase") { candidateTexts() == listOf("上海市") }
+        assertEquals("778", text(first))  // written like other digits
+        tap("空格")
+        expect("778 ")
+        assertEquals(emptyList<String>(), candidateTexts())
+        tap("7")
+        tap("7")
+        tap("8")
+        waitFor("phrase again") { candidateTexts() == listOf("上海市") }
+        tap("1")  // a longer number
+        expect("778 7781")
+        assertEquals(emptyList<String>(), candidateTexts())
+        tap("空格")
+        tap("7")
+        tap("7")
+        tap("8")
+        waitFor("phrase to tap") { candidateTexts() == listOf("上海市") }
+        tap(candidate("上海市")!!)
+        expect("778 7781 上海市")
+        assertEquals(emptyList<String>(), candidateTexts())
+        tap("7")
+        tap("字母")
+        type("ni")
+        waitFor("letters after the digit") { candidateTexts().firstOrNull() == "北京市" }
+        tap("空格")
+        expect("778 7781 上海市北京市")
+    }
+
+    @Test
     fun candidatePutFirst() {
         type("dan")
         find("但")

@@ -1511,7 +1511,7 @@ struct SyncApp::Impl {
     const std::string code = UserWords::phraseCode(wideToUtf8(trimmedText(codeEdit)));
     const std::string text = wideToUtf8(trimmedText(textEdit));
     if (code.empty()) {
-      phraseStatus(L"匹配码要以字母开头，只能用字母和数字，最多 48 个。");
+      phraseStatus(L"匹配码只能用字母和数字，最多 48 个。");
       SetFocus(codeEdit);
       return;
     }

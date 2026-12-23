@@ -478,7 +478,8 @@ std::string UserWords::phraseCode(std::string_view typed) {
     const unsigned char c = static_cast<unsigned char>(typed[i]);
     if (c >= 'A' && c <= 'Z') {
       out.push_back(static_cast<char>(c - 'A' + 'a'));
-    } else if ((c >= 'a' && c <= 'z') || ((c == '\'' || (c >= '0' && c <= '9')) && !out.empty())) {
+    } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+               (c == '\'' && !out.empty())) {
       out.push_back(static_cast<char>(c));
     } else if (c == 0xC3 && i + 1 < typed.size()) {
       unsigned char next = static_cast<unsigned char>(typed[++i]);

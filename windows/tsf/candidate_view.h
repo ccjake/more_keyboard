@@ -17,6 +17,7 @@ struct CandidateViewModel {
   bool hasNext = false;
   bool settings = false;  // show the settings button
   bool notice = false;    // one item that says something: no number, nothing selected
+  bool tab = false;       // Tab takes the first item, the others have no key
 };
 
 struct CandidateLayout {

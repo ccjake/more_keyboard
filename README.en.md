@@ -80,7 +80,7 @@ You can change what each letter does in the settings, also to cut, undo, redo or
 
 ## Other features
 
-- **Learned words and your own phrases**: words you have chosen move up, any candidate can be put first, and text you need often can get a code such as `dz1`. All of them sync within the device group, and you can reset the dictionary at any time.
+- **Learned words and your own phrases**: words you have chosen move up, any candidate can be put first, and text you need often can get a code such as `dz1` or `123`. All of them sync within the device group, and you can reset the dictionary at any time.
 - **Privacy**: what you type is never logged. The network is used only for clipboard sync, when you check for updates, and to download the voice models.
 - **Looks**: follows the light and dark theme of the system. On Android you can set the height of the keyboard, vibration, a number row, and QWERTY or QWERTZ.
 

@@ -39,7 +39,8 @@ internal class VoiceModel private constructor(
     private fun file(start: String) = files.keys.first { it.startsWith(start) }
 
     fun folder(context: Context) = File(VoiceModels.home(context), folderName)
-    fun installed(context: Context) = folder(context).isDirectory  // it gets its name when it is complete
+    /** The folder gets its name when it is complete, but a phone that lost its power can leave empty files. */
+    fun installed(context: Context) = folder(context).let { f -> files.keys.all { File(f, it).length() > 0 } }
 
     /** Not on the main thread. Throws if it does not work or [cancelled] says so. */
     fun fetch(context: Context, cancelled: () -> Boolean, progress: (Float) -> Unit, unpacking: () -> Unit) {
@@ -56,6 +57,7 @@ internal class VoiceModel private constructor(
             fresh.mkdirs()
             file.inputStream().use { unpack(BZip2Input(it), fresh, files, cancelled) }
             if (cancelled()) throw IOException("cancelled")
+            folder(context).deleteRecursively()  // not complete, or it would not be fetched
             if (!fresh.renameTo(folder(context))) throw IOException("rename")
         } finally {
             file.delete()
@@ -140,6 +142,7 @@ internal class VoiceModel private constructor(
                         content -= own
                         left -= n
                     }
+                    out?.fd?.sync()  // or the folder could have its name before the files are stored
                 }
                 if (hash != null) {
                     if (digest.digest().joinToString("") { "%02x".format(it) } != hash) throw IOException("hash of $name")

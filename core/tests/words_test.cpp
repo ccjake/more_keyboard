@@ -626,15 +626,15 @@ std::string joined(const UserWords& w) {
 void phrases() {
   check(UserWords::phraseCode("DiZhi") == "dizhi" && UserWords::phraseCode("ÜBß") == "übß", "code in lower case");
   check(UserWords::phraseCode("xi'an") == "xi'an" && UserWords::phraseCode("'a").empty(), "apostrophe inside");
-  check(UserWords::phraseCode("").empty() && UserWords::phraseCode("1a").empty() && UserWords::phraseCode("a b").empty() &&
+  check(UserWords::phraseCode("").empty() && UserWords::phraseCode("a b").empty() &&
             UserWords::phraseCode("a=b").empty() && UserWords::phraseCode("é").empty(), "only what can be typed");
   check(!UserWords::phraseCode(std::string(48, 'a')).empty() && UserWords::phraseCode(std::string(49, 'a')).empty(), "longest code");
-  check(UserWords::phraseCode("DZ12b") == "dz12b", "digits after the first letter");
+  check(UserWords::phraseCode("DZ12b") == "dz12b" && UserWords::phraseCode("1Dz") == "1dz" && UserWords::phraseCode("123") == "123", "digits");
   check(UserWords::validPhraseText("Str. 5, 上海") && !UserWords::validPhraseText("") && !UserWords::validPhraseText(" \xE3\x80\x80") &&
             !UserWords::validPhraseText("a\nb") && !UserWords::validPhraseText("\xFF") &&
             UserWords::validPhraseText(std::string(kMaxPhraseBytes, 'x')) &&
             !UserWords::validPhraseText(std::string(kMaxPhraseBytes + 1, 'x')), "usable texts");
-  check(UserWords::phraseKey("1a", "x").lang == Lang::None && UserWords::phraseKey("ab", "x", 3).lang == Lang::None, "no key");
+  check(UserWords::phraseKey("1 a", "x").lang == Lang::None && UserWords::phraseKey("ab", "x", 3).lang == Lang::None, "no key");
 
   UserWords w(kA);
   const WordKey one = UserWords::phraseKey("dz", "上海市");
@@ -741,6 +741,71 @@ void phraseDigits(const std::string& dir) {
   check(!s.onKey(Key::Char, '1').handled, "a digit alone is not input");
 }
 
+// Codes that start with digits: the digits go to the application, a phrase takes their place.
+void codesOfDigits(const std::string& dir) {
+  Engine e = sample(dir);
+  Source source(&e);
+  Session s(source);
+  s.setSmartSpace(true);
+  UserWords w(kA);
+  w.addPhrase(UserWords::phraseKey("123", "上海市"), 1);
+  w.addPhrase(UserWords::phraseKey("123", "Hauptstr. 5"), 2);
+  w.addPhrase(UserWords::phraseKey("1dz", "地址一"), 3);
+  w.addPhrase(UserWords::phraseKey("2dz3", "地址二"), 4);
+  e.setUserWords(w);
+  for (char32_t c : U"123") {
+    if (c) check(!s.wouldHandle(Key::Char, c) && !s.onKey(Key::Char, c).handled, "digits stay with the application");
+  }
+  for (const char* before : {"", "1", "12", "1234", "0123", "123 ", "12 3", "1,23", "a123", "ü123", "123a"}) {
+    check(!s.suggest(before) && s.suggestions().empty(), std::string("nothing for ") + before);
+  }
+  for (const char* before : {"123", "Tel. 123", "电话123", "(123", "'123"}) {
+    check(s.suggest(before) && s.suggestions().size() == 2 && s.suggestions()[0].text == "Hauptstr. 5" &&
+              s.suggestedFor() == "123", std::string("suggested for ") + before, s.suggestions());
+  }
+  check(!s.composing() && !s.wouldHandle(Key::Space) && !s.wouldHandle(Key::Enter) && !s.wouldHandle(Key::Tab),
+        "every key still belongs to the application");
+  check(!s.onKey(Key::Space).handled && s.suggestions().empty(), "the next key ends it");
+  check(!s.takeSuggestion(0).handled, "then there is nothing to take");
+  s.suggest("电话123");
+  check(!s.takeSuggestion(2).handled, "no third one");
+  KeyResult k = s.takeSuggestion(1);
+  check(k.handled && k.commit == "上海市" && k.deleteBefore == 3 && k.deleteText == "123" && k.learned.empty(), "takes the place of the digits");
+  check(s.suggestions().empty() && !s.composing(), "only once");
+
+  auto typed = [&](const char* before, const char* text) {
+    s.reset();
+    s.setBefore(before);
+    KeyResult last;
+    for (const char* c = text; *c; ++c) last = s.onKey(Key::Char, static_cast<unsigned char>(*c));
+    return last;
+  };
+  typed("Nr. 1", "dz");
+  check(s.input() == "dz" && s.candidates()[0].text == "地址一", "letters after the digits", s.candidates());
+  check(s.pinKey(0) == UserWords::phraseKey("1dz", "地址一"), "its key is that of the phrase");
+  k = s.onKey(Key::Space);
+  check(k.commit == "地址一" && k.deleteBefore == 1 && k.deleteText == "1" && k.learned.empty() && !s.composing(), "digits and letters replaced");
+  typed("1", "dz");
+  k = s.onKey(Key::Char, '!');
+  check(k.commit.rfind("地址一", 0) == 0 && k.deleteText == "1", "also before punctuation");
+  typed("1", "dz");
+  k = s.onKey(Key::Enter);
+  check(k.commit == "dz" && k.deleteBefore == 0 && k.deleteText.empty(), "enter keeps what was typed");
+  for (const char* before : {"", "1 ", "11", "a1", "2"}) {
+    typed(before, "dz");
+    check(rank(s.candidates(), "地址一") < 0, std::string("not after ") + before, s.candidates());
+  }
+  typed("1", "dz");
+  k = s.chooseAny(1);
+  check(k.deleteBefore == 0 && k.deleteText.empty(), "other candidates leave the digits");
+  typed("2", "dz3");
+  check(s.input() == "dz3" && s.candidates()[0].text == "地址二", "digits on both sides", s.candidates());
+  k = s.onKey(Key::Space);
+  check(k.commit == "地址二" && k.deleteText == "2", "all of it replaced");
+  const auto loaded = UserWords::load(kA, w.save());
+  check(loaded && loaded->phrases().size() == 4, "stored");
+}
+
 void phraseCandidates(const std::string& dir) {
   Engine e = sample(dir);
   const auto plain = e.query("nihao", 9);
@@ -826,6 +891,7 @@ int main(int argc, char** argv) {
   phraseCandidates(dir);
   clearing();
   phraseDigits(dir);
+  codesOfDigits(dir);
   std::cout << checks << " checks, " << failures << " failures\n";
   return failures == 0 ? 0 : 1;
 }

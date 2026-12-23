@@ -46,6 +46,7 @@ struct SessionHolder {
   EngineSource source;
   mk::Session session;
   std::vector<mk::WordKey> lastLearned;
+  std::string lastDeleteText;
 
   SessionHolder() : session(source) {}
 };
@@ -169,6 +170,7 @@ std::string encodeCandidates(const std::vector<mk::Candidate>& candidates) {
 void rememberLearned(SessionHolder* holder, const mk::KeyResult& result) {
   if (holder == nullptr) return;
   holder->lastLearned = result.learned;
+  holder->lastDeleteText = result.deleteText;
 }
 
 // Reads a text in place; std::istringstream would copy it.
@@ -366,6 +368,7 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_Native_rese
     if (holder != nullptr) {
       holder->session.reset();
       holder->lastLearned.clear();
+      holder->lastDeleteText.clear();
     }
   } catch (...) {
   }
@@ -463,6 +466,56 @@ extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_Native_
     return holder != nullptr && holder->session.takesDigit(static_cast<char32_t>(digit)) ? JNI_TRUE : JNI_FALSE;
   } catch (...) {
     return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Native_deleteText(JNIEnv* env, jclass,
+                                                                                           jlong session) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    SessionHolder* holder = findSession(session);
+    return holder == nullptr ? emptyBytes(env) : toBytes(env, holder->lastDeleteText);
+  } catch (...) {
+    return emptyBytes(env);
+  }
+}
+
+// The suggestions, one on a line; empty if there are none.
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Native_suggest(JNIEnv* env, jclass,
+                                                                                        jlong session,
+                                                                                        jbyteArray before) {
+  try {
+    std::string text;
+    if (!copyBytes(env, before, &text)) return emptyBytes(env);
+    std::string joined;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      SessionHolder* holder = findSession(session);
+      if (holder == nullptr || !holder->session.suggest(text)) return emptyBytes(env);
+      for (const mk::Candidate& c : holder->session.suggestions()) {
+        if (!joined.empty()) joined.push_back('\n');
+        joined += c.text;
+      }
+    }
+    return toBytes(env, joined);
+  } catch (...) {
+    return emptyBytes(env);
+  }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Native_takeSuggestion(JNIEnv* env, jclass,
+                                                                                               jlong session,
+                                                                                               jint index) {
+  try {
+    if (index < 0) return nullptr;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    SessionHolder* holder = findSession(session);
+    if (holder == nullptr) return nullptr;
+    const mk::KeyResult result = holder->session.takeSuggestion(static_cast<std::size_t>(index));
+    rememberLearned(holder, result);
+    return commitOrNull(env, result);
+  } catch (...) {
+    return nullptr;
   }
 }
 

@@ -157,6 +157,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
 
     override fun onCodePoint(codePoint: Int) {
         forgetDeleted()
+        dropSuggestions()
         dismissOfferIfShown()
         if (direct) {
             sendDirect(codePoint)
@@ -182,11 +183,44 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
         val finished = current.finish()
         val deleteBefore = current.lastDeleteBefore
         learnFromLastKey()
+        val deleteText = if (deleteBefore > 0) current.lastDeleteText else ""
         current.character(codePoint)  // a full stop after a digit stays a full stop
-        commitRaw(finished, codePoint, deleteBefore)
+        commitRaw(finished, codePoint, deleteBefore, deleteText)
+        if (codePoint in '0'.code..'9'.code) suggestForDigits(current)
+    }
+
+    /** Digits are written at once. If they are the whole code of a phrase, it can be tapped instead. */
+    private fun suggestForDigits(current: TypingSession) {
+        val before = currentInputConnection?.getTextBeforeCursor(CONTEXT_CHARS, 0) ?: return
+        val texts = current.suggest(before.toString())
+        if (texts.isEmpty()) return
+        suggesting = true
+        keyboard?.setCandidates(texts, BooleanArray(texts.size))
+    }
+
+    private var suggesting = false
+
+    private fun dropSuggestions() {
+        if (!suggesting) return
+        suggesting = false
+        refreshCandidates()
+    }
+
+    private fun takeSuggestion(index: Int) {
+        val current = session ?: return
+        val commit = current.takeSuggestion(index)
+        val typed = current.lastDeleteText
+        dropSuggestions()
+        val ic = currentInputConnection ?: return
+        if (commit == null) return
+        ic.beginBatchEdit()
+        // Elsewhere by now: then the digits are not there to be replaced.
+        if (deleteTyped(ic, typed)) ic.commitText(commit, 1)
+        ic.endBatchEdit()
     }
 
     override fun onBackspace() {
+        dropSuggestions()
         dismissOfferIfShown()
         if (direct) {
             deleteInEditor()
@@ -203,6 +237,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
 
     override fun onSpace() {
         forgetDeleted()
+        dropSuggestions()
         if (direct) {
             sendDirect(' '.code)
             return
@@ -223,6 +258,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
 
     override fun onEnter() {
         forgetDeleted()
+        dropSuggestions()
         dismissOfferIfShown()
         if (direct) {
             sendEnter()
@@ -236,6 +272,10 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
     override fun onCandidate(index: Int) {
         forgetDeleted()
         if (direct) return
+        if (suggesting) {
+            takeSuggestion(index)
+            return
+        }
         if (offerVisible() && index == 0) {
             pasteOffer()
             return
@@ -275,6 +315,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
     override fun onShortcut(shortcut: Shortcut) {
         if (shortcut == Shortcut.Select) return  // the keyboard keeps that state itself
         forgetDeleted()
+        dropSuggestions()
         dismissOfferIfShown()
         finishCompositionLikeEnter()
         val action = when (shortcut) {
@@ -294,6 +335,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
 
     override fun onEmoji(text: String) {
         forgetDeleted()
+        dropSuggestions()
         dismissOfferIfShown()
         if (typeNull || text.isEmpty()) return
         if (!direct) {
@@ -315,6 +357,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
     }
 
     override fun onDeleteBefore() {
+        dropSuggestions()
         dismissOfferIfShown()
         if (typeNull) return
         val current = session
@@ -413,6 +456,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
         }
         forgetDeleted()
         dismissOfferIfShown()
+        dropSuggestions()
         finishCompositionLikeEnter()
         voiceOn = true
         keyboard?.setVoiceStatus(getString(R.string.voice_loading))
@@ -477,14 +521,24 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
         return ic.deleteSurroundingText(count, 0)
     }
 
+    /** Deletes [typed] before the cursor. False if something else is there: then nothing is deleted. */
+    private fun deleteTyped(ic: InputConnection, typed: String): Boolean {
+        if (typed.isEmpty() || ic.getTextBeforeCursor(typed.length, 0)?.toString() != typed) return false
+        return ic.deleteSurroundingText(typed.length, 0)
+    }
+
     private fun applyCommit(wanted: String) {
         val ic = currentInputConnection ?: return
         var commit = wanted
         val current = session ?: return
         val remaining = current.input
         val deleteBefore = current.lastDeleteBefore
+        val deleteText = if (deleteBefore > 0) current.lastDeleteText else ""
         ic.beginBatchEdit()
-        if (deleteBefore > 0 && !deleteSpaces(ic, deleteBefore) && commit.length > 1) {
+        if (deleteText.isNotEmpty()) {
+            ic.commitText("", 1)  // the letters after these digits, which are composed
+            deleteTyped(ic, deleteText)
+        } else if (deleteBefore > 0 && !deleteSpaces(ic, deleteBefore) && commit.length > 1) {
             commit = commit.removeSuffix(" ")  // the space that should move is not there: only the mark
         }
         if (commit.isNotEmpty()) ic.commitText(commit, 1)
@@ -503,15 +557,20 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
         refreshCandidates()
     }
 
-    private fun commitRaw(finished: String?, codePoint: Int, deleteBefore: Int = 0) {
-        commitRawText(finished, String(Character.toChars(codePoint)), deleteBefore)
+    private fun commitRaw(finished: String?, codePoint: Int, deleteBefore: Int = 0, deleteText: String = "") {
+        commitRawText(finished, String(Character.toChars(codePoint)), deleteBefore, deleteText)
     }
 
-    private fun commitRawText(finished: String?, extra: String, deleteBefore: Int = 0) {
+    private fun commitRawText(finished: String?, extra: String, deleteBefore: Int = 0, deleteText: String = "") {
         val ic = currentInputConnection ?: return
         val text = (finished ?: "") + extra
         ic.beginBatchEdit()
-        if (deleteBefore > 0) ic.deleteSurroundingText(deleteBefore, 0)
+        if (deleteText.isNotEmpty()) {
+            ic.commitText("", 1)
+            deleteTyped(ic, deleteText)
+        } else if (deleteBefore > 0) {
+            ic.deleteSurroundingText(deleteBefore, 0)
+        }
         ic.commitText(text, 1)
         ic.finishComposingText()
         ic.endBatchEdit()
@@ -530,6 +589,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
 
     override fun onCursorMoveStart() {
         if (typeNull) return
+        dropSuggestions()
         dismissOfferIfShown()
         val current = session
         if (current != null && (current.isComposing() || composingActive)) finishCompositionLikeEnter()
@@ -662,6 +722,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
     }
 
     private fun refreshCandidates() {
+        suggesting = false
         val current = session
         keyboard?.setVoiceOffered(!direct && current?.isComposing() != true && VoiceModel.LIVE.installed(this))
         if (!direct && current != null && current.isComposing()) {

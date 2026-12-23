@@ -21,6 +21,7 @@ struct EditData {
   std::wstring commit;
   std::wstring remaining;
   std::size_t deleteBefore = 0;
+  std::wstring deleteText;  // what must be there; empty: spaces
   RECT caret{};
   bool caretOk = false;
   bool selection = false;  // Caret: without a composition, where the cursor is
@@ -72,6 +73,8 @@ std::string wideToUtf8(const std::wstring& text) {
 }
 
 constexpr LONG kBeforeUnits = 80;  // UTF-16
+constexpr UINT kSuggestDelayMs = 40;    // the program has written the digit by then
+constexpr UINT kSuggestShownMs = 8000;  // the cursor may have moved without a key
 
 std::wstring textBefore(ITfRange* selection, TfEditCookie cookie) {
   ITfRange* range = nullptr;
@@ -302,7 +305,7 @@ HRESULT executePayload(TextService* service, ITfContext* context, TfEditCookie c
         --payload->target->waitingApplies;
       }
       return service->applyCaptured(payload->target, cookie, payload->commit, payload->remaining,
-                                    payload->deleteBefore);
+                                    payload->deleteBefore, payload->deleteText);
     case EditData::Kind::Finish:
       return service->finishCompositionKeepText(payload->target, cookie);
     case EditData::Kind::Caret:
@@ -546,7 +549,9 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LPARAM l
     *pfEaten = FALSE;
     watchShiftDown(wParam, lParam);
     refreshPrefsForKey(wParam, lParam, true);
-    *pfEaten = decideKey(pic, wParam, lParam).eaten ? TRUE : FALSE;
+    const KeyDecision decision = decideKey(pic, wParam, lParam);
+    *pfEaten = decision.eaten ? TRUE : FALSE;
+    followDigits(pic, decision, wParam);
     return S_OK;
   } catch (...) {
     if (pfEaten != nullptr) *pfEaten = FALSE;
@@ -563,6 +568,11 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
     finishOtherContext(pic);
     const KeyDecision decision = decideKey(pic, wParam, lParam);
     *pfEaten = decision.eaten ? TRUE : FALSE;
+    if (decision.eaten && suggesting_ && !session_.composing() && decision.key.key == Key::Tab) {
+      chooseCandidate(0);
+      return S_OK;
+    }
+    followDigits(pic, decision, wParam);
     if (decision.eaten && decision.mapped) handleMappedKey(pic, decision.key);
     return S_OK;
   } catch (...) {
@@ -764,7 +774,7 @@ STDMETHODIMP TextService::GetString(UINT uIndex, BSTR* pbstr) {
 
 STDMETHODIMP TextService::GetPageIndex(UINT* puIndex, UINT uSize, UINT* puPageCnt) {
   if (puPageCnt == nullptr) return E_POINTER;
-  const UINT pages = static_cast<UINT>(session_.pageCount());
+  const UINT pages = model_.tab ? 1 : static_cast<UINT>(session_.pageCount());
   *puPageCnt = pages;
   if (puIndex == nullptr || uSize == 0) return S_OK;
   const UINT n = pages < uSize ? pages : uSize;
@@ -924,8 +934,49 @@ TextService::KeyDecision TextService::decideKey(ITfContext* context, WPARAM wPar
     decision.eaten = idle.wouldHandle(mapped->key, mapped->ch);
     return decision;
   }
-  decision.eaten = session_.wouldHandle(mapped->key, mapped->ch);
+  decision.eaten = session_.wouldHandle(mapped->key, mapped->ch) ||
+                   (mapped->key == Key::Tab && (state[VK_SHIFT] & 0x80) == 0 && tabTakesSuggestion(context));
   return decision;
+}
+
+bool TextService::tabTakesSuggestion(ITfContext* context) {
+  // Only what the user can see: a scanner types a number and Tab at once.
+  if (!suggesting_ || !shown_ || !sameComObject(uiContext_, context)) return false;
+  std::string before;
+  contextMayLearn(context, &before);
+  const std::string& typed = session_.suggestedFor();
+  return !typed.empty() && before.size() >= typed.size() &&
+         before.compare(before.size() - typed.size(), typed.size(), typed) == 0;
+}
+
+void TextService::followDigits(ITfContext* context, const KeyDecision& decision, WPARAM wParam) {
+  if (isModifierKey(wParam)) return;
+  if (decision.eaten && suggesting_ && !session_.composing() && decision.key.key == Key::Tab) return;
+  const bool digit = decision.mapped && !decision.eaten && !session_.composing() && decision.key.key == Key::Char &&
+                     decision.key.ch >= U'0' && decision.key.ch <= U'9';
+  dropSuggestions();
+  if (!digit) return;
+  std::string before;
+  contextMayLearn(context, &before);
+  before.push_back(static_cast<char>(decision.key.ch));  // the program writes it after this call
+  if (!session_.suggest(before)) return;
+  suggesting_ = true;
+  setUiContext(context);
+  window_.retryIn(kSuggestDelayMs);
+}
+
+void TextService::dropSuggestions() {
+  if (!suggesting_) return;
+  suggesting_ = false;
+  session_.dropSuggestions();
+  hideCandidateUi();
+}
+
+void TextService::setUiContext(ITfContext* context) {
+  if (context != nullptr) context->AddRef();
+  ITfContext* previous = uiContext_;
+  uiContext_ = context;
+  if (previous != nullptr) previous->Release();
 }
 
 namespace {
@@ -1047,7 +1098,8 @@ void TextService::refreshPrefsForKey(WPARAM wParam, LPARAM lParam, bool fromTest
 }
 
 void TextService::applySessionResult(ITfContext* context, const KeyResult& result) {
-  requestApply(context, utf8ToWide(result.commit), utf8ToWide(session_.input()), false, result.deleteBefore);
+  requestApply(context, utf8ToWide(result.commit), utf8ToWide(session_.input()), false, result.deleteBefore,
+               utf8ToWide(result.deleteText));
   maybeRestartServer();
   updateCandidateUi(context);
   maybeLearn(context, result);
@@ -1108,7 +1160,7 @@ HRESULT TextService::requestEditSession(ITfContext* context, DWORD flags, const 
 }
 
 void TextService::requestApply(ITfContext* context, const std::wstring& commit, const std::wstring& remaining,
-                               bool asyncOnly, std::size_t deleteBefore) {
+                               bool asyncOnly, std::size_t deleteBefore, const std::wstring& deleteText) {
   if (context == nullptr) return;
   const std::shared_ptr<CompositionTarget> target = targetForTyping(context);
   if (target == nullptr) return;
@@ -1120,6 +1172,7 @@ void TextService::requestApply(ITfContext* context, const std::wstring& commit, 
       data->commit = commit;
       data->remaining = remaining;
       data->deleteBefore = deleteBefore;
+      data->deleteText = deleteText;
       data->target = target;
       // A refusal is reported in the session result while the call itself succeeds.
       requestEditSession(target->context, TF_ES_SYNC | TF_ES_READWRITE, data, nullptr);
@@ -1135,6 +1188,7 @@ void TextService::requestApply(ITfContext* context, const std::wstring& commit, 
   data->commit = commit;
   data->remaining = remaining;
   data->deleteBefore = deleteBefore;
+  data->deleteText = deleteText;
   data->target = target;
   if (FAILED(requestEditSession(target->context, TF_ES_ASYNC | TF_ES_READWRITE, data, nullptr)) && !data->ran) {
     if (target->waitingApplies > 0) --target->waitingApplies;
@@ -1159,7 +1213,7 @@ void TextService::requestFinish(const std::shared_ptr<CompositionTarget>& target
 
 HRESULT TextService::applyCaptured(const std::shared_ptr<CompositionTarget>& target, TfEditCookie cookie,
                                    const std::wstring& wanted, const std::wstring& remaining,
-                                   std::size_t deleteBefore) {
+                                   std::size_t deleteBefore, const std::wstring& deleteText) {
   std::wstring commit = wanted;
   if (target == nullptr || target->context == nullptr) return E_FAIL;
   ITfContext* context = target->context;
@@ -1183,44 +1237,6 @@ HRESULT TextService::applyCaptured(const std::shared_ptr<CompositionTarget>& tar
   if (range == nullptr) {
     compositions->Release();
     return E_FAIL;
-  }
-
-  if (deleteBefore > 0) {
-    bool deleted = false;
-    BOOL empty = FALSE;
-    if (target->composition == nullptr && SUCCEEDED(range->IsEmpty(cookie, &empty)) && empty != FALSE &&
-        deleteBefore <= static_cast<std::size_t>((std::numeric_limits<LONG>::max)()) &&
-        deleteBefore <= static_cast<std::size_t>((std::numeric_limits<ULONG>::max)())) {
-      const LONG want = static_cast<LONG>(deleteBefore);
-      ITfRange* probe = nullptr;
-      if (SUCCEEDED(range->Clone(&probe)) && probe != nullptr) {
-        probe->Collapse(cookie, TF_ANCHOR_START);
-        LONG moved = 0;
-        bool spaces = false;
-        if (SUCCEEDED(probe->ShiftStart(cookie, -want, &moved, nullptr)) && moved == -want) {
-          std::vector<WCHAR> before(deleteBefore, L'\0');
-          ULONG got = 0;
-          if (SUCCEEDED(probe->GetText(cookie, 0, before.data(), static_cast<ULONG>(deleteBefore), &got)) &&
-              got == deleteBefore) {
-            spaces = true;
-            for (WCHAR ch : before) {
-              if (ch != L' ') {
-                spaces = false;
-                break;
-              }
-            }
-          }
-        }
-        probe->Release();
-        if (spaces) {
-          LONG shifted = 0;
-          range->ShiftStart(cookie, -want, &shifted, nullptr);
-          deleted = true;
-        }
-      }
-    }
-    // The space that should move is not there: only the mark.
-    if (!deleted && commit.size() > 1 && commit.back() == L' ') commit.pop_back();
   }
 
   auto setAttribute = [&](ITfRange* dest) {
@@ -1280,6 +1296,49 @@ HRESULT TextService::applyCaptured(const std::shared_ptr<CompositionTarget>& tar
     endingComposition_ = false;
     target->forgetComposition();
   };
+
+  if (deleteBefore > 0) {
+    bool deleted = false;
+    const bool composed = target->composition != nullptr;
+    if (!deleteText.empty() && composed) {  // the letters after these digits
+      range->SetText(cookie, 0, L"", 0);
+      endCurrent();
+    }
+    BOOL empty = FALSE;
+    if (target->composition == nullptr && SUCCEEDED(range->IsEmpty(cookie, &empty)) && empty != FALSE &&
+        deleteBefore <= static_cast<std::size_t>((std::numeric_limits<LONG>::max)()) &&
+        deleteBefore <= static_cast<std::size_t>((std::numeric_limits<ULONG>::max)())) {
+      const LONG want = static_cast<LONG>(deleteBefore);
+      ITfRange* probe = nullptr;
+      if (SUCCEEDED(range->Clone(&probe)) && probe != nullptr) {
+        probe->Collapse(cookie, TF_ANCHOR_START);
+        LONG moved = 0;
+        bool expected = false;
+        if (SUCCEEDED(probe->ShiftStart(cookie, -want, &moved, nullptr)) && moved == -want) {
+          std::vector<WCHAR> before(deleteBefore, L'\0');
+          ULONG got = 0;
+          if (SUCCEEDED(probe->GetText(cookie, 0, before.data(), static_cast<ULONG>(deleteBefore), &got)) &&
+              got == deleteBefore) {
+            const std::wstring there(before.begin(), before.end());
+            expected = there == (deleteText.empty() ? std::wstring(deleteBefore, L' ') : deleteText);
+          }
+        }
+        probe->Release();
+        if (expected) {
+          LONG shifted = 0;
+          range->ShiftStart(cookie, -want, &shifted, nullptr);
+          deleted = true;
+        }
+      }
+    }
+    if (!deleted && !deleteText.empty() && !composed) {  // the cursor is elsewhere by now
+      range->Release();
+      compositions->Release();
+      return S_OK;
+    }
+    // The space that should move is not there: only the mark.
+    if (!deleted && deleteText.empty() && commit.size() > 1 && commit.back() == L' ') commit.pop_back();
+  }
 
   if (!commit.empty() || remaining.empty()) {
     if (target->composition == nullptr && !commit.empty()) {
@@ -1375,6 +1434,12 @@ HRESULT TextService::readCaretRect(const std::shared_ptr<CompositionTarget>& tar
 void TextService::refreshModel() {
   model_ = {};
   model_.settings = true;
+  if (suggesting_ && !session_.composing()) {
+    for (const Candidate& candidate : session_.suggestions()) model_.items.push_back(utf8ToWide(candidate.text));
+    model_.selected = model_.items.size();  // none
+    model_.tab = true;
+    return;
+  }
   if (!session_.composing()) return;
   const auto page = session_.page();
   for (const Candidate& candidate : page) model_.items.push_back(utf8ToWide(candidate.text));
@@ -1399,7 +1464,8 @@ RECT TextService::compositionCaret(ITfContext* context) {
     std::shared_ptr<EditData> data = makeEditData();
     if (data != nullptr) {
       data->kind = EditData::Kind::Caret;
-      data->target = target_;
+      data->target = suggesting_ ? makeTarget(context) : target_;
+      data->selection = suggesting_;
       std::shared_ptr<EditData> result = data;
       HRESULT sessionHr = S_OK;
       if (SUCCEEDED(requestEditSession(context, TF_ES_SYNC | TF_ES_READ, data, &sessionHr)) && SUCCEEDED(sessionHr) &&
@@ -1437,14 +1503,11 @@ bool TextService::fallbackCaret(RECT* caret) const {
 
 void TextService::updateCandidateUi(ITfContext* context) {
   refreshModel();
-  if (!active_ || !session_.composing() || model_.items.empty()) {
+  if (!active_ || (!session_.composing() && !suggesting_) || model_.items.empty()) {
     hideCandidateUi();
     return;
   }
-  if (context != nullptr) context->AddRef();
-  ITfContext* previous = uiContext_;
-  uiContext_ = context;
-  if (previous != nullptr) previous->Release();
+  setUiContext(context);
 
   ITfUIElementMgr* ui = nullptr;
   if (threadMgr_ != nullptr) threadMgr_->QueryInterface(IID_ITfUIElementMgr, reinterpret_cast<void**>(&ui));
@@ -1461,7 +1524,8 @@ void TextService::updateCandidateUi(ITfContext* context) {
   if (!appDrawsUi_) window_.show(model_, compositionCaret(context));
   else window_.hide();
   if (ui != nullptr) ui->Release();
-  retryLater();
+  if (suggesting_) window_.retryIn(kSuggestShownMs);
+  else retryLater();
 }
 
 void TextService::retryLater() {
@@ -1471,6 +1535,19 @@ void TextService::retryLater() {
 }
 
 void TextService::retryCandidates() {
+  if (suggesting_) {
+    if (shown_ || !active_ || uiContext_ == nullptr) {
+      dropSuggestions();
+      return;
+    }
+    AddRef();
+    ITfContext* context = uiContext_;
+    context->AddRef();
+    updateCandidateUi(context);
+    context->Release();
+    Release();
+    return;
+  }
   if (!active_ || !session_.composing() || uiContext_ == nullptr || source_.answered()) return;
   AddRef();
   ITfContext* context = uiContext_;
@@ -1509,6 +1586,10 @@ void TextService::chooseCandidate(std::size_t index) {
   if (context != nullptr) context->AddRef();
   if (session_.composing() && context != nullptr) {
     const KeyResult result = session_.choose(index);
+    if (result.handled) applySessionResult(context, result);
+  } else if (suggesting_ && context != nullptr) {
+    const KeyResult result = session_.takeSuggestion(index);
+    dropSuggestions();
     if (result.handled) applySessionResult(context, result);
   }
   if (context != nullptr) context->Release();
@@ -1583,6 +1664,7 @@ void TextService::pinCandidate(std::size_t index) {
 }
 
 void TextService::resetUiAndSession() {
+  suggesting_ = false;
   session_.reset();
   hideCandidateUi();
 }

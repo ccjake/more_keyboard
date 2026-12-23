@@ -37,6 +37,12 @@ class TypingSession : AutoCloseable {
     fun enter(): String? = text(Native.key(handle, ENTER, 0))
     fun backspace(): String? = text(Native.key(handle, BACKSPACE, 0))
     fun choose(index: Int): String? = text(Native.choose(handle, index))
+    /** Phrases whose code of digits ends [before], see [Native.suggest]. */
+    fun suggest(before: String): List<String> =
+        String(Native.suggest(handle, before.toByteArray(Charsets.UTF_8)), Charsets.UTF_8).split('\n').filter { it.isNotEmpty() }
+    fun takeSuggestion(index: Int): String? = text(Native.takeSuggestion(handle, index))
+    /** The characters [lastDeleteBefore] counts; empty if they are spaces. */
+    val lastDeleteText: String get() = String(Native.deleteText(handle), Charsets.UTF_8)
     /** Commits everything with the best candidates. */
     fun finish(): String? = text(Native.finish(handle))
 

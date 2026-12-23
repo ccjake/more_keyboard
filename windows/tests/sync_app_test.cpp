@@ -209,8 +209,8 @@ int main(int argc, char** argv) {
         press(kPhraseAdd);
       };
       check(p && enabled(p, kPhraseAdd) && !enabled(p, kPhraseRemove) && rows() == 0, "empty list at first");
-      add(L"1a", L"x");
-      check(rows() == 0 && textOf(p, kPhraseStatus).find(L"字母") != std::wstring::npos, "a code of letters");
+      add(L"1 a", L"x");
+      check(rows() == 0 && textOf(p, kPhraseStatus).find(L"字母") != std::wstring::npos, "a code of letters and digits");
       add(L"dz", L"  ");
       check(rows() == 0 && !textOf(p, kPhraseStatus).empty() && textOf(p, kPhraseCode) == L"dz", "text is needed");
       add(L"dz", L"上海市浦东新区世纪大道 100 号");

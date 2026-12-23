@@ -166,6 +166,24 @@ std::string asciiLowerCopy(std::string_view s) {
 // Text the user put on a code: it is inserted as it is, and not learned.
 bool isPhrase(const Candidate& cand) { return UserWords::isPhrase(cand.key()); }
 
+// What could be typed as a code and stands at the end of `text`, not divided by anything else.
+std::string codeAtEnd(std::string_view text) {
+  std::size_t from = text.size();
+  while (from > 0) {
+    const unsigned char c = static_cast<unsigned char>(text[from - 1]);
+    if (isAsciiLetter(c) || isAsciiDigit(c) || c == '\'') {
+      --from;
+    } else if (from > 1 && static_cast<unsigned char>(text[from - 2]) == 0xC3 &&
+               !UserWords::phraseCode(text.substr(from - 2, 2)).empty()) {
+      from -= 2;
+    } else {
+      break;
+    }
+  }
+  while (from < text.size() && text[from] == '\'') ++from;
+  return std::string(text.substr(from));
+}
+
 std::string mapPunct(char32_t ch, Lang last, bool english = false) {
   if (last == Lang::Chinese && !english) {
     switch (ch) {
@@ -198,6 +216,8 @@ Session::Session(CandidateSource& source) : source_(&source) {}
 
 void Session::refresh() {
   selected_ = 0;
+  joined_ = 0;
+  digits_.clear();
   candidates_.clear();
   if (input_.empty() || source_ == nullptr) return;
 
@@ -205,6 +225,17 @@ void Session::refresh() {
   context.last = last_;
   context.previous = previous_;
   context.before = before_;
+  digits_ = codeAtEnd(before_);
+  if (!digits_.empty() && !isAsciiDigit(static_cast<unsigned char>(digits_[0]))) digits_.clear();
+  std::vector<Candidate> joined;
+  const std::string whole = digits_.empty() ? std::string() : UserWords::phraseCode(digits_ + input_);
+  if (!whole.empty()) {
+    for (Candidate& cand : source_->query(digits_ + input_, kQueryLimit, context)) {
+      if (!isPhrase(cand) || cand.code != "=" + whole) continue;
+      cand.consumed = input_.size();
+      joined.push_back(std::move(cand));
+    }
+  }
   std::vector<Candidate> incoming = source_->query(input_, kQueryLimit, context);
   std::vector<Candidate> kept;
   kept.reserve(incoming.size() + 1);
@@ -223,7 +254,9 @@ void Session::refresh() {
     }
   }
 
-  candidates_.reserve(kept.size() + 1);
+  joined_ = joined.size();
+  candidates_ = std::move(joined);
+  candidates_.reserve(candidates_.size() + kept.size() + 1);
   for (Candidate& cand : kept) {
     bool duplicate = false;
     for (const Candidate& earlier : candidates_) {
@@ -295,9 +328,7 @@ void Session::finishParts(KeyResult& result) {
   clearParts();
 }
 
-std::string Session::take(std::size_t index) {
-  Candidate chosen = candidates_[index];
-  input_.erase(0, chosen.consumed);
+void Session::moveOn(const Candidate& chosen) {
   if (chosen.lang == Lang::Chinese) {
     last_ = Lang::Chinese;
     previous_ = isPhrase(chosen) ? std::string() : chosen.text;
@@ -312,6 +343,16 @@ std::string Session::take(std::size_t index) {
     previous_.clear();
   }
   afterDigit_ = false;
+}
+
+std::string Session::take(KeyResult& result, std::size_t index) {
+  Candidate chosen = candidates_[index];
+  if (index < joined_) {
+    result.deleteText = digits_;
+    result.deleteBefore = utf8Chars(digits_);
+  }
+  input_.erase(0, chosen.consumed);
+  moveOn(chosen);
   selected_ = 0;
   if (input_.empty()) {
     candidates_.clear();
@@ -337,7 +378,46 @@ std::size_t Session::pageCount() const {
   return (candidates_.size() + kPageSize - 1) / kPageSize;
 }
 
+bool Session::suggest(std::string_view before) {
+  dropSuggestions();
+  if (composing() || source_ == nullptr || before.empty() || !isAsciiDigit(static_cast<unsigned char>(before.back()))) {
+    return false;
+  }
+  const std::string typed = codeAtEnd(before);
+  const std::string code = UserWords::phraseCode(typed);
+  if (code.empty()) return false;
+  Context context;
+  context.last = last_;
+  for (Candidate& cand : source_->query(typed, kQueryLimit, context)) {
+    if (isPhrase(cand) && cand.code == "=" + code && suggestions_.size() < kPageSize) suggestions_.push_back(std::move(cand));
+  }
+  if (!suggestions_.empty()) suggestedFor_ = typed;
+  return !suggestions_.empty();
+}
+
+void Session::dropSuggestions() {
+  suggestions_.clear();
+  suggestedFor_.clear();
+}
+
+KeyResult Session::takeSuggestion(std::size_t index) {
+  KeyResult result;
+  if (composing() || index >= suggestions_.size()) return result;
+  result.handled = true;
+  result.commit = suggestions_[index].text;
+  result.deleteText = suggestedFor_;
+  result.deleteBefore = utf8Chars(suggestedFor_);
+  moveOn(suggestions_[index]);
+  autoSpace_ = false;
+  swapped_ = false;
+  dropSuggestions();
+  return result;
+}
+
 void Session::reset() {
+  dropSuggestions();
+  digits_.clear();
+  joined_ = 0;
   input_.clear();
   candidates_.clear();
   selected_ = 0;
@@ -366,6 +446,7 @@ void Session::setBefore(std::string_view text) {
 WordKey Session::pinKey(std::size_t index) const {
   if (!composing() || index >= candidates_.size()) return {};
   const Candidate& cand = candidates_[index];
+  if (index < joined_) return UserWords::phraseKey(digits_ + input_, cand.text);  // is one already
   std::string text = cand.text;
   if (startsWithUppercase(input_) && !isPhrase(cand) && (cand.lang == Lang::German || cand.lang == Lang::English)) {
     // The capital comes from the input: what goes first is the word as the dictionary has it.
@@ -401,10 +482,14 @@ bool Session::takesDigit(char32_t ch) const {
   if (!composing() || !isAsciiDigit(ch) || source_ == nullptr || input_.size() + 1 > kMaxInput) return false;
   Context context;
   context.last = last_;
-  for (const Candidate& c : source_->query(input_ + static_cast<char>(ch), kQueryLimit, context)) {
-    if (isPhrase(c) && c.consumed == input_.size() + 1) return true;
-  }
-  return false;
+  auto goesOn = [&](const std::string& typed) {
+    for (const Candidate& c : source_->query(typed, kQueryLimit, context)) {
+      if (isPhrase(c) && c.consumed == typed.size()) return true;
+    }
+    return false;
+  };
+  const std::string typed = input_ + static_cast<char>(ch);
+  return goesOn(typed) || (!digits_.empty() && goesOn(digits_ + typed));
 }
 
 KeyResult Session::choose(std::size_t index) {
@@ -414,7 +499,7 @@ KeyResult Session::choose(std::size_t index) {
   if (index >= current.size()) return result;
   result.handled = true;
   const Candidate chosen = candidates_[pageIndex() * kPageSize + index];
-  result.commit = take(pageIndex() * kPageSize + index);
+  result.commit = take(result, pageIndex() * kPageSize + index);
   remember(result, chosen, true);
   if (!isPhrase(chosen)) autoSpace(result, chosen.lang);
   if (!composing()) finishParts(result);
@@ -426,7 +511,7 @@ KeyResult Session::chooseAny(std::size_t index) {
   if (!composing() || index >= candidates_.size()) return result;
   result.handled = true;
   const Candidate chosen = candidates_[index];
-  result.commit = take(index);
+  result.commit = take(result, index);
   remember(result, chosen, true);
   if (!isPhrase(chosen)) autoSpace(result, chosen.lang);
   if (!composing()) finishParts(result);
@@ -439,9 +524,9 @@ KeyResult Session::finish() {
   result.handled = true;
   if (!candidates_.empty()) {
     const Candidate first = candidates_[selected_];
-    result.commit = take(selected_);
+    result.commit = take(result, selected_);
     remember(result, first, false);
-    while (!input_.empty() && !candidates_.empty()) result.commit += take(0);
+    while (!input_.empty() && !candidates_.empty()) result.commit += take(result, 0);
   }
   clearParts();
   return result;
@@ -453,6 +538,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
   const bool afterSwap = swapped_;
   autoSpace_ = false;
   swapped_ = false;
+  dropSuggestions();
 
   if (composing()) {
     result.handled = true;
@@ -472,7 +558,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
         if (index < current.size()) {
           const std::size_t at = pageIndex() * kPageSize + index;
           const Candidate chosen = candidates_[at];
-          result.commit = take(at);
+          result.commit = take(result, at);
           remember(result, chosen, true);
           if (!isPhrase(chosen)) autoSpace(result, chosen.lang);
           if (!composing()) finishParts(result);
@@ -491,6 +577,8 @@ KeyResult Session::onKey(Key key, char32_t ch) {
       {
         KeyResult done = finish();
         result.commit = done.commit;
+        result.deleteBefore = done.deleteBefore;
+        result.deleteText = std::move(done.deleteText);
         result.learned = std::move(done.learned);
       }
       result.commit += mapPunct(ch, last_, englishPunct_);
@@ -503,7 +591,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
         if (candidates_.empty()) return result;
         const Candidate chosen = candidates_[selected_];
         const Lang lang = chosen.lang;
-        result.commit = take(selected_);
+        result.commit = take(result, selected_);
         remember(result, chosen, true);
         if (!isPhrase(chosen)) autoSpace(result, lang);
         if (!composing()) finishParts(result);

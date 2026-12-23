@@ -3,6 +3,7 @@
 // Usage: mk_service_test <path to more_keyboard.dll>
 #include <atomic>
 #include "ipc.h"
+#include "mk/user_words.h"
 
 #include <windows.h>
 
@@ -833,6 +834,77 @@ void run(Program& p) {
   check(a.field.text == L"你好你好慢 Haus danke Haus ", "text behind the cursor does not count: " + utf8(a.field.text));
   p.clear(a);
 
+  // Codes of phrases that start with digits. The digits go to the program, as ever.
+  auto digits = [&](Document& d, const std::string& s) {
+    for (char c : s) {
+      check(!p.key(d, static_cast<UINT>(c)), std::string("digit goes to the program: ") + c);
+      d.field.program(d.field.text + static_cast<wchar_t>(c));
+    }
+  };
+  auto offered = [&] {
+    const ULONGLONG begin = GetTickCount64();
+    while (GetTickCount64() - begin < 200) {
+      pump();
+      Sleep(5);
+    }
+    return p.ui.open == 1 ? firstCandidate(p) : std::wstring();
+  };
+  a.field.program(L"Tel. ");
+  digits(a, "77");
+  check(offered().empty(), "nothing before the code is complete");
+  digits(a, "8");
+  check(offered() == L"上海市", "the phrase is offered");
+  check(p.key(a, VK_TAB), "Tab takes it");
+  a.field.runWaiting();
+  expect(a, L"Tel. 上海市", "in place of the digits");
+  check(p.ui.open == 0 && !p.key(a, VK_TAB), "the next Tab belongs to the program");
+  for (UINT vk : {static_cast<UINT>(VK_SPACE), static_cast<UINT>(VK_RETURN), static_cast<UINT>(VK_BACK), static_cast<UINT>(VK_ESCAPE),
+                  static_cast<UINT>(VK_LEFT), static_cast<UINT>('1')}) {
+    p.clear(a);
+    digits(a, "778");
+    check(offered() == L"上海市", "offered again");
+    check(!p.key(a, vk) && p.ui.open == 0, "another key keeps the digits: " + std::to_string(vk));
+    a.field.runWaiting();
+    expect(a, L"778", "digits stay");
+  }
+  p.clear(a);
+  digits(a, "778");
+  check(!p.key(a, VK_TAB), "Tab right after the digits belongs to the program");
+  check(offered().empty(), "and ends it");
+  p.clear(a);
+  digits(a, "9778");
+  check(offered().empty(), "not at the end of a longer number");
+  p.clear(a);
+  digits(a, "778");
+  offered();
+  check(!p.key(a, VK_TAB, {VK_SHIFT, VK_LSHIFT}), "Shift+Tab belongs to the program");
+  p.clear(a);
+  digits(a, "778");
+  offered();
+  a.field.program(L"778 and more");
+  check(!p.key(a, VK_TAB), "nothing is replaced elsewhere");
+  expect(a, L"778 and more", "text that changed stays");
+  p.clear(a);
+  a.field.password = true;
+  digits(a, "778");
+  check(offered().empty(), "nothing for a password");
+  a.field.password = false;
+  p.clear(a);
+  digits(a, "778");
+  offered();
+  p.focus(b);
+  check(p.ui.open == 0 && !p.key(b, VK_TAB), "another field ends it");
+  p.focus(a);
+  p.clear(a);
+  a.field.program(L"Nr. ");
+  digits(a, "7");
+  p.type(a, "ni");
+  check(firstCandidate(p) == L"北京市", "letters after the digit: " + utf8(firstCandidate(p)));
+  p.key(a, VK_SPACE);
+  a.field.runWaiting();
+  expect(a, L"Nr. 北京市", "digit and letters are replaced");
+  p.clear(a);
+
   // Chinese punctuation after Chinese, unless the server says English only.
   p.type(a, "nihao");
   p.key(a, VK_SPACE);
@@ -880,6 +952,10 @@ int wmain(int argc, wchar_t** argv) {
   std::istringstream de("Haus\t50\ndanke\t100\nman\t30\n");
   engine.loadPinyin(zh);
   engine.loadGerman(de);
+  mk::UserWords words("0123456789abcdef0123456789abcdef");
+  words.addPhrase(mk::UserWords::phraseKey("778", "上海市"), 1);
+  words.addPhrase(mk::UserWords::phraseKey("7ni", "北京市"), 2);
+  engine.setUserWords(words);
   mk::win::PipeServer server(engine, mk::win::defaultPipeName(), {}, {}, [] {
     Sleep(static_cast<DWORD>(g_stallMs.exchange(0)));
     mk::win::Prefs prefs;

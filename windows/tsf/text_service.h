@@ -122,7 +122,8 @@ class TextService final : public ITfTextInputProcessorEx,
   STDMETHODIMP GetCurrentPage(UINT* puPage) override;
 
   HRESULT applyCaptured(const std::shared_ptr<CompositionTarget>& target, TfEditCookie cookie,
-                        const std::wstring& commit, const std::wstring& remaining, std::size_t deleteBefore);
+                        const std::wstring& commit, const std::wstring& remaining, std::size_t deleteBefore,
+                        const std::wstring& deleteText);
   HRESULT finishCompositionKeepText(const std::shared_ptr<CompositionTarget>& target, TfEditCookie cookie);
   HRESULT readCaretRect(const std::shared_ptr<CompositionTarget>& target, TfEditCookie cookie, ITfContextView* view,
                         bool selection, RECT* caret, bool* ok);
@@ -163,7 +164,7 @@ class TextService final : public ITfTextInputProcessorEx,
   void rememberOlderTarget(const std::shared_ptr<CompositionTarget>& target);
   std::shared_ptr<CompositionTarget> findTargetForComposition(ITfComposition* composition);
   void requestApply(ITfContext* context, const std::wstring& commit, const std::wstring& remaining, bool asyncOnly,
-                    std::size_t deleteBefore);
+                    std::size_t deleteBefore, const std::wstring& deleteText);
   void requestFinish(const std::shared_ptr<CompositionTarget>& target);
   HRESULT requestEditSession(ITfContext* context, DWORD flags, const std::shared_ptr<EditData>& data,
                              HRESULT* sessionHr);
@@ -174,6 +175,13 @@ class TextService final : public ITfTextInputProcessorEx,
   void retryCandidates();
   void refreshModel();
   void maybeRestartServer();
+  // Digits go to the program. When the text before the cursor ends with the whole code of a
+  // phrase, the bar offers it: Tab or a click replaces the digits, any other key closes the bar.
+  // Programs may report a digit with the test call only, so both calls come here.
+  void followDigits(ITfContext* context, const KeyDecision& decision, WPARAM wParam);
+  bool tabTakesSuggestion(ITfContext* context);
+  void dropSuggestions();
+  void setUiContext(ITfContext* context);
   RECT compositionCaret(ITfContext* context);
   bool fallbackCaret(RECT* caret) const;
   void startServer();
@@ -217,6 +225,7 @@ class TextService final : public ITfTextInputProcessorEx,
   PipeSource source_;
   Session session_;
   int retries_ = 0;  // since the last key
+  bool suggesting_ = false;  // session_ has suggestions for uiContext_
   Prefs prefs_{};
   bool prefsFetched_ = false;
   ULONGLONG prefsFetchedAt_ = 0;
