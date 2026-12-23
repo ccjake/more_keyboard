@@ -38,6 +38,9 @@ internal object Native {
      */
     external fun key(session: Long, key: Int, codePoint: Int): ByteArray?
 
+    /** Whether this digit goes on with the code of a phrase that is being typed. */
+    external fun takesDigit(session: Long, digit: Int): Boolean
+
     external fun choose(session: Long, index: Int): ByteArray?
 
     external fun finish(session: Long): ByteArray?

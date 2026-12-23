@@ -1281,6 +1281,24 @@ class KeyboardTest {
     }
 
     @Test
+    fun digitsInTheCodeOfAPhrase() {
+        val words = Words.get(instrumentation.targetContext)
+        assertTrue(words.pin(Phrase("dz1", "上海市").key))
+        type("nihao")
+        tap("数字")
+        tap("1")  // no such code: the word is finished and the digit written, as ever
+        expect("你好1")
+        tap("字母")
+        type("dz")
+        tap("数字")
+        tap("1")
+        waitFor("phrase") { candidateTexts().firstOrNull() == "上海市" }
+        assertEquals("你好1dz1", text(first))
+        tap(candidate("上海市")!!)
+        expect("你好1上海市")
+    }
+
+    @Test
     fun candidatePutFirst() {
         type("dan")
         find("但")
@@ -1503,7 +1521,7 @@ class KeyboardTest {
                 waitFor("words while speaking") { text(first).startsWith("前这是第一种") }
                 Log.i("KeyboardTest", "first words after ${SystemClock.uptimeMillis() - down} ms")
                 if (round == 0) screenshot("voice")
-                SystemClock.sleep(maxOf(0, 5300 - (SystemClock.uptimeMillis() - down)))
+                SystemClock.sleep(maxOf(0, 6500 - (SystemClock.uptimeMillis() - down)))
                 val up = SystemClock.uptimeMillis()
                 touch(down, MotionEvent.ACTION_UP, button)
                 waitFor("end") { key("设置") != null }

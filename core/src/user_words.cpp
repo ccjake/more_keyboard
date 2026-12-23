@@ -362,6 +362,28 @@ bool UserWords::remove(const WordKey& key, std::uint64_t nowMs) {
   return true;
 }
 
+bool UserWords::removeAll(bool phrases, std::uint64_t nowMs) {
+  if (!validId(self_)) return false;
+  bool changed = false;
+  for (Record& r : records_) {
+    if (!r.live || isPhrase(r.key) != phrases) continue;
+    clock_ = nowMs > clock_ ? nowMs : clock_ + 1;
+    r.live = false;
+    r.weight = 0;
+    r.stamp = clock_;
+    r.origin = self_;
+    r.seq = ++seq_;
+    r.via.clear();
+    changed = true;
+  }
+  if (changed) dropOverflow();
+  return changed;
+}
+
+bool UserWords::forgetLearned(std::uint64_t nowMs) { return removeAll(false, nowMs); }
+
+bool UserWords::removeAllPhrases(std::uint64_t nowMs) { return removeAll(true, nowMs); }
+
 std::vector<UserWords::Word> UserWords::words() const {
   std::vector<Word> out;
   for (const Record& r : records_) {
@@ -456,7 +478,7 @@ std::string UserWords::phraseCode(std::string_view typed) {
     const unsigned char c = static_cast<unsigned char>(typed[i]);
     if (c >= 'A' && c <= 'Z') {
       out.push_back(static_cast<char>(c - 'A' + 'a'));
-    } else if ((c >= 'a' && c <= 'z') || (c == '\'' && !out.empty())) {
+    } else if ((c >= 'a' && c <= 'z') || ((c == '\'' || (c >= '0' && c <= '9')) && !out.empty())) {
       out.push_back(static_cast<char>(c));
     } else if (c == 0xC3 && i + 1 < typed.size()) {
       unsigned char next = static_cast<unsigned char>(typed[++i]);

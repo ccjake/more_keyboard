@@ -13,11 +13,11 @@ class UpdaterTest {
     private fun answer(name: String, url: String, digest: String = "sha256:AB12", size: Long = 1000) = """
         {"tag_name":"v0.11.0","body":"新版本","assets":[
           {"name":"more_keyboard-windows-x64-0.11.0.zip","size":5,"digest":"sha256:00",
-           "browser_download_url":"https://github.com/ccjake/more_keyboard/releases/download/v0.11.0/w.zip"},
+           "browser_download_url":"https://github.com/ccjake/multi_keyboard/releases/download/v0.11.0/w.zip"},
           {"name":"$name","size":$size,"digest":"$digest","browser_download_url":"$url"}]}
     """.trimIndent()
 
-    private val good = "https://github.com/ccjake/more_keyboard/releases/download/v0.11.0/more_keyboard-android-0.11.0.apk"
+    private val good = "https://github.com/ccjake/multi_keyboard/releases/download/v0.11.0/more_keyboard-android-0.11.0.apk"
 
     @Test
     fun readsTheAndroidPackage() {
@@ -27,6 +27,8 @@ class UpdaterTest {
         assertEquals(1000L, release.size)
         assertEquals("ab12", release.sha256)
         assertEquals("新版本", release.notes)
+        val before = good.replace("multi_keyboard", "more_keyboard")
+        assertEquals(before, Updater.parse(answer("more_keyboard-android-0.11.0.apk", before))!!.url)
     }
 
     @Test

@@ -397,6 +397,16 @@ bool Session::wouldHandle(Key key, char32_t ch) const {
   return true;
 }
 
+bool Session::takesDigit(char32_t ch) const {
+  if (!composing() || !isAsciiDigit(ch) || source_ == nullptr || input_.size() + 1 > kMaxInput) return false;
+  Context context;
+  context.last = last_;
+  for (const Candidate& c : source_->query(input_ + static_cast<char>(ch), kQueryLimit, context)) {
+    if (isPhrase(c) && c.consumed == input_.size() + 1) return true;
+  }
+  return false;
+}
+
 KeyResult Session::choose(std::size_t index) {
   KeyResult result;
   if (!composing()) return result;
@@ -449,7 +459,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
     afterDigit_ = false;
 
     if (key == Key::Char) {
-      if (isInputLetter(ch) || ch == U'\'') {
+      if (isInputLetter(ch) || ch == U'\'' || takesDigit(ch)) {
         if (input_.size() + utf8Len(ch) <= kMaxInput) {
           appendUtf8(input_, ch);
           refresh();

@@ -140,6 +140,30 @@ extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeW
   }
 }
 
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeWords_forgetLearned(JNIEnv*, jclass,
+                                                                                         jlong words, jlong nowMs) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    mk::UserWords* holder = findWords(words);
+    if (holder == nullptr) return JNI_FALSE;
+    return holder->forgetLearned(static_cast<std::uint64_t>(nowMs)) ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeWords_removeAllPhrases(JNIEnv*, jclass,
+                                                                                         jlong words, jlong nowMs) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    mk::UserWords* holder = findWords(words);
+    if (holder == nullptr) return JNI_FALSE;
+    return holder->removeAllPhrases(static_cast<std::uint64_t>(nowMs)) ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
+}
+
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_NativeWords_phraseCode(JNIEnv* env,
                                                                                                jclass,
                                                                                                jbyteArray typed) {

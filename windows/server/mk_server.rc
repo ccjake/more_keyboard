@@ -1,5 +1,6 @@
 // Icon and name of mk_server.exe, as Task Manager shows them.
 #include <winres.h>
+#pragma code_page(65001)
 
 #ifndef MK_VERSION
 #define MK_VERSION "dev"
@@ -17,8 +18,8 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "FileDescription", "more_keyboard"
-      VALUE "ProductName", "more_keyboard"
+      VALUE "FileDescription", L"多元输入法"
+      VALUE "ProductName", L"多元输入法"
       VALUE "OriginalFilename", "mk_server.exe"
       VALUE "FileVersion", MK_VERSION
       VALUE "ProductVersion", MK_VERSION

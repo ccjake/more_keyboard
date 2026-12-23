@@ -50,6 +50,9 @@ class UserWords {
   // From the candidate list: a learned word is removed, a dictionary word is
   // hidden. Both are remembered, so that other devices do not bring it back.
   bool remove(const WordKey& key, std::uint64_t nowMs);
+  // Removes every learned word, so that the candidates are those of the dictionaries again.
+  // Leaves the phrases alone.
+  bool forgetLearned(std::uint64_t nowMs);
 
   // Phrases: text the user put on a code of letters. Typing exactly that code offers it
   // first, whichever languages are on. A candidate the user put first is one too.
@@ -58,7 +61,8 @@ class UserWords {
     std::string text;
     std::size_t consumed = 0;  // bytes of the input it replaces; 0: all
   };
-  // In lower case. Empty if it cannot be a code: letters (also äöüß), apostrophes after the first.
+  // In lower case. Empty if it cannot be a code: letters (also äöüß), digits and apostrophes after
+  // the first. Devices from before digits store and pass on such a phrase, but do not offer it.
   static std::string phraseCode(std::string_view typed);
   static bool validPhraseText(std::string_view text);
   // Phrases travel as words with a code that starts with '=', which older devices store and
@@ -69,6 +73,7 @@ class UserWords {
   // a phrase key, or there are kMaxPhrases. remove() takes one away, whatever it replaces.
   bool addPhrase(const WordKey& key, std::uint64_t nowMs);
   std::vector<Phrase> phrases() const;  // newest first
+  bool removeAllPhrases(std::uint64_t nowMs);
 
   // These leave the phrases out.
   std::vector<Word> words() const;          // live words, in no particular order
@@ -111,6 +116,7 @@ class UserWords {
   static bool parsePhrase(const WordKey& key, PhrasePart& out);
   void put(const WordKey& key, bool live, std::uint64_t nowMs);
   bool removePhrase(const WordKey& key, std::uint64_t nowMs);
+  bool removeAll(bool phrases, std::uint64_t nowMs);
   void dropOverflow();
 
   std::string self_;

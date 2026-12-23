@@ -175,7 +175,7 @@ int main(int argc, char** argv) {
       RECT all{};
       GetClientRect(s, &all);
       std::vector<RECT> rows;
-      for (UINT id : {mk::win::kSetSync, mk::win::kSetSyncHint, mk::win::kSetImages, mk::win::kSetWords, mk::win::kSetSelf, mk::win::kSetTray, mk::win::kSetPhrasesLabel, mk::win::kSetPhrases,
+      for (UINT id : {mk::win::kSetSync, mk::win::kSetSyncHint, mk::win::kSetImages, mk::win::kSetWords, mk::win::kSetSelf, mk::win::kSetTray, mk::win::kSetPhrasesLabel, mk::win::kSetPhrases, mk::win::kSetLearnedLabel, mk::win::kSetForget,
                       mk::win::kSetEnglishPunct, mk::win::kSetLangLabel, mk::win::kSetLangZh, mk::win::kSetLangDe,
                       mk::win::kSetLangEn, mk::win::kSetGroupBox, mk::win::kSetAddBox, mk::win::kSetStatus,
                       mk::win::kSetAbout, mk::win::kSetUpdate, mk::win::kSetTitleInput, mk::win::kSetTitleSync,
@@ -209,7 +209,7 @@ int main(int argc, char** argv) {
         press(kPhraseAdd);
       };
       check(p && enabled(p, kPhraseAdd) && !enabled(p, kPhraseRemove) && rows() == 0, "empty list at first");
-      add(L"a1", L"x");
+      add(L"1a", L"x");
       check(rows() == 0 && textOf(p, kPhraseStatus).find(L"字母") != std::wstring::npos, "a code of letters");
       add(L"dz", L"  ");
       check(rows() == 0 && !textOf(p, kPhraseStatus).empty() && textOf(p, kPhraseCode) == L"dz", "text is needed");
@@ -233,10 +233,36 @@ int main(int argc, char** argv) {
       PostMessageW(GetDlgItem(p, kPhraseText), WM_KEYDOWN, VK_RETURN, 0);
       pump(app);
       check(rows() == 3, "enter adds");
+      add(L"DZ2", L"北京市");
+      check(rows() == 4 && store.phrases()[0].code == "dz2", "digits in a code");
+      store.learn({mk::WordKey{mk::Lang::Chinese, "tang ping", "躺平"}});
+      std::wstring asked;
+      bool yes = false;
+      i.answerForTests = [&](const wchar_t* text) {
+        asked = text;
+        return yes;
+      };
+      auto forget = [&] { SendMessageW(s, WM_COMMAND, MAKEWPARAM(kSetForget, BN_CLICKED), 0); };
+      forget();
+      check(!asked.empty() && store.liveTexts().size() == 1, "asks before the learned words go");
+      yes = true;
+      forget();
+      check(store.liveTexts().empty() && store.phrases().size() == 4 &&
+                textOf(s, kSetStatus).find(L"已初始化") != std::wstring::npos, "learned words gone, phrases stay");
+      store.learn({mk::WordKey{mk::Lang::Chinese, "tang ping", "躺平"}});
+      yes = false;
+      press(kPhraseClear);
+      check(rows() == 4, "asks before the phrases go");
+      yes = true;
+      check(enabled(p, kPhraseClear), "there is something to clear");
+      press(kPhraseClear);
+      check(rows() == 0 && store.phrases().empty() && store.liveTexts().size() == 1 && !enabled(p, kPhraseClear),
+            "phrases gone, learned words stay");
+      i.answerForTests = nullptr;
       RECT all{};
       GetClientRect(p, &all);
       std::vector<RECT> places;
-      for (UINT id = kPhraseHint; id <= kPhraseStatus; ++id) {
+      for (UINT id = kPhraseHint; id <= kPhraseClear; ++id) {
         RECT r{}, both{};
         GetWindowRect(GetDlgItem(p, static_cast<int>(id)), &r);
         MapWindowPoints(nullptr, p, reinterpret_cast<POINT*>(&r), 2);

@@ -17,6 +17,12 @@ internal object NativeWords {
 
     external fun remove(words: Long, lang: Int, code: ByteArray, text: ByteArray, nowMs: Long): Boolean
 
+    /** Removes the learned words; the phrases stay. */
+    external fun forgetLearned(words: Long, nowMs: Long): Boolean
+
+    /** Removes the phrases; the learned words stay. */
+    external fun removeAllPhrases(words: Long, nowMs: Long): Boolean
+
     /** [typed] as the code of a phrase, in lower case. Empty if it cannot be one. */
     external fun phraseCode(typed: ByteArray): ByteArray?
 

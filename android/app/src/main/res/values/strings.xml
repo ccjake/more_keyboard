@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name" translatable="false">more_keyboard</string>
+    <string name="app_name" translatable="false">多元输入法</string>
     <string name="subtype_label">中文、德语和英语</string>
     <string name="key_shift">大写</string>
     <string name="key_backspace">删除</string>
@@ -25,25 +25,23 @@
     <string name="voice_no_microphone">用不了麦克风，可能正被其他应用占用</string>
     <string name="voice_no_model">语音识别无法启动，请稍后再试。还不行就在设置里重新下载语音模型</string>
     <string name="settings_voice">语音输入</string>
-    <string name="settings_voice_note">下载语音模型后，长按空格键，震动后开始说话，松开结束。支持中文和英语，不支持德语。识别在手机上进行，录音不会上传，也不会保存。</string>
+    <string name="settings_voice_note">下载语音模型后，长按空格键，震动后开始说话，松开结束。松开后会把整段话再识别一遍，改正错字并补上漏掉的标点。支持中文和英语，不支持德语。识别在手机上进行，录音不会上传，也不会保存。</string>
     <string name="settings_voice_credit">语音模型 X-ASR-zh-en，标点模型 CT-Transformer（FunASR），识别程序 sherpa-onnx，都使用 Apache-2.0 许可证</string>
     <string name="voice_model">语音模型</string>
-    <string name="voice_again">松手后再听一遍</string>
-    <string name="voice_again_ask">松开空格键后，用更准的模型把整段话重新识别一遍，并优先选用你的自造词和常用词。测试录音里错字少了约四分之一。要下载 %1$d MB，解压后占用约 180 MB，说话时也会多占内存。建议使用 Wi-Fi。</string>
-    <string name="voice_again_no_memory">这部手机的内存不到 6 GB，不能同时用两个语音模型</string>
-    <string name="voice_marks">自动补标点</string>
-    <string name="voice_marks_ask">松开空格键后，把漏掉的逗号、句号和问号补上。要下载 %1$d MB，解压后占用约 75 MB。建议使用 Wi-Fi。</string>
     <string name="voice_model_missing">未下载</string>
+    <string name="voice_model_partial">未下载完整</string>
     <string name="voice_model_downloading">正在下载 %1$d%%</string>
-    <string name="voice_model_unpacking">正在解压…</string>
+    <string name="voice_model_unpacking">正在解压… %1$d%%</string>
     <string name="voice_model_ready">已下载</string>
-    <string name="voice_model_ask">要下载语音模型吗？下载 %1$d MB，解压后占用约 170 MB。建议使用 Wi-Fi。</string>
+    <string name="voice_model_ask">要下载语音模型吗？下载 %1$d MB，解压后占用约 %2$d MB。建议使用 Wi-Fi。</string>
+    <string name="voice_model_little_memory">这部手机的内存不到 6 GB，不包括松手后再识别一遍用的模型。</string>
+    <string name="voice_model_partial_ask">语音模型还没有下载完整，还要下载 %1$d MB。下载完后，松开空格键时识别得更准，也会补上标点。建议使用 Wi-Fi。</string>
     <string name="voice_model_download">下载</string>
-    <string name="voice_model_stop_ask">要停止下载吗？下次要从头下载。</string>
+    <string name="voice_model_stop_ask">要停止下载吗？已经下载好的部分会保留。</string>
     <string name="voice_model_stop">停止下载</string>
     <string name="voice_model_delete_ask">要删除语音模型吗？再用语音输入时要重新下载。</string>
     <string name="voice_model_delete">删除</string>
-    <string name="voice_model_no_space">空间不足，需要约 400 MB 可用空间</string>
+    <string name="voice_model_no_space">空间不足，需要约 %1$d MB 可用空间</string>
     <string name="voice_model_failed">下载失败，请稍后再试</string>
     <string name="voice_permission">麦克风权限</string>
     <string name="voice_permission_on">已允许</string>
@@ -90,15 +88,23 @@
     <string name="settings_number_row_note">在字母上方显示一行数字键</string>
     <string name="settings_phrases">自造词</string>
     <string name="settings_phrases_note">输入匹配码时，对应的文字排在第一个候选。同一个匹配码可以有几条，后添加的在前。</string>
+    <string name="settings_forget">初始化词库</string>
+    <string name="settings_forget_ask">要把词库恢复成原来的样子吗？学到的词和它们的排序会清除，自造词和“放到首位”的候选会保留。\n\n打开了“同步词库”时，设备组里的其他设备也会一起初始化。清除后不能恢复。</string>
+    <string name="settings_forget_do">初始化</string>
+    <string name="settings_forget_done">词库已初始化，自造词没有变</string>
+    <string name="settings_forget_nothing">没有学到的词，词库已经是原来的样子</string>
     <string name="phrase_add">添加自造词</string>
     <string name="phrase_edit">修改自造词</string>
+    <string name="phrase_clear">清空自造词</string>
+    <string name="phrase_clear_ask">要清空全部自造词吗？“放到首位”的候选也会取消。\n\n打开了“同步词库”时，设备组里的其他设备也会一起清空。清空后不能恢复。</string>
+    <string name="phrase_clear_do">清空</string>
     <string name="phrase_list">已添加（点一下可以修改或删除）</string>
-    <string name="phrase_code">匹配码（字母）</string>
+    <string name="phrase_code">匹配码（字母、数字）</string>
     <string name="phrase_text">输出的文字</string>
     <string name="phrase_save">保存</string>
     <string name="phrase_delete">删除</string>
     <string name="phrase_count">%1$d 条</string>
-    <string name="phrase_bad_code">只能用字母（a–z、ä ö ü ß），最多 48 个</string>
+    <string name="phrase_bad_code">要以字母开头，只能用字母和数字，最多 48 个</string>
     <string name="phrase_no_text">请填写输出的文字</string>
     <string name="phrase_bad_text">文字太长或者不能用，最多约 200 个汉字</string>
     <string name="phrase_too_many">没有保存：自造词最多 1000 条</string>
@@ -112,7 +118,7 @@
     <string name="settings_candidate_languages_note">可以多选，打字时一起出现在候选里</string>
     <string name="settings_about">关于</string>
     <string name="settings_version">版本 %1$s</string>
-    <string name="settings_about_line">GPL-3.0 · github.com/ccjake/more_keyboard</string>
+    <string name="settings_about_line">GPL-3.0 · github.com/ccjake/multi_keyboard</string>
     <string name="clip_expand">展开剪贴板</string>
     <string name="clip_image">[复制的图片]</string>
     <string name="clip_image_refused">这个输入框不能粘贴图片</string>
@@ -143,7 +149,7 @@
     <string name="sync_enable">剪贴板同步</string>
     <string name="sync_images">同步图片</string>
     <string name="sync_images_note">复制的图片也会同步，最大 10 MB。能否粘贴取决于所用的应用。</string>
-    <string name="sync_words">同步学到的词和自造词</string>
+    <string name="sync_words">同步词库</string>
     <string name="sync_words_note">在设备组的设备之间同步学到的词、自造词和删除的选词。</string>
     <string name="sync_device_name">本机名称：%s</string>
     <string name="sync_on">同步已打开</string>

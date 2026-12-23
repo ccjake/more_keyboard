@@ -17,7 +17,7 @@ data class Phrase(val code: String, val text: String) {
     val key: WordKey get() = WordKey(WordKey.GERMAN, "=$code", text)
 
     companion object {
-        /** [typed] in lower case, or null if it cannot be a code: only letters, not too long. */
+        /** [typed] in lower case, or null if it cannot be a code: letters and digits, a letter first, not too long. */
         fun codeOf(typed: String): String? =
             NativeWords.phraseCode(typed.toByteArray(Charsets.UTF_8))?.takeIf { it.isNotEmpty() }
                 ?.let { String(it, Charsets.UTF_8) }
@@ -68,6 +68,11 @@ class UserWordStore(file: File, selfId: String) {
     fun pin(key: WordKey): Boolean = change {
         NativeWords.addPhrase(it, utf8(key.code), utf8(key.text), System.currentTimeMillis())
     }
+
+    /** Back to the words of the dictionaries. The phrases stay. */
+    fun forgetLearned(): Boolean = change { NativeWords.forgetLearned(it, System.currentTimeMillis()) }
+
+    fun removeAllPhrases(): Boolean = change { NativeWords.removeAllPhrases(it, System.currentTimeMillis()) }
 
     /** Newest first. */
     fun phrases(): List<Phrase> = synchronized(lock) {

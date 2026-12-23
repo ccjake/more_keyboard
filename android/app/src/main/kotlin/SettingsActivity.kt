@@ -41,8 +41,6 @@ class SettingsActivity : Activity() {
     private var phraseList: LinearLayout? = null
     private var voiceEntry: LinearLayout? = null
     private var voiceModelRow: LinearLayout? = null
-    private var voiceAgainRow: LinearLayout? = null
-    private var voiceMarksRow: LinearLayout? = null
     private var voicePermissionRow: LinearLayout? = null
     private var langZh: CheckBox? = null
     private var langDe: CheckBox? = null
@@ -123,7 +121,8 @@ class SettingsActivity : Activity() {
         phraseEntry = phrases
         val voice = ui.row(getString(R.string.settings_voice), null) { open(PAGE_VOICE) }
         voiceEntry = voice
-        ui.addRows(typing, languages, phrases, voice, punct)
+        val forget = ui.row(getString(R.string.settings_forget), null) { askToForget() }
+        ui.addRows(typing, languages, phrases, forget, voice, punct)
         root.addView(typing)
 
         root.addView(ui.section(getString(R.string.settings_group)))
@@ -164,7 +163,21 @@ class SettingsActivity : Activity() {
         }
     }
 
-    /** The user's own words: a code of letters, and the text it gives. */
+    private fun ask(message: String, action: Int, run: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setMessage(message)
+            .setPositiveButton(action) { _, _ -> run() }
+            .setNegativeButton(R.string.sync_cancel, null)
+            .show()
+    }
+
+    private fun askToForget() = ask(getString(R.string.settings_forget_ask), R.string.settings_forget_do) {
+        val changed = Words.get(this).forgetLearned()
+        val message = if (changed) R.string.settings_forget_done else R.string.settings_forget_nothing
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    /** The user's own words: a code of letters and digits, and the text it gives. */
     private fun buildPhrasePage(root: LinearLayout) {
         title = getString(R.string.settings_phrases)
         root.addView(ui.section(getString(R.string.settings_phrases_note)))
@@ -182,6 +195,17 @@ class SettingsActivity : Activity() {
         list.removeAllViews()
         val phrases = Words.get(this).phrases()
         if (phrases.isEmpty()) return
+        val clear = ui.card()
+        ui.addRows(
+            clear,
+            ui.row(getString(R.string.phrase_clear), null) {
+                ask(getString(R.string.phrase_clear_ask), R.string.phrase_clear_do) {
+                    Words.get(this).removeAllPhrases()
+                    refreshPhrases()
+                }
+            },
+        )
+        list.addView(clear)
         list.addView(ui.section(getString(R.string.phrase_list)))
         val card = ui.card()
         val rows = phrases.map { phrase ->
@@ -270,25 +294,11 @@ class SettingsActivity : Activity() {
         title = getString(R.string.settings_voice)
         root.addView(ui.section(getString(R.string.settings_voice_note)))
         val card = ui.card()
-        val model = ui.row(getString(R.string.voice_model), null) {
-            tapVoiceModel(VoiceModel.LIVE, R.string.voice_model_ask)
-        }
+        val model = ui.row(getString(R.string.voice_model), null) { tapVoiceModel() }
         voiceModelRow = model
-        val again = ui.row(getString(R.string.voice_again), null) {
-            if (VoiceModel.WHOLE.state(this) == VoiceModel.State.Missing && !VoiceInput.canHearAgain(this)) {
-                Toast.makeText(this, R.string.voice_again_no_memory, Toast.LENGTH_LONG).show()
-            } else {
-                tapVoiceModel(VoiceModel.WHOLE, R.string.voice_again_ask)
-            }
-        }
-        voiceAgainRow = again
-        val marks = ui.row(getString(R.string.voice_marks), null) {
-            tapVoiceModel(VoiceModel.MARKS, R.string.voice_marks_ask)
-        }
-        voiceMarksRow = marks
         val permission = ui.row(getString(R.string.voice_permission), null) { askForMicrophone() }
         voicePermissionRow = permission
-        ui.addRows(card, model, again, marks, permission)
+        ui.addRows(card, model, permission)
         root.addView(card)
         root.addView(ui.section(getString(R.string.settings_voice_credit)))
     }
@@ -312,59 +322,65 @@ class SettingsActivity : Activity() {
         }
     }
 
-    private fun tapVoiceModel(model: VoiceModel, question: Int) {
-        fun ask(message: String, action: Int, run: () -> Unit) {
-            AlertDialog.Builder(this)
-                .setMessage(message)
-                .setPositiveButton(action) { _, _ -> run() }
+    private fun tapVoiceModel() {
+        fun download() {
+            VoiceModels.download(this)
+            askForMicrophone()
+        }
+        val missing = VoiceModels.missing(this)
+        val size = megabytes(missing.sumOf { it.size })
+        when (VoiceModels.state(this)) {
+            VoiceModels.State.Missing -> {
+                val unpacked = megabytes(missing.sumOf { it.unpacked })
+                val question = getString(R.string.voice_model_ask, size, unpacked)
+                val without = if (VoiceInput.canHearAgain(this)) "" else "\n\n" + getString(R.string.voice_model_little_memory)
+                ask(question + without, R.string.voice_model_download) { download() }
+            }
+            VoiceModels.State.Partial -> AlertDialog.Builder(this)
+                .setMessage(getString(R.string.voice_model_partial_ask, size))
+                .setPositiveButton(R.string.voice_model_download) { _, _ -> download() }
+                .setNeutralButton(R.string.voice_model_delete) { _, _ -> askToDeleteVoiceModel() }
                 .setNegativeButton(R.string.sync_cancel, null)
                 .show()
-        }
-        when (model.state(this)) {
-            VoiceModel.State.Missing -> ask(
-                getString(question, model.downloadMegabytes),
-                R.string.voice_model_download,
-            ) {
-                model.download(this)
-                askForMicrophone()
-            }
-            VoiceModel.State.Ready -> ask(
-                getString(R.string.voice_model_delete_ask),
-                R.string.voice_model_delete,
-            ) { model.delete(this) }
-            else -> ask(getString(R.string.voice_model_stop_ask), R.string.voice_model_stop) { model.cancel() }
+            VoiceModels.State.Ready -> askToDeleteVoiceModel()
+            else -> ask(getString(R.string.voice_model_stop_ask), R.string.voice_model_stop) { VoiceModels.cancel() }
         }
     }
 
+    private fun askToDeleteVoiceModel() =
+        ask(getString(R.string.voice_model_delete_ask), R.string.voice_model_delete) { VoiceModels.delete(this) }
+
+    private fun megabytes(bytes: Long) = (bytes / 1_000_000).toInt()
+
     private fun refreshVoice() {
-        fun shown(model: VoiceModel) = when (val state = model.state(this)) {
-            VoiceModel.State.Missing -> getString(R.string.voice_model_missing)
-            VoiceModel.State.Ready -> getString(R.string.voice_model_ready)
-            VoiceModel.State.Unpacking -> getString(R.string.voice_model_unpacking)
-            is VoiceModel.State.Downloading -> getString(R.string.voice_model_downloading, state.percent)
+        val shown = when (val state = VoiceModels.state(this)) {
+            VoiceModels.State.Missing -> getString(R.string.voice_model_missing)
+            VoiceModels.State.Partial -> getString(R.string.voice_model_partial)
+            VoiceModels.State.Ready -> getString(R.string.voice_model_ready)
+            is VoiceModels.State.Unpacking -> getString(R.string.voice_model_unpacking, state.percent)
+            is VoiceModels.State.Downloading -> getString(R.string.voice_model_downloading, state.percent)
         }
-        voiceEntry?.let { ui.setValue(it, shown(VoiceModel.LIVE)) }
-        voiceModelRow?.let { ui.setValue(it, shown(VoiceModel.LIVE)) }
-        voiceAgainRow?.let { ui.setValue(it, shown(VoiceModel.WHOLE)) }
-        voiceMarksRow?.let { ui.setValue(it, shown(VoiceModel.MARKS)) }
+        voiceEntry?.let { ui.setValue(it, shown) }
+        voiceModelRow?.let { ui.setValue(it, shown) }
         voicePermissionRow?.let {
             val text = if (microphoneAllowed()) R.string.voice_permission_on else R.string.voice_permission_off
             ui.setValue(it, getString(text))
         }
     }
 
-    private fun onVoiceModelChange(failure: VoiceModel.Failure?) {
+    private fun onVoiceModelChange(failure: VoiceModels.Failure?) {
         refreshVoice()
         val message = when (failure) {
-            VoiceModel.Failure.NoSpace -> R.string.voice_model_no_space
-            VoiceModel.Failure.Download -> R.string.voice_model_failed
-            VoiceModel.Failure.Cancelled, null -> return
+            VoiceModels.Failure.NoSpace ->
+                getString(R.string.voice_model_no_space, megabytes(VoiceModels.spaceFor(VoiceModels.missing(this))))
+            VoiceModels.Failure.Download -> getString(R.string.voice_model_failed)
+            VoiceModels.Failure.Cancelled, null -> return
         }
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     override fun onPause() {
-        VoiceModel.onChange = null
+        VoiceModels.onChange = null
         super.onPause()
     }
 
@@ -612,7 +628,7 @@ class SettingsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        VoiceModel.onChange = ::onVoiceModelChange
+        VoiceModels.onChange = ::onVoiceModelChange
         refreshFromPrefs()
     }
 

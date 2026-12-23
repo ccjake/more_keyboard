@@ -11,11 +11,14 @@ import kotlin.concurrent.thread
 
 /**
  * A model for the voice input, as int8 from the sherpa-onnx project: two versions of X-ASR-zh-en and
- * CT-Transformer, all Apache-2.0. Too big for the app: each is downloaded once, when the user asks for it.
+ * CT-Transformer, all Apache-2.0. Too big for the app: they are downloaded once, together, when the user
+ * asks for it. See [VoiceModels].
  */
 internal class VoiceModel private constructor(
     path: String,
-    size: Long,
+    val size: Long,
+    /** About what the files take. */
+    val unpacked: Long,
     sha256: String,
     private val folderName: String,
     /** The files that are needed, and their SHA-256. */
@@ -28,7 +31,6 @@ internal class VoiceModel private constructor(
         sha256 = sha256,
         notes = "",
     )
-    val downloadMegabytes = (size / 1_000_000).toInt()
 
     val encoder get() = file("encoder")
     val decoder get() = file("decoder")
@@ -36,95 +38,41 @@ internal class VoiceModel private constructor(
 
     private fun file(start: String) = files.keys.first { it.startsWith(start) }
 
-    sealed interface State {
-        data object Missing : State
-        data class Downloading(val percent: Int) : State
-        data object Unpacking : State
-        data object Ready : State
-    }
-
-    enum class Failure { NoSpace, Download, Cancelled }
-
-    private var running: State? = null  // only on the main thread
-    @Volatile private var cancelled = false
-
-    private fun home(context: Context) = File(context.filesDir, "voice")
-    fun folder(context: Context) = File(home(context), folderName)
+    fun folder(context: Context) = File(VoiceModels.home(context), folderName)
     fun installed(context: Context) = folder(context).isDirectory  // it gets its name when it is complete
 
-    fun state(context: Context): State =
-        running ?: if (installed(context)) State.Ready else State.Missing
-
-    fun cancel() {
-        cancelled = true
-    }
-
-    /** Goes on if the settings are closed. */
-    fun download(context: Context) {
-        val app = context.applicationContext
-        if (state(app) != State.Missing) return
-        cancelled = false
-        change(State.Downloading(0), null)
-        thread(name = "voice model") {
-            val home = home(app)
-            val file = File(home, "$folderName.download")
-            val fresh = File(home, "$folderName.new")
-            File(home, "download").delete()  // of 0.18.0
-            File(home, "new").deleteRecursively()
-            val failure = try {
-                home.mkdirs()
-                file.delete()
-                if (home.usableSpace < SPACE_NEEDED) {
-                    Failure.NoSpace
-                } else {
-                    var shown = 0
-                    Updater.download(archive, file) { share ->
-                        if (cancelled) throw IOException("cancelled")
-                        val percent = (share * 100).toInt()
-                        if (percent != shown) {
-                            shown = percent
-                            main.post { change(State.Downloading(percent), null) }
-                        }
-                    }
-                    main.post { change(State.Unpacking, null) }
-                    fresh.deleteRecursively()
-                    fresh.mkdirs()
-                    file.inputStream().use { unpack(BZip2Input(it), fresh, files) { cancelled } }
-                    if (cancelled) throw IOException("cancelled")
-                    if (!fresh.renameTo(folder(app))) throw IOException("rename")
-                    null
-                }
-            } catch (_: Exception) {
-                if (cancelled) Failure.Cancelled else Failure.Download
+    /** Not on the main thread. Throws if it does not work or [cancelled] says so. */
+    fun fetch(context: Context, cancelled: () -> Boolean, progress: (Float) -> Unit, unpacking: () -> Unit) {
+        val home = VoiceModels.home(context)
+        val file = File(home, "$folderName.download")
+        val fresh = File(home, "$folderName.new")
+        try {
+            Updater.download(archive, file) { share ->
+                if (cancelled()) throw IOException("cancelled")
+                progress(share)
             }
+            unpacking()
+            fresh.deleteRecursively()
+            fresh.mkdirs()
+            file.inputStream().use { unpack(BZip2Input(it), fresh, files, cancelled) }
+            if (cancelled()) throw IOException("cancelled")
+            if (!fresh.renameTo(folder(context))) throw IOException("rename")
+        } finally {
             file.delete()
             fresh.deleteRecursively()
-            main.post { change(null, failure) }
         }
-    }
-
-    fun delete(context: Context) {
-        SpeechEngine.unloadAll()
-        folder(context).deleteRecursively()
-        change(running, null)
-    }
-
-    private fun change(state: State?, failure: Failure?) {
-        running = state
-        onChange?.invoke(failure)
     }
 
     companion object {
         const val TOKENS = "tokens.txt"
         private const val JOINER_HASH = "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3"
         private const val TOKENS_HASH = "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c"
-        private const val SPACE_NEEDED = 400_000_000L  // archive and unpacked files, and a little
-        private val main = Handler(Looper.getMainLooper())
 
         /** Recognises 480 ms at a time, while the user speaks. */
         val LIVE = VoiceModel(
             "asr-models/sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05",
             133_895_136,
+            170_000_000,
             "fa5f63d618e5a01526e275a358bb7772e403f84808a4769fba52cffd8160bf74",
             "x-asr-480ms-1",
             mapOf(
@@ -139,6 +87,7 @@ internal class VoiceModel private constructor(
         val WHOLE = VoiceModel(
             "asr-models/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03",
             136_396_739,
+            180_000_000,
             "5d02c36d7b44e886b7c8f0d8e051f8713acab96c264bb6ef9e718be39a6a2224",
             "x-asr-whole-1",
             mapOf(
@@ -155,13 +104,11 @@ internal class VoiceModel private constructor(
         val MARKS = VoiceModel(
             "punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8",
             64_717_756,
+            75_000_000,
             "c0d5aa5f8eeb686032345e180bedf39319dc2e0556781c6264bcadba8328a6e1",
             "ct-punct-1",
             mapOf(MARKS_FILE to "65a3fb9f5ad7bfb96bf69e0dc4481df97f6ee60513c1d94ce981ba6effd524b1"),
         )
-
-        /** Called on the main thread after every change of a model; the failure is null if there is none. */
-        var onChange: ((Failure?) -> Unit)? = null
 
         /** Writes the [wanted] files of a tar archive into [folder], and throws if one is missing or different. */
         fun unpack(tar: InputStream, folder: File, wanted: Map<String, String>, cancelled: () -> Boolean = { false }) {
@@ -211,5 +158,115 @@ internal class VoiceModel private constructor(
             }
             return true
         }
+    }
+}
+
+/** All the models of the voice input as the user sees them: one download. */
+internal object VoiceModels {
+    sealed interface State {
+        data object Missing : State
+        /** Some are there: an earlier version loaded them one by one, or the download ended early. */
+        data object Partial : State
+        data class Downloading(val percent: Int) : State
+        data class Unpacking(val percent: Int) : State
+        data object Ready : State
+    }
+
+    enum class Failure { NoSpace, Download, Cancelled }
+
+    private const val SPACE_LEFT = 50_000_000L
+    private val main = Handler(Looper.getMainLooper())
+    private var running: State? = null  // only on the main thread
+    @Volatile private var cancelled = false
+
+    /** Called on the main thread after every change; the failure is null if there is none. */
+    var onChange: ((Failure?) -> Unit)? = null
+
+    fun home(context: Context) = File(context.filesDir, "voice")
+
+    /** The one that is needed comes first. The most exact one only where there is memory for it. */
+    fun wanted(hearsAgain: Boolean): List<VoiceModel> =
+        listOf(VoiceModel.LIVE, VoiceModel.MARKS) + if (hearsAgain) listOf(VoiceModel.WHOLE) else emptyList()
+
+    fun missing(context: Context): List<VoiceModel> =
+        wanted(VoiceInput.canHearAgain(context)).filter { !it.installed(context) }
+
+    /** Free bytes needed to load [models] one after the other: an archive goes when its files are there. */
+    fun spaceFor(models: List<VoiceModel>): Long {
+        var kept = 0L
+        var most = 0L
+        for (model in models) {
+            kept += model.unpacked
+            most = maxOf(most, kept + model.size)
+        }
+        return if (models.isEmpty()) 0 else most + SPACE_LEFT
+    }
+
+    fun state(context: Context): State = running ?: when {
+        missing(context).isEmpty() -> State.Ready
+        ALL.any { it.installed(context) } -> State.Partial
+        else -> State.Missing
+    }
+
+    fun cancel() {
+        cancelled = true
+    }
+
+    /** Loads those that are missing. Goes on if the settings are closed. */
+    fun download(context: Context) {
+        val app = context.applicationContext
+        if (running != null) return
+        val models = missing(app)
+        if (models.isEmpty()) return
+        cancelled = false
+        change(State.Downloading(0), null)
+        thread(name = "voice models") {
+            val failure = try {
+                val home = home(app)
+                home.mkdirs()
+                home.listFiles()?.forEach {  // of a download that was killed; 0.18.0 had no names before the dot
+                    if (it.name.endsWith("download") || it.name.endsWith("new")) it.deleteRecursively()
+                }
+                if (home.usableSpace < spaceFor(models)) {
+                    Failure.NoSpace
+                } else {
+                    val total = models.sumOf { it.size }
+                    var done = 0L
+                    var shown = 0
+                    for (model in models) {
+                        model.fetch(app, { cancelled }, { share ->
+                            val percent = ((done + share.toDouble() * model.size) * 100 / total).toInt()
+                            if (percent != shown) {
+                                shown = percent
+                                main.post { change(State.Downloading(percent), null) }
+                            }
+                        }) {
+                            val percent = ((done + model.size) * 100 / total).toInt()
+                            shown = -1
+                            main.post { change(State.Unpacking(percent), null) }
+                        }
+                        done += model.size
+                    }
+                    null
+                }
+            } catch (_: Exception) {
+                if (cancelled) Failure.Cancelled else Failure.Download
+            }
+            main.post { change(null, failure) }
+        }
+    }
+
+    fun delete(context: Context) {
+        if (running != null) return
+        SpeechEngine.unloadAll()
+        ALL.forEach { it.folder(context).deleteRecursively() }
+        change(null, null)
+    }
+
+    private val ALL get() = wanted(true)
+
+    private fun change(state: State?, failure: Failure?) {
+        running = state
+        onChange?.invoke(failure)
     }
 }

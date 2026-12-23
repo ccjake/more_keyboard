@@ -67,6 +67,10 @@ class Session {
   // Same decision as onKey(...).handled, without changing anything.
   bool wouldHandle(Key key, char32_t ch = 0) const;
 
+  // While composing: whether this digit belongs to the input, because the code of a phrase
+  // goes on with it. Then onKey adds it; other digits choose a candidate or do nothing.
+  bool takesDigit(char32_t ch) const;
+
   // Takes the candidate at `index` on the current page, as a click does.
   KeyResult choose(std::size_t index);
 

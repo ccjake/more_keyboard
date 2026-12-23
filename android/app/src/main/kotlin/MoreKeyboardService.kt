@@ -163,6 +163,10 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
             return
         }
         val current = session ?: return
+        if (current.takesDigit(codePoint)) {
+            applySessionResult(current.character(codePoint), codePoint)
+            return
+        }
         if (literalPunct && current.isComposing() && !isLetter(codePoint)) {
             val finished = current.enter()
             commitRaw(finished, codePoint, current.lastDeleteBefore)
@@ -248,7 +252,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
         val key = current.keyOf(index)
         // Put first by the user: that goes too.
         current.pinKey(index)?.let { Words.get(this).remove(it) }
-        if (!key.code.startsWith("=")) Words.get(this).remove(key)
+        Words.get(this).remove(key)
         current.requery()
         refreshCandidates()
     }

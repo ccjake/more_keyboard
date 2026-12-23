@@ -82,6 +82,54 @@ Lang langOfPhrase(std::string_view text) {
   return Lang::German;
 }
 
+using PhraseIndex = std::unordered_map<std::string, std::vector<UserWords::Phrase>>;
+
+// Only codes of phrases have digits: the phrases with this code, then those whose code goes on.
+// Session keeps a digit in the input only if there is one, so the longer ones must be here too.
+std::vector<Candidate> queryWithDigits(std::string_view input, std::size_t limit, const PhraseIndex* phrases) {
+  std::vector<Candidate> out;
+  const std::string code = UserWords::phraseCode(input);
+  auto add = [&](const UserWords::Phrase& p) {
+    if (out.size() + 1 >= limit || p.consumed != 0) return;
+    for (const Candidate& c : out) {
+      if (c.text == p.text) return;
+    }
+    Candidate c;
+    c.text = p.text;
+    c.code = "=" + p.code;
+    c.lang = langOfPhrase(p.text);
+    c.consumed = input.size();
+    c.score = 1.0;
+    out.push_back(std::move(c));
+  };
+  if (phrases != nullptr && !code.empty()) {
+    const auto exact = phrases->find(code);
+    if (exact != phrases->end()) {
+      for (const UserWords::Phrase& p : exact->second) add(p);
+    }
+    std::vector<const PhraseIndex::value_type*> longer;
+    for (const auto& item : *phrases) {
+      if (item.first.size() > code.size() && item.first.compare(0, code.size(), code) == 0) longer.push_back(&item);
+    }
+    std::sort(longer.begin(), longer.end(), [](const auto* a, const auto* b) {
+      return a->first.size() != b->first.size() ? a->first.size() < b->first.size() : a->first < b->first;
+    });
+    for (const auto* item : longer) {
+      for (const UserWords::Phrase& p : item->second) add(p);
+    }
+  }
+  for (const Candidate& c : out) {
+    if (c.text == input) return out;
+  }
+  Candidate raw;
+  raw.text = std::string(input);
+  raw.code = asciiLowerCopy(input);
+  raw.lang = Lang::Raw;
+  raw.consumed = input.size();
+  out.push_back(std::move(raw));
+  return out;
+}
+
 double foldedLog(double logProb) {
   return logProb / (1.0 + std::fabs(logProb));
 }
@@ -425,6 +473,9 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
   if (input.empty() || limit == 0) return result;
 
   const std::shared_ptr<const UserIndex> users = impl_->snapshot();
+  if (std::any_of(input.begin(), input.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+    return queryWithDigits(input, limit, users ? &users->phrases : nullptr);
+  }
   const bool useUsers = users && users->active;
   const std::vector<Unit> units = detail::tokenize(input);
   const unsigned langMask = impl_->languages.load(std::memory_order_relaxed);

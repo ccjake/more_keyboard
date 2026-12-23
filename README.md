@@ -2,15 +2,19 @@
 
 <img src="docs/images/icon.png" width="96" alt="">
 
-# more_keyboard
+# 多元输入法
+
+multi_keyboard
+
+中文 · [English](README.en.md)
 
 **Windows 和安卓输入法：中文、德语、英语不切换就能混输**
 
-[![build](https://github.com/ccjake/more_keyboard/actions/workflows/build.yml/badge.svg)](https://github.com/ccjake/more_keyboard/actions/workflows/build.yml)
-[![release](https://img.shields.io/github/v/release/ccjake/more_keyboard)](https://github.com/ccjake/more_keyboard/releases/latest)
-[![license](https://img.shields.io/github/license/ccjake/more_keyboard)](LICENSE)
+[![build](https://github.com/ccjake/multi_keyboard/actions/workflows/build.yml/badge.svg)](https://github.com/ccjake/multi_keyboard/actions/workflows/build.yml)
+[![release](https://img.shields.io/github/v/release/ccjake/multi_keyboard)](https://github.com/ccjake/multi_keyboard/releases/latest)
+[![license](https://img.shields.io/github/license/ccjake/multi_keyboard)](LICENSE)
 
-[下载最新版](https://github.com/ccjake/more_keyboard/releases/latest) · [安装](#安装) · [架构说明](docs/ARCHITECTURE.md) · [致谢](#致谢)
+[下载最新版](https://github.com/ccjake/multi_keyboard/releases/latest) · [安装](#安装) · [架构说明](docs/ARCHITECTURE.md) · [致谢](#致谢)
 
 </div>
 
@@ -68,31 +72,31 @@
 <img src="docs/images/voice.gif" width="360" alt="飞行模式下按住空格说话，文字边说边出现，松开后补上问号">
 
 - **边说边出字**，支持中文、英语和中英混说，暂不支持德语。
-- **松手后再听一遍**（可选）：用更准的模型重新识别整段话，并优先选用你的自造词和学过的词。需要 6 GB 内存。
-- **自动补标点**（可选）：补上漏掉的逗号、句号和问号。
-- 语音模型不在安装包里，要先在设置的「语音输入」里联网下载一次（134 MB，两个可选模型另计），之后不再需要网络。
+- **松手后再听一遍**：用更准的模型重新识别整段话，并优先选用你的自造词和学过的词。需要 6 GB 内存。
+- **自动补标点**：补上漏掉的逗号、句号和问号。
+- 语音模型不在安装包里，要先在设置的「语音输入」里联网下载一次（共 335 MB，内存不到 6 GB 的手机是 199 MB），之后不再需要网络。
 
 ## 其他功能
 
-- **学习和自造词**：选过的词会靠前，也可以把候选“放到首位”。这些词会在设备组里同步。
+- **学习和自造词**：选过的词会靠前，也可以把候选“放到首位”，或者给常用的文字设一个匹配码，例如 `dz1`。这些词会在设备组里同步，也可以随时把词库恢复成原来的样子。
 - **隐私**：输入内容不写日志。只有剪贴板同步、点击“检查更新”和下载语音模型时才使用网络。
 - **外观**：跟随系统的浅色和深色。安卓上可以调键盘高度、按键震动、数字行和 QWERTY / QWERTZ 布局。
 
 ## 安装
 
-从 [Releases](https://github.com/ccjake/more_keyboard/releases/latest) 下载。
+从 [Releases](https://github.com/ccjake/multi_keyboard/releases/latest) 下载。
 
 **Windows（64 位）**
 
-1. 解压 `more_keyboard-windows-x64-<版本>.zip`，双击 `install.cmd`，允许以管理员身份运行。
-2. 在“设置 > 时间和语言 > 语言和区域”里，打开中文或德语的“语言选项”，在“键盘”里添加 more_keyboard。
+1. 运行 `more_keyboard-windows-x64-<版本>-setup.exe`，在 Windows 的提示里选“是”。已经装了旧版的直接覆盖，词库和配对都会保留。
+2. 在“设置 > 时间和语言 > 语言和区域”里，打开中文或德语的“语言选项”，在“键盘”里添加“多元输入法”。
 
-目前不能在 32 位程序里使用。
+安装程序没有代码签名，Windows 可能提示“未知发布者”。卸载在 Windows 的“已安装的应用”里。目前不能在 32 位程序里使用。
 
 **安卓（8.0 起，64 位）**
 
 1. 安装 `more_keyboard-android-<版本>.apk`。
-2. 打开应用，按提示启用并选择 more_keyboard。
+2. 打开应用，按提示启用并选择“多元输入法”。
 
 **打开剪贴板同步**
 
@@ -117,7 +121,7 @@ cd android && ./gradlew assembleDebug
 
 ## 致谢
 
-more_keyboard 建立在这些开源项目之上，感谢它们的作者和贡献者。
+多元输入法建立在这些开源项目之上，感谢它们的作者和贡献者。
 
 **词库和语言模型**
 

@@ -1,5 +1,5 @@
 # Builds and tests both platforms on every push. A tag such as v0.2.0 also
-# publishes a GitHub release with the Windows package and the Android app.
+# publishes a GitHub release with the Windows setup and the Android app.
 name: Build
 
 on:
@@ -32,11 +32,18 @@ jobs:
         shell: pwsh
         run: |
           $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { 'dev' }
-          windows/install/package.ps1 -BinFolder build/windows -Zip "more_keyboard-windows-x64-$version.zip"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"  # part of the runner image
+          & $iscc /Q "/DVersion=$version" "/DBin=$PWD\build\windows" "/O$PWD" windows/install/setup.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test the setup
+        shell: pwsh
+        run: |
+          windows/install/test_setup.ps1 -Iscc "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" -Bin build/windows
+          windows/install/test_setup.ps1 -Setup (Get-Item more_keyboard-windows-x64-*-setup.exe).FullName
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: more_keyboard-windows-x64-*.zip
+          path: more_keyboard-windows-x64-*-setup.exe
           if-no-files-found: error
 
   android:
@@ -100,4 +107,4 @@ jobs:
           # The notes are the message of the tag.
           git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* --title "more_keyboard $GITHUB_REF_NAME" --notes-file notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "多元输入法 $GITHUB_REF_NAME" --notes-file notes.md

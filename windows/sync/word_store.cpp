@@ -308,6 +308,14 @@ bool WordStore::addPhrase(const WordKey& key) {
   return change([&](UserWords& words) { return words.addPhrase(key, nowMs()); });
 }
 
+bool WordStore::forgetLearned() {
+  return change([&](UserWords& words) { return words.forgetLearned(nowMs()); });
+}
+
+bool WordStore::removeAllPhrases() {
+  return change([&](UserWords& words) { return words.removeAllPhrases(nowMs()); });
+}
+
 std::vector<UserWords::Phrase> WordStore::phrases() const {
   try {
     std::lock_guard<std::mutex> lock(mu_);

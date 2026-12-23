@@ -18,8 +18,10 @@ import org.json.JSONObject
  * from this project's releases, and only if its size and SHA-256 match what GitHub gives.
  */
 object Updater {
-    const val LATEST = "https://api.github.com/repos/ccjake/more_keyboard/releases/latest"
-    private const val DOWNLOAD_PREFIX = "https://github.com/ccjake/more_keyboard/releases/download/"
+    const val LATEST = "https://api.github.com/repos/ccjake/multi_keyboard/releases/latest"
+    // GitHub answers with the repository's current name; more_keyboard is its earlier one.
+    private val DOWNLOAD_PREFIXES = listOf("multi_keyboard", "more_keyboard")
+        .map { "https://github.com/ccjake/$it/releases/download/" }
 
     data class Release(val version: String, val url: String, val size: Long, val sha256: String, val notes: String)
 
@@ -34,7 +36,7 @@ object Updater {
             val name = asset.optString("name")
             if (name != "more_keyboard-android-$version.apk") continue
             val url = asset.optString("browser_download_url")
-            if (!url.startsWith(DOWNLOAD_PREFIX)) return null
+            if (DOWNLOAD_PREFIXES.none { url.startsWith(it) }) return null
             val digest = asset.optString("digest")
             if (!digest.startsWith("sha256:")) return null
             val size = asset.optLong("size", -1)

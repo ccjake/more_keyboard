@@ -65,6 +65,18 @@ class VoiceModelTest {
     }
 
     @Test
+    fun oneDownloadForAllModels() {
+        val (live, marks, whole) = VoiceModels.wanted(true)
+        assertEquals(listOf(VoiceModel.LIVE, VoiceModel.MARKS, VoiceModel.WHOLE), listOf(live, marks, whole))
+        assertEquals("not enough memory for the last", listOf(live, marks), VoiceModels.wanted(false))
+        val all = listOf(live, marks, whole)
+        assertEquals(0L, VoiceModels.spaceFor(emptyList()))
+        assertTrue(VoiceModels.spaceFor(all) > all.sumOf { it.unpacked } + whole.size)
+        assertTrue(VoiceModels.spaceFor(all) < all.sumOf { it.unpacked + it.size })
+        assertTrue(VoiceModels.spaceFor(listOf(marks)) < VoiceModels.spaceFor(listOf(live)))
+    }
+
+    @Test
     fun noticesProcessorsThatWouldCrashTheLibrary() {
         folder.deleteRecursively()
         for (n in 0..2) File(folder, "cpu$n/cache/index2").mkdirs()

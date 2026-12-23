@@ -13,7 +13,7 @@ const GUID GUID_MoreKeyboardCandidateUi = {0xC4E8A17B, 0x2F90, 0x4D63, {0x8B, 0x
 namespace {
 
 constexpr wchar_t kClsidKey[] = L"SOFTWARE\\Classes\\CLSID\\{B0A3C5E1-7D52-4F0B-9C36-5E8B1F6A2D74}";
-constexpr wchar_t kName[] = L"more_keyboard";
+constexpr wchar_t kName[] = L"多元输入法";
 constexpr LANGID kGerman = 0x0407;
 constexpr LANGID kChinese = 0x0804;
 

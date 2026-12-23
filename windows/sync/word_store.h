@@ -29,6 +29,8 @@ class WordStore {
   bool learn(const std::vector<WordKey>& keys);
   bool remove(const WordKey& key);
   bool addPhrase(const WordKey& key);  // see UserWords::addPhrase; remove takes it away
+  bool forgetLearned();     // the phrases stay
+  bool removeAllPhrases();  // the learned words stay
   std::vector<UserWords::Phrase> phrases() const;
   std::vector<std::string> liveTexts() const;
   bool removed(const WordKey& key) const;

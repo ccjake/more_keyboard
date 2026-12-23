@@ -208,10 +208,10 @@ class SettingsTest {
         try {
             openPage(SettingsActivity.PAGE_PHRASES)
             clickText("添加自造词")
-            fill("d1", "上海")
+            fill("1d", "上海")
             clickText("保存")
             SystemClock.sleep(300)
-            assertEquals("digits cannot be typed", emptyList<Phrase>(), words.phrases())
+            assertEquals("a digit cannot come first", emptyList<Phrase>(), words.phrases())
             fill("DZ", " 上海市 ")
             clickText("保存")
             waitView("dz  →  上海市")
@@ -224,9 +224,27 @@ class SettingsTest {
             clickText("dz  →  北京市")
             clickText("删除")
             waitFor("empty") { words.phrases().isEmpty() }
+            clickText("添加自造词")
+            fill("DZ2", "南京市")
+            clickText("保存")
+            waitView("dz2  →  南京市")
             words.pin(Phrase("a", "b").key)
+            words.learn(listOf(WordKey(1, "tang ping", "躺平")))
             openPage(SettingsActivity.PAGE_MAIN)
-            waitView("1 条")
+            waitView("2 条")
+            clickText("初始化词库")
+            clickText("取消")
+            assertEquals(1, words.liveTexts().size)
+            clickText("初始化词库")
+            clickText("初始化")
+            waitFor("forgotten") { words.liveTexts().isEmpty() }
+            assertEquals("phrases stay", 2, words.phrases().size)
+            words.learn(listOf(WordKey(1, "tang ping", "躺平")))
+            openPage(SettingsActivity.PAGE_PHRASES)
+            clickText("清空自造词")
+            clickText("清空")
+            waitFor("cleared") { words.phrases().isEmpty() }
+            assertEquals("learned words stay", 1, words.liveTexts().size)
         } finally {
             Words.resetForTests(context)
         }

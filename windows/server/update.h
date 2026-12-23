@@ -1,4 +1,4 @@
-// Looks for a newer release on GitHub and downloads its Windows package. Nothing
+// Looks for a newer release on GitHub and downloads its Windows setup. Nothing
 // is sent or asked before the user presses the button in the settings window.
 #pragma once
 
@@ -14,13 +14,13 @@ namespace mk::win {
 
 struct Release {
   std::string version;  // "0.9.0"
-  std::string url;      // of the Windows package, always in this project's releases
+  std::string url;      // of the Windows setup, always in this project's releases
   std::string sha256;   // 64 lower case hex digits
   std::uint64_t size = 0;
 };
 
 // The answer of GitHub's "latest release". False if it is not a release of this
-// project with a Windows package and a checksum.
+// project with a Windows setup and a checksum.
 bool parseRelease(std::string_view json, Release& out);
 
 // Compares "major.minor.patch"; anything else, such as "dev", is older than every release.
@@ -33,7 +33,7 @@ class Updater {
     Event event = Event::CheckFailed;
     Release release;
     int percent = 0;
-    std::wstring installer;  // Ready: install.cmd of the unpacked package
+    std::wstring installer;  // Ready: the setup, whose checksum is right
   };
 
   // Messages arrive at `hwnd` as `message`, lParam: a Message* the receiver deletes.

@@ -455,6 +455,17 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Nativ
   }
 }
 
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_Native_takesDigit(JNIEnv*, jclass,
+                                                                                         jlong session, jint digit) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    SessionHolder* holder = findSession(session);
+    return holder != nullptr && holder->session.takesDigit(static_cast<char32_t>(digit)) ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
+}
+
 extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_Native_requery(JNIEnv*, jclass,
                                                                                   jlong session) {
   try {

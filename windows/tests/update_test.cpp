@@ -1,4 +1,4 @@
-// Reading GitHub's answer. "mk_update_test --network" also asks GitHub and downloads the latest package.
+// Reading GitHub's answer. "mk_update_test --network" also asks GitHub and downloads the latest setup.
 #include "../server/update.h"
 
 #include <filesystem>
@@ -25,21 +25,24 @@ const std::string kHash(64, 'a');
 std::string answer(const std::string& tag, const std::string& url, const std::string& digest, const std::string& size) {
   return R"({"url":"x","author":{"login":"a","list":[1,{"b":null}]},"tag_name":")" + tag +
          R"(","draft":false,"assets":[{"name":"other.apk","size":5,"digest":null},{"name":"more_keyboard-windows-x64-)" +
-         tag.substr(1) + R"(.zip","uploader":{"id":1},"digest":")" + digest + R"(","size":)" + size +
+         tag.substr(1) + R"(-setup.exe","uploader":{"id":1},"digest":")" + digest + R"(","size":)" + size +
          R"(,"browser_download_url":")" + url + R"("}],"body":"\"tag_name\":\"v9.9.9\" \u4e2d } ] \\"})";
 }
 
 void parsing() {
   const std::string url =
-      "https://github.com/ccjake/more_keyboard/releases/download/v1.2.3/more_keyboard-windows-x64-1.2.3.zip";
+      "https://github.com/ccjake/multi_keyboard/releases/download/v1.2.3/more_keyboard-windows-x64-1.2.3-setup.exe";
   const std::string good = answer("v1.2.3", url, "sha256:" + kHash, "1000");
   Release r;
   check(parseRelease(good, r) && r.version == "1.2.3" && r.url == url && r.sha256 == kHash && r.size == 1000, "a release");
+  const std::string before =
+      "https://github.com/ccjake/more_keyboard/releases/download/v1.2.3/more_keyboard-windows-x64-1.2.3-setup.exe";
+  check(parseRelease(answer("v1.2.3", before, "sha256:" + kHash, "1000"), r) && r.url == before, "the earlier repository name");
   for (std::size_t n = 0; n < good.size(); ++n) {
     if (parseRelease(good.substr(0, n), r)) check(false, "cut at " + std::to_string(n));
   }
-  check(!parseRelease(answer("v1.2.3", "https://example.com/more_keyboard-windows-x64-1.2.3.zip", "sha256:" + kHash, "1000"), r),
-        "a package from somewhere else");
+  check(!parseRelease(answer("v1.2.3", "https://example.com/more_keyboard-windows-x64-1.2.3-setup.exe", "sha256:" + kHash, "1000"), r),
+        "a setup from somewhere else");
   check(!parseRelease(answer("v1.2.3", url, "md5:1", "1000"), r), "no checksum");
   check(!parseRelease(answer("v1.2.3", url, "sha256:" + std::string(64, 'x'), "1000"), r), "damaged checksum");
   check(!parseRelease(answer("v1.2.3", url, "sha256:" + kHash, "0"), r) &&
@@ -86,14 +89,13 @@ void network() {
     Release release = m->release;
     old.download(release, folder.wstring());
     m = wait(hwnd, Updater::Event::Progress);
-    check(m && m->event == Updater::Event::Ready && std::filesystem::exists(m->installer) &&
-              std::filesystem::exists(folder / L"more_keyboard" / L"mk_server.exe"),
-          "downloaded and unpacked");
+    check(m && m->event == Updater::Event::Ready && std::filesystem::file_size(m->installer) == release.size,
+          "downloaded");
     release.sha256 = kHash;
     old.download(release, folder.wstring());
     m = wait(hwnd, Updater::Event::Progress);
-    check(m && m->event == Updater::Event::DownloadFailed && !std::filesystem::exists(folder / L"more_keyboard"),
-          "a package with another checksum is not unpacked");
+    check(m && m->event == Updater::Event::DownloadFailed && std::filesystem::is_empty(folder),
+          "a setup with another checksum is not kept");
     old.download(release, folder.wstring());  // the end does not wait
   }
   DestroyWindow(hwnd);

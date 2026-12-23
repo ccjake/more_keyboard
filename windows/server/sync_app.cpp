@@ -80,7 +80,7 @@ constexpr UINT kIdUnpairBase = 400;
 constexpr UINT kPairSame = 501;
 constexpr UINT kPairDiff = 502;
 constexpr UINT kSetSync = 700;     // checkbox 剪贴板同步
-constexpr UINT kSetWords = 701;    // checkbox 同步学到的词
+constexpr UINT kSetWords = 701;    // checkbox 同步词库
 constexpr UINT kSetMembers = 702;  // listbox: device group
 constexpr UINT kSetRemove = 703;   // button 移出设备组
 constexpr UINT kSetLeave = 704;    // button 离开设备组
@@ -107,6 +107,8 @@ constexpr UINT kSetTitleDevices = 724;
 constexpr UINT kSetImages = 725;        // checkbox: images on the clipboard too
 constexpr UINT kSetPhrasesLabel = 726;  // static: 自造词
 constexpr UINT kSetPhrases = 727;       // button: opens the window with the phrases
+constexpr UINT kSetLearnedLabel = 728;  // static: 学到的词
+constexpr UINT kSetForget = 729;        // button: back to the words of the dictionaries
 constexpr UINT kPhraseHint = 740;       // the window with the phrases
 constexpr UINT kPhraseCodeLabel = 741;
 constexpr UINT kPhraseCode = 742;       // edit: letters to type
@@ -116,6 +118,7 @@ constexpr UINT kPhraseAdd = 745;
 constexpr UINT kPhraseList = 746;
 constexpr UINT kPhraseRemove = 747;
 constexpr UINT kPhraseStatus = 748;
+constexpr UINT kPhraseClear = 749;
 constexpr int kCardRadius = 8;
 constexpr int kButtonRadius = 6;
 constexpr DWORD kSettingsRefreshMs = 3000;
@@ -315,7 +318,7 @@ int listSel(HWND hwnd, UINT id) {
 std::wstring aboutText() {
   std::wstring text = L"版本 ";
   text += MK_WIDEN(MK_VERSION);
-  text += L" · GPL-3.0 · github.com/ccjake/more_keyboard";
+  text += L" · GPL-3.0 · github.com/ccjake/multi_keyboard";
   return text;
 }
 
@@ -563,7 +566,7 @@ struct SyncApp::Impl {
     nid.uID = kTrayId;
     nid.uFlags = NIF_INFO;
     nid.dwInfoFlags = flags;
-    wcsncpy_s(nid.szInfoTitle, L"more_keyboard", _TRUNCATE);
+    wcsncpy_s(nid.szInfoTitle, L"多元输入法", _TRUNCATE);
     wcsncpy_s(nid.szInfo, text, _TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY, &nid);
   }
@@ -580,7 +583,7 @@ struct SyncApp::Impl {
                                               GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
                                               LR_DEFAULTCOLOR | LR_SHARED));
     if (nid.hIcon == nullptr) nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    wcsncpy_s(nid.szTip, L"more_keyboard", _TRUNCATE);
+    wcsncpy_s(nid.szTip, L"多元输入法", _TRUNCATE);
     if (Shell_NotifyIconW(NIM_ADD, &nid) == FALSE) {
       iconAdded = false;
       return false;
@@ -966,7 +969,7 @@ struct SyncApp::Impl {
     AppendMenuW(menu, MF_STRING | (syncOn ? MF_CHECKED : MF_UNCHECKED), kIdSync, L"剪贴板同步");
     AppendMenuW(menu,
                 MF_STRING | (syncWordsOn ? MF_CHECKED : MF_UNCHECKED) | (syncOn ? 0 : MF_GRAYED), kIdSyncWords,
-                L"同步学到的词和自造词");
+                L"同步词库");
     AppendMenuW(menu, MF_STRING | (syncImagesOn ? MF_CHECKED : MF_UNCHECKED) | (syncOn ? 0 : MF_GRAYED), kIdSyncImages,
                 L"同步图片");
 
@@ -1024,7 +1027,7 @@ struct SyncApp::Impl {
     std::wstring text = L"要把“";
     text += name;
     text += L"”移出设备组吗？组里的所有设备都会停止与它同步。";
-    const int answer = MessageBoxW(dialogOwner(), text.c_str(), L"more_keyboard",
+    const int answer = MessageBoxW(dialogOwner(), text.c_str(), L"多元输入法",
                                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND);
     if (answer == IDYES && node) node->remove(device.id);
   }
@@ -1032,7 +1035,7 @@ struct SyncApp::Impl {
   void confirmLeave() {
     if (!syncOn || !node) return;
     const int answer =
-        MessageBoxW(dialogOwner(), L"要让这台设备离开设备组吗？其他设备之间继续同步。", L"more_keyboard",
+        MessageBoxW(dialogOwner(), L"要让这台设备离开设备组吗？其他设备之间继续同步。", L"多元输入法",
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND);
     if (answer == IDYES && node) node->leave();
   }
@@ -1144,7 +1147,7 @@ struct SyncApp::Impl {
     settingsFont = makeUiFont(9, settingsDpi);
     titleFont = makeUiFont(9, settingsDpi, FW_SEMIBOLD);
     const int w = scale(520, settingsDpi);
-    const int h = scale(632, settingsDpi);
+    const int h = scale(666, settingsDpi);
     RECT rc{0, 0, w, h};
     AdjustWindowRectExForDpi(&rc, static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_STYLE)), FALSE,
                              static_cast<DWORD>(GetWindowLongPtrW(settingsHwnd, GWL_EXSTYLE)), settingsDpi);
@@ -1183,7 +1186,7 @@ struct SyncApp::Impl {
     auto line = [&](int top) { lines.push_back({px(28), px(top), px(492), px(top) + 1}); };
 
     move(kSetTitleInput, 20, 12, 200, 18);
-    cards.push_back(rect(16, 34, 504, 172));
+    cards.push_back(rect(16, 34, 504, 206));
     move(kSetLangLabel, 28, 38, 160, 28);
     move(kSetLangZh, 292, 38, 62, 28);
     move(kSetLangDe, 361, 38, 62, 28);
@@ -1195,35 +1198,38 @@ struct SyncApp::Impl {
     line(137);
     move(kSetPhrasesLabel, 28, 141, 330, 28);
     move(kSetPhrases, 372, 141, 120, 28);
+    line(171);
+    move(kSetLearnedLabel, 28, 175, 330, 28);
+    move(kSetForget, 372, 175, 120, 28);
 
-    move(kSetTitleSync, 20, 180, 200, 18);
-    cards.push_back(rect(16, 201, 504, 322));
-    move(kSetSync, 28, 205, 464, 26);
-    move(kSetSyncHint, 28, 232, 400, 18);
-    line(253);
-    move(kSetImages, 28, 255, 464, 30);
+    move(kSetTitleSync, 20, 214, 200, 18);
+    cards.push_back(rect(16, 235, 504, 356));
+    move(kSetSync, 28, 239, 464, 26);
+    move(kSetSyncHint, 28, 266, 400, 18);
     line(287);
-    move(kSetWords, 28, 289, 464, 30);
+    move(kSetImages, 28, 289, 464, 30);
+    line(321);
+    move(kSetWords, 28, 323, 464, 30);
 
-    move(kSetTitleDevices, 20, 330, 160, 18);
-    move(kSetSelf, 200, 330, 300, 18);
-    cards.push_back(rect(16, 352, 504, 548));
-    move(kSetGroupBox, 28, 360, 220, 18);
-    move(kSetAddBox, 272, 360, 220, 18);
-    frames.push_back(rect(28, 382, 248, 464));
-    frames.push_back(rect(272, 382, 492, 464));
-    move(kSetMembers, 32, 386, 212, 74);
-    move(kSetFound, 276, 386, 212, 74);
-    move(kSetRemove, 28, 472, 106, 28);
-    move(kSetLeave, 142, 472, 106, 28);
-    move(kSetPair, 272, 472, 76, 28);
-    move(kSetAllow, 356, 472, 136, 28);
-    move(kSetHint, 28, 506, 464, 32);
+    move(kSetTitleDevices, 20, 364, 160, 18);
+    move(kSetSelf, 200, 364, 300, 18);
+    cards.push_back(rect(16, 386, 504, 582));
+    move(kSetGroupBox, 28, 394, 220, 18);
+    move(kSetAddBox, 272, 394, 220, 18);
+    frames.push_back(rect(28, 416, 248, 498));
+    frames.push_back(rect(272, 416, 492, 498));
+    move(kSetMembers, 32, 420, 212, 74);
+    move(kSetFound, 276, 420, 212, 74);
+    move(kSetRemove, 28, 506, 106, 28);
+    move(kSetLeave, 142, 506, 106, 28);
+    move(kSetPair, 272, 506, 76, 28);
+    move(kSetAllow, 356, 506, 136, 28);
+    move(kSetHint, 28, 540, 464, 32);
 
-    cards.push_back(rect(16, 558, 504, 598));
-    move(kSetAbout, 28, 569, 330, 18);
-    move(kSetUpdate, 372, 564, 120, 28);
-    move(kSetStatus, 20, 606, 480, 18);
+    cards.push_back(rect(16, 592, 504, 632));
+    move(kSetAbout, 28, 603, 330, 18);
+    move(kSetUpdate, 372, 598, 120, 28);
+    move(kSetStatus, 20, 640, 480, 18);
     for (UINT id : {kSetMembers, kSetFound}) {
       SendDlgItemMessageW(settingsHwnd, static_cast<int>(id), LB_SETITEMHEIGHT, 0, px(24));
     }
@@ -1327,9 +1333,9 @@ struct SyncApp::Impl {
       refreshSettings();
       return;
     }
-    settingsHwnd = CreateWindowExW(WS_EX_APPWINDOW, kSettingsClass, L"more_keyboard 设置",
+    settingsHwnd = CreateWindowExW(WS_EX_APPWINDOW, kSettingsClass, L"多元输入法 设置",
                                    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN, CW_USEDEFAULT,
-                                   CW_USEDEFAULT, 520, 632, nullptr, nullptr, GetModuleHandleW(nullptr), this);
+                                   CW_USEDEFAULT, 520, 666, nullptr, nullptr, GetModuleHandleW(nullptr), this);
     if (settingsHwnd == nullptr) return;
     HICON icon = appIcon();
     if (icon != nullptr) {
@@ -1347,11 +1353,13 @@ struct SyncApp::Impl {
     makeButton(L"在任务栏右下角显示图标", kSetTray, Look::Switch);
     makeChild(L"STATIC", L"自造词（输入匹配码，文字排第一）", label | SS_CENTERIMAGE, kSetPhrasesLabel);
     makeButton(L"管理…", kSetPhrases, Look::Button);
+    makeChild(L"STATIC", L"词库（清除学到的词，保留自造词）", label | SS_CENTERIMAGE, kSetLearnedLabel);
+    makeButton(L"初始化词库…", kSetForget, Look::Button);
     makeChild(L"STATIC", L"同步", label, kSetTitleSync);
     makeButton(L"剪贴板同步", kSetSync, Look::Switch);
     makeChild(L"STATIC", L"同一 Wi-Fi 下，设备组里的设备互相同步复制的内容。", label, kSetSyncHint);
     makeButton(L"同步图片（最大 10 MB）", kSetImages, Look::Switch);
-    makeButton(L"同步学到的词和自造词", kSetWords, Look::Switch);
+    makeButton(L"同步词库", kSetWords, Look::Switch);
     makeChild(L"STATIC", L"设备", label, kSetTitleDevices);
     makeChild(L"STATIC", L"", SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS, kSetSelf);
     makeChild(L"STATIC", L"设备组", label, kSetGroupBox);
@@ -1421,6 +1429,7 @@ struct SyncApp::Impl {
     move(kPhraseAdd, 342, 76, 82, 30);
     frame(16, 118, 408, 242);
     move(kPhraseList, 20, 122, 400, 234);
+    move(kPhraseClear, 16, 370, 120, 30);
     move(kPhraseRemove, 342, 370, 82, 30);
     move(kPhraseStatus, 16, 410, 408, 18);
     SendDlgItemMessageW(phrasesHwnd, static_cast<int>(kPhraseList), LB_SETITEMHEIGHT, 0, px(26));
@@ -1448,6 +1457,7 @@ struct SyncApp::Impl {
     fillList(list, labels, phraseLabels);
     if (listSel(phrasesHwnd, kPhraseList) != selected) SendMessageW(list, LB_SETCURSEL, static_cast<WPARAM>(selected), 0);
     EnableWindow(GetDlgItem(phrasesHwnd, static_cast<int>(kPhraseRemove)), selected >= 0);
+    EnableWindow(GetDlgItem(phrasesHwnd, static_cast<int>(kPhraseClear)), !phrases.empty());
   }
 
   void showPhrases() {
@@ -1462,13 +1472,14 @@ struct SyncApp::Impl {
       };
       const DWORD label = SS_LEFT | SS_NOPREFIX;
       child(L"STATIC", L"输入匹配码时，对应的文字排在第一个候选。同一个匹配码可以有几条，后添加的在前。", label, kPhraseHint);
-      child(L"STATIC", L"匹配码（字母）", label, kPhraseCodeLabel);
+      child(L"STATIC", L"匹配码", label, kPhraseCodeLabel);
       const HWND code = child(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL | ES_LOWERCASE, kPhraseCode);
       child(L"STATIC", L"输出的文字", label, kPhraseTextLabel);
       const HWND text = child(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, kPhraseText);
       setLook(child(L"BUTTON", L"添加", WS_TABSTOP, kPhraseAdd), Look::Primary);
       child(L"LISTBOX", L"",
             WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS, kPhraseList);
+      setLook(child(L"BUTTON", L"清空自造词…", WS_TABSTOP, kPhraseClear), Look::Button);
       setLook(child(L"BUTTON", L"删除", WS_TABSTOP, kPhraseRemove), Look::Button);
       child(L"STATIC", L"", label | SS_ENDELLIPSIS, kPhraseStatus);
       SendMessageW(code, EM_SETLIMITTEXT, kMaxPhraseCodeBytes, 0);
@@ -1500,7 +1511,7 @@ struct SyncApp::Impl {
     const std::string code = UserWords::phraseCode(wideToUtf8(trimmedText(codeEdit)));
     const std::string text = wideToUtf8(trimmedText(textEdit));
     if (code.empty()) {
-      phraseStatus(L"匹配码只能用字母（a–z、ä ö ü ß），最多 48 个。");
+      phraseStatus(L"匹配码要以字母开头，只能用字母和数字，最多 48 个。");
       SetFocus(codeEdit);
       return;
     }
@@ -1532,6 +1543,37 @@ struct SyncApp::Impl {
     if (GetFocus() == nullptr || !IsWindowEnabled(GetFocus())) SetFocus(GetDlgItem(phrasesHwnd, static_cast<int>(kPhraseList)));
   }
 
+  void clearPhrases() {
+    if (words == nullptr || phrases.empty()) return;
+    if (!confirm(phrasesHwnd, L"要清空全部自造词吗？“放到首位”的候选也会取消。\n\n"
+                              L"打开了“同步词库”时，设备组里的其他设备也会一起清空。清空后不能恢复。")) {
+      return;
+    }
+    words->removeAllPhrases();
+    refreshPhrases();
+    phraseStatus(L"已清空。");
+    SetFocus(GetDlgItem(phrasesHwnd, static_cast<int>(kPhraseCode)));
+  }
+
+  void forgetLearned() {
+    if (words == nullptr) {
+      setStatus(L"现在不能初始化词库。");
+      return;
+    }
+    if (!confirm(settingsHwnd, L"要把词库恢复成原来的样子吗？学到的词和它们的排序会清除，自造词和“放到首位”的候选会保留。\n\n"
+                               L"打开了“同步词库”时，设备组里的其他设备也会一起初始化。清除后不能恢复。")) {
+      return;
+    }
+    setStatus(words->forgetLearned() ? L"词库已初始化，自造词没有变。" : L"没有学到的词，词库已经是原来的样子。");
+  }
+
+  // Tests answer for the user.
+  std::function<bool(const wchar_t*)> answerForTests;
+  bool confirm(HWND owner, const wchar_t* text) {
+    if (answerForTests) return answerForTests(text);
+    return MessageBoxW(owner, text, L"多元输入法", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES;
+  }
+
   static LRESULT CALLBACK phrasesProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     Impl* impl = nullptr;
     try {
@@ -1549,6 +1591,7 @@ struct SyncApp::Impl {
           const UINT code = HIWORD(wParam);
           if (id == kPhraseAdd && code == BN_CLICKED) impl->addPhrase();
           if (id == kPhraseRemove && code == BN_CLICKED) impl->removePhrase();
+          if (id == kPhraseClear && code == BN_CLICKED) impl->clearPhrases();
           if (id == kPhraseList && code == LBN_SELCHANGE) {
             EnableWindow(GetDlgItem(hwnd, static_cast<int>(kPhraseRemove)), listSel(hwnd, kPhraseList) >= 0);
           }
@@ -1556,8 +1599,9 @@ struct SyncApp::Impl {
           return 0;
         }
         case DM_GETDEFID: {  // Enter in one of the fields adds the phrase
-          const bool remove = GetFocus() == GetDlgItem(hwnd, static_cast<int>(kPhraseRemove));
-          return MAKELONG(remove ? kPhraseRemove : kPhraseAdd, DC_HASDEFID);
+          const int focus = GetDlgCtrlID(GetFocus());
+          const bool other = focus == static_cast<int>(kPhraseRemove) || focus == static_cast<int>(kPhraseClear);
+          return MAKELONG(other ? focus : static_cast<int>(kPhraseAdd), DC_HASDEFID);
         }
         case WM_ERASEBKGND: {
           const HDC dc = reinterpret_cast<HDC>(wParam);
@@ -1630,7 +1674,7 @@ struct SyncApp::Impl {
     if (updateStep == UpdateStep::Install) {
       // Windows asks for administrator rights. The installer ends this program; the next key press starts the new one.
       const auto result = reinterpret_cast<INT_PTR>(
-          ShellExecuteW(settingsHwnd, L"runas", updateInstaller.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+          ShellExecuteW(settingsHwnd, L"runas", updateInstaller.c_str(), L"/SILENT /NORESTART", nullptr, SW_SHOWNORMAL));
       setStatus(result > 32 ? L"正在安装。装完后这个窗口会关闭，继续打字就是新版。" : L"没有安装，可以再点一次。");
       return;
     }
@@ -1686,6 +1730,10 @@ struct SyncApp::Impl {
     }
     if (id == kSetPhrases && code == BN_CLICKED) {
       showPhrases();
+      return;
+    }
+    if (id == kSetForget && code == BN_CLICKED) {
+      forgetLearned();
       return;
     }
     if (id == kSetSync && code == BN_CLICKED) {
@@ -1999,7 +2047,7 @@ struct SyncApp::Impl {
           const HDC dc = reinterpret_cast<HDC>(wParam);
           const UINT id = static_cast<UINT>(GetDlgCtrlID(reinterpret_cast<HWND>(lParam)));
           SetBkMode(dc, TRANSPARENT);
-          const bool plain = id == kSetLangLabel || id == kSetPhrasesLabel || id == kSetStatus;
+          const bool plain = id == kSetLangLabel || id == kSetPhrasesLabel || id == kSetLearnedLabel || id == kSetStatus;
           SetTextColor(dc, plain ? impl->theme.text : impl->theme.secondary);
           const bool onPage = id == kSetTitleInput || id == kSetTitleSync || id == kSetTitleDevices || id == kSetSelf ||
                               id == kSetStatus;

@@ -30,6 +30,9 @@ class TypingSession : AutoCloseable {
 
     // These return the text to commit, or null if the editor has to handle the key itself.
     fun character(codePoint: Int): String? = text(Native.key(handle, CHAR, codePoint))
+    /** Whether this digit goes on with the code of a phrase; then [character] adds it. */
+    fun takesDigit(codePoint: Int): Boolean =
+        codePoint in '0'.code..'9'.code && Native.takesDigit(handle, codePoint)
     fun space(): String? = text(Native.key(handle, SPACE, 0))
     fun enter(): String? = text(Native.key(handle, ENTER, 0))
     fun backspace(): String? = text(Native.key(handle, BACKSPACE, 0))

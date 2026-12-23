@@ -198,7 +198,7 @@ class DisplayAttributeInfo final : public ITfDisplayAttributeInfo {
   }
   STDMETHODIMP GetDescription(BSTR* pbstrDesc) override {
     if (pbstrDesc == nullptr) return E_POINTER;
-    *pbstrDesc = SysAllocString(L"more_keyboard");
+    *pbstrDesc = SysAllocString(L"多元输入法");
     return *pbstrDesc != nullptr ? S_OK : E_OUTOFMEMORY;
   }
   STDMETHODIMP GetAttributeInfo(TF_DISPLAYATTRIBUTE* pda) override {
@@ -698,7 +698,7 @@ STDMETHODIMP TextService::OnLayoutChange(ITfContext* pic, TfLayoutCode lcode, IT
 
 STDMETHODIMP TextService::GetDescription(BSTR* pbstrDescription) {
   if (pbstrDescription == nullptr) return E_POINTER;
-  *pbstrDescription = SysAllocString(L"more_keyboard");
+  *pbstrDescription = SysAllocString(L"多元输入法");
   return *pbstrDescription != nullptr ? S_OK : E_OUTOFMEMORY;
 }
 
@@ -1550,7 +1550,8 @@ void TextService::removeCandidate(std::size_t index) {
       // Put first by the user: that goes too.
       const WordKey pinned = candidatePinKey(index);
       const bool unpinned = pinned.lang != Lang::None && source_.remove(pinned);
-      const bool removed = !UserWords::isPhrase(page[index].key()) && source_.remove(page[index].key());
+      // A phrase whose code is not typed to its end yet is not among those of the input.
+      const bool removed = page[index].key() != pinned && source_.remove(page[index].key());
       if (unpinned || removed) {
         session_.requery();
         updateCandidateUi(context);

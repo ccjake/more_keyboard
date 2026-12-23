@@ -20,8 +20,10 @@
 namespace mk::win {
 namespace {
 
-constexpr wchar_t kLatest[] = L"https://api.github.com/repos/ccjake/more_keyboard/releases/latest";
-constexpr std::string_view kDownloads = "https://github.com/ccjake/more_keyboard/releases/download/";
+constexpr wchar_t kLatest[] = L"https://api.github.com/repos/ccjake/multi_keyboard/releases/latest";
+// GitHub answers with the repository's current name; more_keyboard is its earlier one.
+constexpr std::string_view kDownloads[] = {"https://github.com/ccjake/multi_keyboard/releases/download/",
+                                           "https://github.com/ccjake/more_keyboard/releases/download/"};
 constexpr std::uint64_t kMaxPackage = 300u << 20;
 constexpr std::size_t kMaxAnswer = 4u << 20;
 
@@ -223,28 +225,6 @@ class Sha256 {
   bool ok_ = false;
 };
 
-// tar.exe is part of Windows and also unpacks zip files. It refuses paths that lead outside.
-bool unpack(const std::filesystem::path& zip, const std::filesystem::path& folder) {
-  wchar_t system[MAX_PATH] = {};
-  const UINT n = GetSystemDirectoryW(system, MAX_PATH);
-  if (n == 0 || n >= MAX_PATH) return false;
-  const std::wstring tar = std::wstring(system) + L"\\tar.exe";
-  std::wstring command = L"\"" + tar + L"\" -xf \"" + zip.wstring() + L"\" -C \"" + folder.wstring() + L"\"";
-  STARTUPINFOW start{};
-  start.cb = sizeof(start);
-  PROCESS_INFORMATION process{};
-  if (!CreateProcessW(tar.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &start,
-                      &process)) {
-    return false;
-  }
-  DWORD code = 1;
-  if (WaitForSingleObject(process.hProcess, 120000) != WAIT_OBJECT_0) TerminateProcess(process.hProcess, 1);
-  else GetExitCodeProcess(process.hProcess, &code);
-  CloseHandle(process.hThread);
-  CloseHandle(process.hProcess);
-  return code == 0;
-}
-
 }  // namespace
 
 bool parseRelease(std::string_view json, Release& out) {
@@ -277,10 +257,12 @@ bool parseRelease(std::string_view json, Release& out) {
   Release r;
   r.version = tag.substr(1);
   if (!parseVersion(r.version)) return false;
-  const std::string file = "more_keyboard-windows-x64-" + r.version + ".zip";
+  const std::string file = "more_keyboard-windows-x64-" + r.version + "-setup.exe";
   constexpr std::string_view kSha = "sha256:";
   for (const Asset& a : assets) {
-    if (a.name != file || a.url != std::string(kDownloads) + tag + "/" + file) continue;
+    const bool ours = std::any_of(std::begin(kDownloads), std::end(kDownloads),
+                                  [&](std::string_view d) { return a.url == std::string(d) + tag + "/" + file; });
+    if (a.name != file || !ours) continue;
     if (a.digest.size() != kSha.size() + 64 || a.digest.compare(0, kSha.size(), kSha) != 0) return false;
     r.sha256 = a.digest.substr(kSha.size());
     if (r.sha256.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
@@ -353,12 +335,12 @@ void Updater::download(const Release& release, const std::wstring& folder) {
       std::error_code ec;
       fs::remove_all(folder, ec);
       fs::create_directories(folder, ec);
-      const fs::path zip = fs::path(folder) / L"package.zip";
+      const fs::path file = fs::path(folder) / L"setup.part";  // gets its name when it is complete and right
       Sha256 hash;
       std::uint64_t done = 0;
       bool ok = false;
       {
-        std::ofstream out(zip, std::ios::binary);
+        std::ofstream out(file, std::ios::binary);
         int shown = 0;
         ok = out && fetch(std::wstring(release.url.begin(), release.url.end()), [&](const char* data, DWORD size) {
           out.write(data, size);
@@ -378,13 +360,15 @@ void Updater::download(const Release& release, const std::wstring& folder) {
         out.close();
         ok = ok && out;
       }
-      const fs::path installer = fs::path(folder) / L"more_keyboard" / L"install.cmd";
-      if (ok && done == release.size && hash.hex() == release.sha256 && unpack(zip, folder) &&
-          fs::is_regular_file(installer, ec)) {
-        m.event = Event::Ready;
-        m.installer = installer.wstring();
+      const fs::path installer = fs::path(folder) / L"setup.exe";
+      if (ok && done == release.size && hash.hex() == release.sha256) {
+        fs::rename(file, installer, ec);
+        if (!ec) {
+          m.event = Event::Ready;
+          m.installer = installer.wstring();
+        }
       }
-      fs::remove(zip, ec);
+      fs::remove(file, ec);
     } catch (...) {
     }
     try {
