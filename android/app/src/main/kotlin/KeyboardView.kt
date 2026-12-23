@@ -54,7 +54,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         fun clipboardText(): String? = null
         fun onPasteClipboardPieces(text: String) {}
         fun onClipPiecesClosed() {}
-        /** Enter is held: speech goes to the editor until [onVoiceStop]. */
+        /** Space is held: speech goes to the editor until [onVoiceStop]. */
         fun onVoiceStart() {}
         /** [cancel]: let go too soon to have said anything. */
         fun onVoiceStop(cancel: Boolean) {}
@@ -355,7 +355,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         if (confirmIndex < 0) showCandidateRow()
     }
 
-    /** Whether holding Enter starts the voice input. */
+    /** Whether holding Space starts the voice input; otherwise it offers the other keyboards. */
     fun setVoiceOffered(offered: Boolean) {
         if (voiceOffered == offered) return
         voiceOffered = offered
@@ -387,7 +387,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         voiceStatusView.setTextColor(Theme.of(night).secondary)
     }
 
-    /** Enter is held: true if that starts the voice input. */
+    /** Space is held: true if that starts the voice input. */
     private fun holdForVoice(key: KeyView): Boolean {
         if (!voiceOffered) return false
         haptics.tick()
@@ -1772,11 +1772,11 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             return true
         }
         if (key.special == Special.Space) {
+            if (holdForVoice(key)) return true
             haptics.tick()
             listener?.onShowInputMethodPicker()
             return true
         }
-        if (key.special == Special.Enter) return holdForVoice(key)
         return false
     }
 
@@ -1948,16 +1948,15 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                 else -> theme.text
             }
             if (!swipeArmed && (special == Special.Shift || enter)) {
-                val midX = (rect.left + rect.right) / 2f
-                if (enter && owner.isListening()) {
-                    drawMicrophone(canvas, midX, rect.centerY(), owner.dp(24))
-                    return
-                }
-                drawIcon(canvas, midX, rect.centerY(), owner)
-                if (enter && owner.isVoiceOffered() && !highlighted) {
-                    drawMicrophone(canvas, rect.right - owner.dp(9), rect.top + owner.dp(9), owner.dp(12))
-                }
+                drawIcon(canvas, (rect.left + rect.right) / 2f, rect.centerY(), owner)
                 return
+            }
+            if (special == Special.Space) {
+                if (owner.isListening()) {
+                    drawMicrophone(canvas, rect.centerX(), rect.centerY(), owner.dp(24), theme.accent)
+                } else if (owner.isVoiceOffered() && !highlighted) {
+                    drawMicrophone(canvas, rect.right - owner.dp(11), rect.top + owner.dp(11), owner.dp(12), theme.secondary)
+                }
             }
             val commandLabel = highlighted && action is ModifierAction.Command
             val shown = if (swipeArmed && symbol.isNotEmpty()) symbol else label
@@ -1989,11 +1988,10 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
         private val microphone by lazy { context.getDrawable(R.drawable.ic_mic)!!.mutate() }
 
-        /** In the colour of the label. */
-        private fun drawMicrophone(canvas: Canvas, cx: Float, cy: Float, size: Int) {
+        private fun drawMicrophone(canvas: Canvas, cx: Float, cy: Float, size: Int, color: Int) {
             val left = (cx - size / 2f).toInt()
             val top = (cy - size / 2f).toInt()
-            microphone.setTint(textPaint.color)
+            microphone.setTint(color)
             microphone.setBounds(left, top, left + size, top + size)
             microphone.draw(canvas)
         }

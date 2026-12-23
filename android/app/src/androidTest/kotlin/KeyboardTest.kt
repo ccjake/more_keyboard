@@ -1495,7 +1495,7 @@ class KeyboardTest {
             for (round in 0..1) {
                 set("前")
                 SystemClock.sleep(300)
-                val button = find("回车")
+                val button = find("空格")
                 val down = SystemClock.uptimeMillis()
                 touch(down, MotionEvent.ACTION_DOWN, button)
                 waitFor("listening") { candidate("正在听，松开结束") != null }
@@ -1518,7 +1518,7 @@ class KeyboardTest {
             // A key ends it at once, and typing goes on behind the words.
             set("")
             SystemClock.sleep(300)
-            val button = find("回车")
+            val button = find("空格")
             val n = find("n")
             val down = SystemClock.uptimeMillis()
             touch(down, MotionEvent.ACTION_DOWN, button)
@@ -1541,7 +1541,7 @@ class KeyboardTest {
         assumeTrue(VoiceModel.LIVE.installed(context))
         allowMicrophone()
         val audio = context.getSystemService(android.media.AudioManager::class.java)
-        val button = find("回车")
+        val button = find("空格")
         val down = SystemClock.uptimeMillis()
         touch(down, MotionEvent.ACTION_DOWN, button)
         try {
@@ -1554,29 +1554,16 @@ class KeyboardTest {
         waitFor("recording ends") { audio.activeRecordingConfigurations.isEmpty() }
     }
 
+    /** Holding Enter is Enter; so is Space a space when it is tapped. */
     @Test
-    fun holdingEnterWhileComposingIsEnter() {
+    fun onlyHoldingSpaceSpeaks() {
         type("ni")
         waitFor("candidates") { candidate("你") != null }
         tap("回车", hold = 900)
         expect("ni")
         assertEquals(null, candidate("正在听，松开结束"))
-    }
-
-    @Test
-    fun holdingEnterLeadsToTheModel() {
-        assumeTrue(!VoiceModel.LIVE.installed(instrumentation.targetContext))
-        tap("回车", hold = 900)
-        waitFor("voice page") {
-            var open = false
-            instrumentation.runOnMainSync {
-                val page = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
-                    .filterIsInstance<SettingsActivity>().firstOrNull()
-                open = page?.title == "语音输入"
-                page?.finish()
-            }
-            open
-        }
+        tap("空格")
+        expect("ni ")
     }
 
     @Test

@@ -659,7 +659,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
 
     private fun refreshCandidates() {
         val current = session
-        keyboard?.setVoiceOffered(!direct && current?.isComposing() != true)
+        keyboard?.setVoiceOffered(!direct && current?.isComposing() != true && VoiceModel.LIVE.installed(this))
         if (!direct && current != null && current.isComposing()) {
             clipOfferShown = false
             val texts = current.candidates
