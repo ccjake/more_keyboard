@@ -42,8 +42,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         /** Bring back what [onDeleteBefore] deleted. */
         fun onUndoDelete() {}
         fun onOpenSettings()
-        /** The modifier finger moved outside its key: move the cursor (selecting with the select key). */
-        fun onMoveCursor(dx: Int, dy: Int, select: Boolean) {}
+        /** The modifier finger moved outside its key, in pixels: move the cursor (selecting with the select key). */
+        fun onMoveCursor(dx: Float, dy: Float, select: Boolean) {}
         /** The modifier finger just left its key: moving the cursor starts. */
         fun onCursorMoveStart() {}
         /** The modifier was released, or another key is used while it is held. */
@@ -1570,6 +1570,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         if (modifierHold && isSelectKey(key)) {
             selectKey = key
             selectMoved = false
+            selectWay = 0f
             refreshKeyLooks(this)
         }
         if (before !== key) {
@@ -1587,7 +1588,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     }
 
     internal fun onModifierReleased() {
-        stopRepeatDown()
+        stopEdgeRepeat()
         if (cursorMode) listener?.onCursorMoveEnd()
         modifierHold = false
         cursorMode = false
@@ -1603,8 +1604,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     internal fun isSelecting(): Boolean = modifierHold && (selectKey != null || selectLatched)
 
     /**
-     * The modifier finger moved. Outside its key it moves the cursor, one step per few dp; up and
-     * down also inside, once it went a line's distance: the key is high, and below it is little room.
+     * The modifier finger moved. Outside its key it moves the cursor along with it; up and down also inside, once it went a line's distance: the key is high, and below it is little room.
      */
     internal fun onModifierMove(key: KeyView, x: Float, y: Float, inside: Boolean) {
         if (!modifierHold) return
@@ -1618,63 +1618,79 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             cursorY = y - (y - modifierStartY).coerceIn(-line, line)
             val at = IntArray(2)
             getLocationInWindow(at)
+            val left = at[0]
             val bottom = at[1] + height
             key.getLocationInWindow(at)
             modifierToBottom = (bottom - at[1]).toFloat()
+            modifierToLeft = (left - at[0]).toFloat()
+            highestY = minOf(modifierStartY, y)
+            startX = x
             listener?.onCursorMoveStart()
         }
-        val stepX = dp(CURSOR_STEP_X_DP).toFloat()
-        val stepY = dp(CURSOR_STEP_Y_DP).toFloat()
-        // Both ways count on their own: a thumb slides in an arc, so up is often also sideways.
-        val dx = ((x - cursorX) / stepX).toInt()
-        val dy = ((y - cursorY) / stepY).toInt()
-        cursorX += dx * stepX
-        cursorY += dy * stepY
-        repeatDownAtTheEdge(y, dy)
-        if (dx == 0 && dy == 0) return
-        if (selectKey != null) selectMoved = true
+        val dx = x - cursorX
+        val dy = y - cursorY
+        cursorX = x
+        cursorY = y
+        goOnAtTheEdge(x, y)
+        if (dx == 0f && dy == 0f) return
+        if (selectKey != null) {
+            selectWay += kotlin.math.hypot(dx, dy)
+            if (selectWay >= dp(SELECT_WAY_DP)) selectMoved = true
+        }
         listener?.onMoveCursor(dx, dy, isSelecting())
     }
 
     /** Where the finger went down on the modifier key; NaN: count from where it is now. */
     internal var modifierStartY = Float.NaN
 
-    private val repeatDown = object : Runnable {
+    /** The keyboard ends where the finger still wants to go: resting at an edge, it goes on. */
+    private val edgeRepeat = object : Runnable {
         override fun run() {
             if (!cursorMode) return
-            listener?.onMoveCursor(0, 1, isSelecting())
+            val way = dp(EDGE_WAY_DP).toFloat()
+            listener?.onMoveCursor(edgeX * way, edgeY * way, isSelecting())
             postDelayed(this, EDGE_REPEAT_MS)
         }
     }
-    private var wentDown = false
-    private var repeatingDown = false
+    private var edgeX = 0
+    private var edgeY = 0
+    private var highestY = 0f
+    private var startX = 0f
+    private var selectWay = 0f
 
-    /** Below the modifier key there is room for a line or two only: a finger resting at the bottom goes on. */
-    private fun repeatDownAtTheEdge(y: Float, dy: Int) {
-        if (dy > 0) wentDown = true
-        if (dy < 0) wentDown = false
-        val atEdge = wentDown && y >= modifierToBottom - dp(EDGE_DP)
-        if (atEdge == repeatingDown) return
-        repeatingDown = atEdge
-        removeCallbacks(repeatDown)
-        if (atEdge) postDelayed(repeatDown, EDGE_DELAY_MS)
+    private fun goOnAtTheEdge(x: Float, y: Float) {
+        highestY = minOf(highestY, y)
+        val near = dp(EDGE_DP)
+        val far = dp(CURSOR_STEP_Y_DP)
+        val ex = when {
+            x <= modifierToLeft + near && startX - x >= far -> -1
+            x >= modifierToLeft + width - near && x - startX >= far -> 1
+            else -> 0
+        }
+        val ey = if (y >= modifierToBottom - near && y - highestY >= far) 1 else 0
+        if (ex == edgeX && ey == edgeY) return
+        edgeX = ex
+        edgeY = ey
+        removeCallbacks(edgeRepeat)
+        if (ex != 0 || ey != 0) postDelayed(edgeRepeat, EDGE_DELAY_MS)
     }
 
-    private fun stopRepeatDown() {
-        removeCallbacks(repeatDown)
-        repeatingDown = false
-        wentDown = false
+    private fun stopEdgeRepeat() {
+        removeCallbacks(edgeRepeat)
+        edgeX = 0
+        edgeY = 0
     }
 
-    /** From the top of the modifier key to the bottom of the keyboard. */
+    /** From the top left of the modifier key to the bottom and the left of the keyboard. */
     private var modifierToBottom = Float.MAX_VALUE
+    private var modifierToLeft = 0f
 
     /** Text may change now; moving on afterwards starts again from the new cursor. */
     private fun endCursorMode() {
         modifierStartY = Float.NaN
         if (!cursorMode) return
         cursorMode = false
-        stopRepeatDown()
+        stopEdgeRepeat()
         listener?.onCursorMoveEnd()
     }
 
@@ -2177,11 +2193,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private companion object {
         const val VOICE_LEAST_MS = 250L
         const val RESIZE_BAR_DP = 28
-        const val CURSOR_STEP_X_DP = 12
+        const val SELECT_WAY_DP = 12
         const val CURSOR_STEP_Y_DP = 24
         const val EDGE_DP = 16
         const val EDGE_DELAY_MS = 300L
-        const val EDGE_REPEAT_MS = 150L
+        const val EDGE_REPEAT_MS = 50L
+        const val EDGE_WAY_DP = 8
         const val RESIZE_STEP = 5
         const val CANDIDATE_POOL = 48
         const val CANDIDATE_MAX_DP = 280

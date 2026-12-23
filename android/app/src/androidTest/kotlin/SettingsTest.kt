@@ -358,19 +358,19 @@ class SettingsTest {
     fun modifierKeysOnAKeyboard() {
         openPage(SettingsActivity.PAGE_MODIFIER)
         // The settings show a keyboard; each letter key says what it does with the modifier.
-        assertNotNull(view("P：全选"))
-        assertNotNull(view("J：复制"))
-        val q = view("Q：未设置")
-        assertNotNull(q)
-        scrollTo(q!!)
-        tapView(q)
+        assertNotNull(view("A：全选"))
+        assertNotNull(view("C：复制"))
+        val w = view("W：未设置")
+        assertNotNull(w)
+        scrollTo(w!!)
+        tapView(w)
         clickText("剪切")
-        waitFor("q is cut") { KeyboardPrefs.modifierActions(context)['q'] == ModifierAction.Command(Shortcut.Cut) }
-        waitFor("key label") { view("Q：剪切") != null }
+        waitFor("w is cut") { KeyboardPrefs.modifierActions(context)['w'] == ModifierAction.Command(Shortcut.Cut) }
+        waitFor("key label") { view("W：剪切") != null }
         // Taking it away again.
-        tapView(view("Q：剪切")!!)
+        tapView(view("W：剪切")!!)
         clickText("未设置")
-        waitFor("q is free") { KeyboardPrefs.modifierActions(context)['q'] == null }
+        waitFor("w is free") { KeyboardPrefs.modifierActions(context)['w'] == null }
     }
 
     @Test

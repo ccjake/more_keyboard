@@ -585,7 +585,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
     private var deletedAll = false  // nothing was left before the cursor
     private var selStart = -1
     private var selEnd = -1
-    private val cursor = CursorDriver({ currentInputConnection }, { selStart to selEnd })
+    private val cursor = CursorDriver({ currentInputConnection }, { selStart to selEnd }, { resources.displayMetrics })
 
     override fun onCursorMoveStart() {
         if (typeNull) return
@@ -603,7 +603,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
         cursor.start(type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT && (multiLine || !search))
     }
 
-    override fun onMoveCursor(dx: Int, dy: Int, select: Boolean) {
+    override fun onMoveCursor(dx: Float, dy: Float, select: Boolean) {
         if (!typeNull) cursor.move(dx, dy, select)
     }
 

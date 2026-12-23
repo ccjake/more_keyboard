@@ -37,14 +37,24 @@ object KeyboardPrefs {
     private const val KEY_PASTE = "shortcut_paste"
     private const val KEY_MODIFIER_SET = "modifier_actions_set"
     private const val KEY_SELECT_OFFERED = "modifier_select_offered"
+    private const val KEY_DEFAULTS_MOVED = "modifier_defaults_moved"
     private const val KEY_RECENT = "recent_emoji"
     private const val MAX_EMOJI_UNITS = 16
 
+    /** On the left: the modifier key is on the right. */
     val DEFAULT_ACTIONS: Map<Char, ModifierAction> = mapOf(
-        'p' to ModifierAction.Command(Shortcut.SelectAll),
-        'j' to ModifierAction.Command(Shortcut.Copy),
-        'k' to ModifierAction.Command(Shortcut.Paste),
-        'l' to ModifierAction.Command(Shortcut.Select),
+        'a' to ModifierAction.Command(Shortcut.SelectAll),
+        'c' to ModifierAction.Command(Shortcut.Copy),
+        'q' to ModifierAction.Command(Shortcut.Select),
+        'v' to ModifierAction.Command(Shortcut.Paste),
+    )
+
+    /** The defaults up to v0.22.0, and where they are now. */
+    private val MOVED_DEFAULTS = listOf(
+        Triple('p', Shortcut.SelectAll, 'a'),
+        Triple('j', Shortcut.Copy, 'c'),
+        Triple('k', Shortcut.Paste, 'v'),
+        Triple('l', Shortcut.Select, 'q'),
     )
 
     fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -65,7 +75,8 @@ object KeyboardPrefs {
             result[letter] = action
         }
         if (!stored.getBoolean(KEY_SELECT_OFFERED, false)) {
-            // Own actions from before the select key: it goes on L once, if L and the action are free.
+            // Own actions from before the select key: it goes on its old place L once, if L and the
+            // action are free, and from there with the other defaults.
             val select = ModifierAction.Command(Shortcut.Select)
             val editor = stored.edit().putBoolean(KEY_SELECT_OFFERED, true)
             if ('l' !in result && select !in result.values) {
@@ -73,9 +84,24 @@ object KeyboardPrefs {
                 editor.putString(letterKey('l'), encode(select))
             }
             editor.commit()
-            return result.toSortedMap()
         }
-        return result
+        if (!stored.getBoolean(KEY_DEFAULTS_MOVED, false)) {
+            val moved = moveDefaults(result)
+            writeActions(context, moved)
+            return moved
+        }
+        return result.toSortedMap()
+    }
+
+    /** What still is where the old defaults had it goes to its new letter, unless the user has something there. */
+    private fun moveDefaults(actions: Map<Char, ModifierAction>): Map<Char, ModifierAction> {
+        val result = actions.toMutableMap()
+        for ((from, shortcut, to) in MOVED_DEFAULTS) {
+            if (result[from] != ModifierAction.Command(shortcut) || to in result) continue
+            result.remove(from)
+            result[to] = ModifierAction.Command(shortcut)
+        }
+        return result.toSortedMap()
     }
 
     fun setModifierAction(context: Context, letter: Char, action: ModifierAction?) {
@@ -177,6 +203,7 @@ object KeyboardPrefs {
         val editor = prefs(context).edit()
         editor.putBoolean(KEY_MODIFIER_SET, true)
         editor.putBoolean(KEY_SELECT_OFFERED, true)
+        editor.putBoolean(KEY_DEFAULTS_MOVED, true)
         for (letter in 'a'..'z') {
             val action = actions[letter]
             if (action == null) editor.remove(letterKey(letter))
@@ -196,7 +223,7 @@ object KeyboardPrefs {
         result[selectAll] = ModifierAction.Command(Shortcut.SelectAll)
         result[copy] = ModifierAction.Command(Shortcut.Copy)
         result[paste] = ModifierAction.Command(Shortcut.Paste)
-        return result
+        return moveDefaults(result)
     }
 
     private fun letterKey(letter: Char): String = "modifier_$letter"

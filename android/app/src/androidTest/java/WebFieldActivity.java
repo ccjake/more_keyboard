@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebView;
 import android.widget.EditText;
@@ -29,6 +32,10 @@ public class WebFieldActivity extends Activity {
             imageField(root);
             return;
         }
+        if (getIntent().getBooleanExtra("silent", false)) {
+            silentField(root);
+            return;
+        }
         web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
         root.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 700));
@@ -40,6 +47,38 @@ public class WebFieldActivity extends Activity {
             + "onfocus=\"setTimeout(()=>t.setSelectionRange(68,68),300)\">" + words + "</textarea>", "text/html", "utf-8", null);
         web.requestFocus();
         poll();
+    }
+
+    /** A text field that does not tell where its cursor is on the screen, as some apps' own editors. */
+    private void silentField(LinearLayout root) {
+        EditText field = new EditText(this) {
+            @Override
+            public InputConnection onCreateInputConnection(EditorInfo info) {
+                return new InputConnectionWrapper(super.onCreateInputConnection(info), false) {
+                    @Override
+                    public boolean requestCursorUpdates(int mode) {
+                        return false;
+                    }
+
+                    @Override
+                    public boolean requestCursorUpdates(int mode, int filter) {
+                        return false;
+                    }
+                };
+            }
+
+            @Override
+            protected void onSelectionChanged(int start, int end) {
+                if (state != null) state.setText("web s " + start + " " + end);
+            }
+        };
+        root.addView(field);
+        setContentView(root);
+        StringBuilder words = new StringBuilder();
+        for (int i = 0; i < 60; i++) words.append("wort ");
+        field.setText(words);
+        field.requestFocus();
+        field.setSelection(150);
     }
 
     /** A text field that takes images, as chat apps have it. Shows how long the image is. */

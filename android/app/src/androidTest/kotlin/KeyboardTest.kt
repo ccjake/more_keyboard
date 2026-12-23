@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.PointF
 import android.graphics.Rect
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -866,7 +867,11 @@ class KeyboardTest {
     fun modifierMovesTheCursorAndSelects() {
         set("hallo welt")
         assertEquals(10 to 10, selection())
-        val step = (12 * activity.resources.displayMetrics.density).toInt() + 2
+        fun place(p: Int): Float {
+            var x = 0f
+            instrumentation.runOnMainSync { x = first.layout.getPrimaryHorizontal(p) }
+            return x
+        }
         val shift = find("修饰键").let { Rect(it.left + 2, it.top + 4, it.left + 2, it.top + 4) }
         val down = SystemClock.uptimeMillis()
         touch(down, MotionEvent.ACTION_DOWN, shift)
@@ -880,8 +885,8 @@ class KeyboardTest {
                 SystemClock.sleep(10)
             }
         }
-        moveTo(shift.left - 20)
-        moveTo(shift.left - 20 - 3 * step)
+        moveTo(shift.left - 10)
+        moveTo(shift.left - 10 - (place(10) - place(7)).toInt())
         waitFor("cursor moved") { selection() == 7 to 7 }
         // The select key, tapped with another finger, makes the moving select.
         val select = find("选择")
@@ -891,7 +896,7 @@ class KeyboardTest {
         touch(down, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), here, select)
         SystemClock.sleep(200)
         try {
-            moveTo(x - 2 * step)
+            moveTo(x - (place(7) - place(5)).toInt())
             waitFor("selected") { selection() == 5 to 7 || selection() == 7 to 5 }
         } finally {
             touch(down, MotionEvent.ACTION_UP, Rect(x, shift.top, x, shift.top))
@@ -968,7 +973,7 @@ class KeyboardTest {
     fun modifierCursorStaysInTheField() {
         // Arrow keys on the last line would move the focus to the field below.
         set("eins\nzwei")
-        val stepY = (24 * activity.resources.displayMetrics.density).toInt() + 4
+        val stepY = first.lineHeight + 2
         val shift = find("修饰键").let { Rect(it.left + 2, it.top + 4, it.left + 2, it.top + 4) }
         val down = SystemClock.uptimeMillis()
         touch(down, MotionEvent.ACTION_DOWN, shift)
@@ -1017,7 +1022,7 @@ class KeyboardTest {
         val column = 10
         val from = starts[3] + column
         waitFor("placed") { selection() == from to from }
-        val step = (24 * activity.resources.displayMetrics.density).toInt() + 2
+        val step = first.lineHeight
         val key = find("修饰键").let { Rect(it.left + 2, it.top + 4, it.left + 2, it.top + 4) }
         var y = key.top
         val down = SystemClock.uptimeMillis()
@@ -1042,7 +1047,7 @@ class KeyboardTest {
             moveBy(-4 * step)  // past the first line: it stays there, not at the start of the text
             assertEquals(0, lineOf(selection().first))
             assertTrue("column kept: ${selection()}", kotlin.math.abs(selection().first - column) <= 3)
-            moveBy(2 * step + step / 3)  // the part of a step left over from going up
+            moveBy(2 * step + step / 2)  // the target waited half a line above the first one
             assertEquals(2, lineOf(selection().first))
             // Selecting goes along the lines too.
             val anchor = selection().first
@@ -1052,7 +1057,7 @@ class KeyboardTest {
             SystemClock.sleep(50)
             touch(down, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), here, select)
             SystemClock.sleep(200)
-            moveBy(-step - step / 3)
+            moveBy(-step)
             val (a, b) = selection()
             assertEquals(anchor, maxOf(a, b))
             assertEquals(1, lineOf(minOf(a, b)))
@@ -1062,7 +1067,7 @@ class KeyboardTest {
         assertEquals(words, text(first))
     }
 
-    private fun slideFromModifier(dx: Int, dy: Int) {
+    private fun slideFromModifier(dx: Int, dy: Int, rest: Long = 600) {
         val density = activity.resources.displayMetrics.density
         // From the middle of the key, where a thumb rests.
         val key = find("修饰键").let { Rect(it.centerX(), it.centerY(), it.centerX(), it.centerY()) }
@@ -1079,7 +1084,7 @@ class KeyboardTest {
                 touch(down, MotionEvent.ACTION_MOVE, at(i / 30f))
                 SystemClock.sleep(16)
             }
-            SystemClock.sleep(600)
+            SystemClock.sleep(rest)
         } finally {
             touch(down, MotionEvent.ACTION_UP, at(1f))
         }
@@ -1103,11 +1108,126 @@ class KeyboardTest {
         return line - 3
     }
 
-    @Test
-    fun modifierSlidesStraightUp() = assertEquals(-1, slideInWrappedText(0, -40))
+    /** The middle of the cursor on the screen. */
+    private fun caret(): PointF {
+        val at = PointF()
+        instrumentation.runOnMainSync {
+            val layout = first.layout
+            val line = layout.getLineForOffset(first.selectionStart)
+            val origin = IntArray(2)
+            first.getLocationOnScreen(origin)
+            at.x = origin[0] + first.totalPaddingLeft - first.scrollX + layout.getPrimaryHorizontal(first.selectionStart)
+            at.y = origin[1] + first.totalPaddingTop - first.scrollY + (layout.getLineTop(line) + layout.getLineBottom(line)) / 2f
+        }
+        return at
+    }
 
     @Test
-    fun modifierSlidesStraightDown() = assertEquals(1, slideInWrappedText(0, 30))
+    fun cursorGoesAsFarAsTheFinger() {
+        // Wide and narrow characters, and lines of the field's own making.
+        val words = "今天天气好 schön, 出来喝咖啡吗 illi WWW mmm 😊 ".repeat(9)
+        set(words)
+        instrumentation.runOnMainSync { first.setSelection(first.layout.getLineStart(4) + 12) }
+        SystemClock.sleep(300)
+        val height = first.lineHeight
+        val key = find("修饰键")
+        val down = SystemClock.uptimeMillis()
+        var x = key.centerX()
+        var y = key.centerY()
+        fun slide(dx: Int, dy: Int): PointF {
+            val from = caret()
+            val (x0, y0) = x to y
+            for (i in 1..20) {
+                x = x0 + dx * i / 20
+                y = y0 + dy * i / 20
+                touch(down, MotionEvent.ACTION_MOVE, Rect(x, y, x, y))
+                SystemClock.sleep(16)
+            }
+            SystemClock.sleep(400)
+            val to = caret()
+            return PointF(to.x - from.x - dx, to.y - from.y - dy)
+        }
+        touch(down, MotionEvent.ACTION_DOWN, Rect(x, y, x, y))
+        SystemClock.sleep(300)
+        try {
+            slide(0, -key.height())  // out of the key
+            for ((dx, dy) in listOf(-200 to 0, 150 to 0, 0 to -height, -130 to 2 * height, 90 to -height, -60 to -height, 40 to 0)) {
+                val off = slide(dx, dy)
+                // Half a character at both ends; the widest here is an em.
+                assertTrue("sideways $dx,$dy: $off", kotlin.math.abs(off.x) <= first.textSize * 1.3f)
+                assertTrue("lines $dx,$dy: $off", kotlin.math.abs(off.y) <= height * 0.7f)
+            }
+        } finally {
+            touch(down, MotionEvent.ACTION_UP, Rect(x, y, x, y))
+        }
+        assertEquals(words, text(first))
+    }
+
+    /** Holds the modifier, taps the select key; the slides in [then] (in dp) select. */
+    private fun selecting(then: (slide: (Int, Int) -> Unit) -> Unit) {
+        val key = find("修饰键")
+        val density = activity.resources.displayMetrics.density
+        val down = SystemClock.uptimeMillis()
+        var x = key.centerX()
+        var y = key.centerY()
+        fun here() = Rect(x, y, x, y)
+        fun move(dx: Int, dy: Int) {
+            val (x0, y0) = x to y
+            for (i in 1..20) {
+                x = x0 + dx * i / 20
+                y = y0 + dy * i / 20
+                touch(down, MotionEvent.ACTION_MOVE, here())
+                SystemClock.sleep(16)
+            }
+            SystemClock.sleep(500)
+        }
+        touch(down, MotionEvent.ACTION_DOWN, here())
+        SystemClock.sleep(300)
+        try {
+            val select = find("选择")
+            touch(down, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), here(), select)
+            SystemClock.sleep(50)
+            touch(down, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), here(), select)
+            SystemClock.sleep(200)
+            move(-key.width() / 2 - 4, 0)  // out of the key
+            then { dx, dy -> move((dx * density).toInt(), (dy * density).toInt()) }
+        } finally {
+            touch(down, MotionEvent.ACTION_UP, here())
+        }
+        SystemClock.sleep(400)
+    }
+
+    @Test
+    fun cursorGoesOnWhereTheFieldScrolls() {
+        // Three lines are shown of many: a target above them scrolls the text.
+        instrumentation.runOnMainSync { first.maxLines = 3 }
+        val words = "wort ".repeat(120)
+        set(words)
+        SystemClock.sleep(300)
+        var line = 0
+        fun look() = instrumentation.runOnMainSync { line = first.layout.getLineForOffset(first.selectionStart) }
+        look()
+        val last = line
+        slideFromModifier(0, -160)
+        look()
+        assertTrue("from line $last to $line", last - line >= 5)
+        assertEquals(words, text(first))
+
+        // One long line that scrolls sideways.
+        useField(InputType.TYPE_CLASS_TEXT)
+        set(words)
+        SystemClock.sleep(300)
+        slideFromModifier(-305, 0, rest = 3000)  // to the left edge, resting there
+        val at = selection().first
+        assertTrue("far to the left: $at", at < words.length - 60 && at > 0)
+        assertEquals(words, text(first))
+    }
+
+    @Test
+    fun modifierSlidesStraightUp() = assertEquals(-1, slideInWrappedText(0, -24))
+
+    @Test
+    fun modifierSlidesStraightDown() = assertEquals(1, slideInWrappedText(0, 26))
 
     @Test
     fun modifierTremblesInItsKey() = assertEquals(0, slideInWrappedText(0, 15))
@@ -1131,18 +1251,48 @@ class KeyboardTest {
             activity.getSystemService(InputMethodManager::class.java).restartInput(first)
         }
         SystemClock.sleep(300)
-        assertEquals(-1, slideInWrappedText(0, -40))
+        assertEquals(-1, slideInWrappedText(0, -24))
     }
+
+    @Test
+    fun modifierSlidesWhereTheCursorIsNotTold() {
+        // The finger's way is counted in steps there: 12 dp a character, 24 dp a line.
+        openWebField("silent")
+        waitFor("page") { state().isNotEmpty() }
+        SystemClock.sleep(1000)
+        tap(Rect(300, 520, 300, 520))
+        waitFor("keyboard") { key("空格") != null }
+        SystemClock.sleep(700)
+        fun at() = state().split(' ')[2].toInt()
+        try {
+            val from = at()
+            val keyHalf = find("修饰键").width() / 2 / activity.resources.displayMetrics.density
+            slideFromModifier(-(keyHalf + 62).toInt(), 0)
+            SystemClock.sleep(300)
+            val left = at()
+            assertTrue("five to the left: $left of $from", from - left in 4..6)
+            slideFromModifier(0, 30)
+            SystemClock.sleep(300)
+            assertTrue("one line down: ${at()} from $left", at() - left in 40..60)
+        } finally {
+            shell("am force-stop ${instrumentation.context.packageName}")
+        }
+    }
+
+    private fun openWebField(kind: String = "web") {
+        val intent = Intent().setClassName(instrumentation.context.packageName, "io.github.ccjake.morekeyboard.WebFieldActivity")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK).putExtra(kind, true)
+        instrumentation.context.startActivity(intent)
+    }
+
+    private fun state(): String = automation.windows.mapNotNull { it.root }
+        .flatMap { it.findAccessibilityNodeInfosByText("web ") }
+        .firstNotNullOfOrNull { it.text?.toString()?.takeIf { t -> t.startsWith("web ") } } ?: ""
 
     @Test
     fun modifierSlidesInAWebPage() {
         // Another editor than EditText, in another process: as in browsers and many apps.
-        val intent = Intent().setClassName(instrumentation.context.packageName, "io.github.ccjake.morekeyboard.WebFieldActivity")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        instrumentation.context.startActivity(intent)
-        fun state(): String = automation.windows.mapNotNull { it.root }
-            .flatMap { it.findAccessibilityNodeInfosByText("web ") }
-            .firstNotNullOfOrNull { it.text?.toString()?.takeIf { t -> t.startsWith("web ") } } ?: ""
+        openWebField()
         waitFor("page") { state().isNotEmpty() }
         SystemClock.sleep(1000)
         val spot = Rect(200, 700, 200, 700)
@@ -1150,18 +1300,33 @@ class KeyboardTest {
         waitFor("text area") { state() == "web t 68 68" }
         waitFor("keyboard") { key("空格") != null }
         SystemClock.sleep(700)
-        fun slide(dp: Int): Int {
-            slideFromModifier(0, dp)
+        fun slide(dp: Int, sideways: Int = 0): Int {
+            slideFromModifier(sideways, dp)
             SystemClock.sleep(300)
             return state().split(' ')[2].toInt()
         }
         try {
-            val up = slide(-40)
+            val up = slide(-24)
             assertTrue("one line up: $up", up in 44..52)
             val top = slide(-150)
             assertTrue("stays in the first line, not its start: $top", top in 4..12)
             val down = slide(30)
             assertTrue("one line down again: $down", down in 24..32)
+            // 12 px a character on the page: 60 dp from the edge of the key are five.
+            val keyHalf = find("修饰键").width() / 2 / activity.resources.displayMetrics.density
+            val left = slide(0, -(keyHalf + 60).toInt())
+            assertTrue("five to the left: $left of $down", down - left in 4..6)
+            // Selecting, over two lines and back past where it began.
+            fun ends() = state().split(' ').let { it[2].toInt() to it[3].toInt() }
+            selecting { slide ->
+                slide(-40, 0)
+                val (a, b) = ends()
+                assertTrue("selected to the left: $a..$b of $left", b == left && b - a in 2..4)
+                slide(120, 26)
+                val (c, d) = ends()
+                assertTrue("selected down to the right: $c..$d", c == left && d - c in 25..30)
+            }
+            assertTrue("still selected ${state()}", ends().first == left && ends().second > left)
         } finally {
             shell("am force-stop ${instrumentation.context.packageName}")
         }
@@ -1180,7 +1345,7 @@ class KeyboardTest {
     @Test
     fun modifierTypesNothingElse() {
         set("x")
-        withModifier("a")
+        withModifier("b")
         expect("x")
         // Only held: a tap leaves nothing behind, the next key types.
         tap("修饰键")

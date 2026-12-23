@@ -59,11 +59,11 @@ The app itself is in Chinese. Its name in Windows and Android is 多元输入法
 
 | While holding ⌘ | Effect |
 |---|---|
-| Slide off a key | Moves the cursor in all four directions |
-| Tap <kbd>L</kbd>, then slide | Selects text |
-| Tap <kbd>J</kbd> | Copy |
-| Tap <kbd>K</kbd> | Paste; keep holding ⌘ to paste again |
-| Tap <kbd>P</kbd> | Select all |
+| Slide off the key | The cursor follows your finger and moves as far as it does |
+| Tap <kbd>Q</kbd>, then slide | Selects text |
+| Tap <kbd>A</kbd> | Select all |
+| Tap <kbd>C</kbd> | Copy |
+| Tap <kbd>V</kbd> | Paste; keep holding ⌘ to paste again |
 
 You can change what each letter does in the settings, also to cut, undo, redo or an emoji.
 
