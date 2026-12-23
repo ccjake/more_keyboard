@@ -27,6 +27,8 @@ class CandidateWindow {
   void setSelectCallback(IndexCallback callback);
   void setRemoveCallback(IndexCallback callback);
   void setCanRemoveCallback(CanRemoveCallback callback);
+  void setPinCallback(IndexCallback callback);
+  void setCanPinCallback(CanRemoveCallback callback);
   void setSettingsCallback(std::function<void()> callback);
   void show(const CandidateViewModel& model, const RECT& caret);
   void update(const CandidateViewModel& model);
@@ -49,7 +51,7 @@ class CandidateWindow {
   void relayout();
   void reposition();
   void selectAt(std::size_t index);
-  void showRemoveMenu(POINT screen);
+  void showWordMenu(POINT screen, bool pin, bool remove);
 
   HWND hwnd_ = nullptr;
   CandidateViewModel model_{};
@@ -62,6 +64,8 @@ class CandidateWindow {
   IndexCallback select_;
   IndexCallback remove_;
   CanRemoveCallback canRemove_;
+  IndexCallback pin_;
+  CanRemoveCallback canPin_;
   std::function<void()> settings_;
 };
 

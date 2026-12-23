@@ -20,6 +20,8 @@ class WordStore {  // thread-safe
   WordStore(std::wstring path, std::string selfId, mk::sync::Crypto& crypto);
   bool learn(const std::vector<WordKey>& keys);
   bool remove(const WordKey& key);
+  bool addPhrase(const WordKey& key);  // see UserWords::addPhrase; remove takes it away
+  std::vector<UserWords::Phrase> phrases() const;
   std::vector<std::string> liveTexts() const;
   bool removed(const WordKey& key) const;
   std::optional<Bytes> pending(const std::string& peer) const;  // nullopt: nothing
@@ -34,6 +36,7 @@ class WordStore {  // thread-safe
   void setListener(std::function<void()> onLocal);  // after learn/remove that changed something, outside the lock
 
  private:
+  bool change(const std::function<bool(UserWords&)>& apply);
   bool saveLocked() const;
   void applyToEnginesLocked() const;
   std::uint64_t nowMs() const;

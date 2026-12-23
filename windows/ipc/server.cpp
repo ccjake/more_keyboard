@@ -353,6 +353,8 @@ struct PipeServer::Impl {
     try {
       if (wordsReq.kind == WordsRequest::Kind::Learn) {
         if (words.learn) ok = words.learn(wordsReq.keys);
+      } else if (wordsReq.kind == WordsRequest::Kind::Pin) {
+        if (words.pin) ok = words.pin(wordsReq.keys.front());
       } else if (words.remove) {
         ok = words.remove(wordsReq.keys.front());
       }

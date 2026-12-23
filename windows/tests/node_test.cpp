@@ -600,6 +600,10 @@ void words(mk::sync::Crypto& c) {
     const std::string raw = content(file(L"wa.words"));
     check(raw.find("tang ping") == std::string::npos, "nothing readable in the file");
   }
+  check(a.words->addPhrase(mk::UserWords::phraseKey("dz", "上海市")), "phrase");
+  a.node->wordsChanged();
+  check(waitFor([&] { return b.words->phrases().size() == 1 && b.words->phrases()[0].text == "上海市"; }), "phrase reaches b");
+  check(!hasWord(*b.words, "上海市"), "not as a learned word");
   a.node->syncWords(false);
   a.words->learn({{mk::Lang::German, "privatwort", "Privatwort"}});
   a.node->wordsChanged();

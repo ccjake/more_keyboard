@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.text.InputType
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -30,6 +32,9 @@ class SettingsActivity : Activity() {
     private var page = PAGE_MAIN
     private var heightEntry: LinearLayout? = null
     private var englishPunctSwitch: Switch? = null
+    private var numberRowSwitch: Switch? = null
+    private var phraseEntry: LinearLayout? = null
+    private var phraseList: LinearLayout? = null
     private var langZh: CheckBox? = null
     private var langDe: CheckBox? = null
     private var langEn: CheckBox? = null
@@ -57,6 +62,7 @@ class SettingsActivity : Activity() {
             PAGE_MODIFIER -> buildModifierPage(root)
             PAGE_LANGUAGES -> buildLanguagePage(root)
             PAGE_LAYOUT -> buildLayoutPage(root)
+            PAGE_PHRASES -> buildPhrasePage(root)
             else -> buildMainPage(root)
         }
         val scroll = ScrollView(this)
@@ -81,6 +87,7 @@ class SettingsActivity : Activity() {
             keyboard,
             height,
             layout,
+            numberRowRow(),
             ui.row(getString(R.string.settings_modifier_title), null) { open(PAGE_MODIFIER) },
             vibrationRow(),
         )
@@ -102,7 +109,9 @@ class SettingsActivity : Activity() {
             KeyboardPrefs.setEnglishPunct(this, on)
             toggle.isChecked = on
         }
-        ui.addRows(typing, languages, punct)
+        val phrases = ui.row(getString(R.string.settings_phrases), null) { open(PAGE_PHRASES) }
+        phraseEntry = phrases
+        ui.addRows(typing, languages, phrases, punct)
         root.addView(typing)
 
         root.addView(ui.section(getString(R.string.settings_group)))
@@ -126,6 +135,123 @@ class SettingsActivity : Activity() {
         line.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
         ui.addRows(about, version, line)
         root.addView(about)
+    }
+
+    private fun numberRowRow(): LinearLayout {
+        val toggle = Switch(this)
+        toggle.isChecked = KeyboardPrefs.numberRow(this)
+        numberRowSwitch = toggle
+        return ui.switchRow(
+            getString(R.string.settings_number_row),
+            getString(R.string.settings_number_row_note),
+            toggle,
+        ) {
+            val on = !KeyboardPrefs.numberRow(this)
+            KeyboardPrefs.setNumberRow(this, on)
+            toggle.isChecked = on
+        }
+    }
+
+    /** The user's own words: a code of letters, and the text it gives. */
+    private fun buildPhrasePage(root: LinearLayout) {
+        title = getString(R.string.settings_phrases)
+        root.addView(ui.section(getString(R.string.settings_phrases_note)))
+        val add = ui.card()
+        ui.addRows(add, ui.row(getString(R.string.phrase_add), null) { editPhrase(null) })
+        root.addView(add)
+        val list = LinearLayout(this)
+        list.orientation = LinearLayout.VERTICAL
+        phraseList = list
+        root.addView(list)
+    }
+
+    private fun refreshPhrases() {
+        val list = phraseList ?: return
+        list.removeAllViews()
+        val phrases = Words.get(this).phrases()
+        if (phrases.isEmpty()) return
+        list.addView(ui.section(getString(R.string.phrase_list)))
+        val card = ui.card()
+        val rows = phrases.map { phrase ->
+            val row = ui.row("${phrase.code}  →  ${phrase.text}", null) { editPhrase(phrase) }
+            (row.getChildAt(0) as TextView).apply {
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            row
+        }
+        ui.addRows(card, *rows.toTypedArray())
+        list.addView(card)
+    }
+
+    private fun editPhrase(old: Phrase?) {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(ui.dp(24), ui.dp(8), ui.dp(24), 0)
+        fun field(label: Int, type: Int, value: String?): EditText {
+            val field = EditText(this)
+            field.inputType = type
+            field.setText(value ?: "")
+            field.setSelection(field.text.length)
+            val name = ui.note(getString(label))
+            name.id = View.generateViewId()
+            field.id = View.generateViewId()
+            name.labelFor = field.id
+            box.addView(name)
+            box.addView(field)
+            return field
+        }
+        // As a visible password the letters arrive as they are, without candidates.
+        val code = field(
+            R.string.phrase_code,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+            old?.code,
+        )
+        val text = field(R.string.phrase_text, InputType.TYPE_CLASS_TEXT, old?.text)
+        val builder = AlertDialog.Builder(this)
+            .setTitle(if (old == null) R.string.phrase_add else R.string.phrase_edit)
+            .setView(box)
+            .setPositiveButton(R.string.phrase_save, null)
+            .setNegativeButton(R.string.sync_cancel, null)
+        if (old != null) {
+            builder.setNeutralButton(R.string.phrase_delete) { _, _ ->
+                Words.get(this).remove(old.key)
+                refreshPhrases()
+            }
+        }
+        val dialog = builder.create()
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (savePhrase(old, code, text)) {
+                dialog.dismiss()
+                refreshPhrases()
+            }
+        }
+        code.requestFocus()
+    }
+
+    private fun savePhrase(old: Phrase?, codeField: EditText, textField: EditText): Boolean {
+        val code = Phrase.codeOf(codeField.text.toString().trim())
+        val text = textField.text.toString().trim()
+        if (code == null) {
+            codeField.error = getString(R.string.phrase_bad_code)
+            codeField.requestFocus()
+            return false
+        }
+        if (!Phrase.validText(text)) {
+            textField.error = getString(if (text.isEmpty()) R.string.phrase_no_text else R.string.phrase_bad_text)
+            textField.requestFocus()
+            return false
+        }
+        val phrase = Phrase(code, text)
+        if (phrase == old) return true
+        val words = Words.get(this)
+        if (old != null) words.remove(old.key)
+        if (words.pin(phrase.key)) return true
+        Toast.makeText(this, R.string.phrase_too_many, Toast.LENGTH_LONG).show()
+        return false
     }
 
     private fun vibrationRow(): LinearLayout {
@@ -381,6 +507,12 @@ class SettingsActivity : Activity() {
         layoutEntry?.let { ui.setValue(it, layoutSummary()) }
         languageEntry?.let { ui.setValue(it, languageSummary()) }
         englishPunctSwitch?.isChecked = KeyboardPrefs.englishPunct(this)
+        numberRowSwitch?.isChecked = KeyboardPrefs.numberRow(this)
+        phraseEntry?.let { entry ->
+            val count = Words.get(this).phrases().size
+            ui.setValue(entry, if (count == 0) null else getString(R.string.phrase_count, count))
+        }
+        refreshPhrases()
         refreshLanguageBoxes()
         if (::heightLabel.isInitialized) {
             val text = getString(R.string.settings_key_height_value, heightPercent)
@@ -479,6 +611,7 @@ class SettingsActivity : Activity() {
         const val PAGE_MODIFIER = "modifier"
         const val PAGE_LANGUAGES = "languages"
         const val PAGE_LAYOUT = "layout"
+        const val PAGE_PHRASES = "phrases"
         private const val ID_QWERTY = 1
         private const val ID_QWERTZ = 2
     }

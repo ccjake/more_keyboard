@@ -1,6 +1,7 @@
 #include "text_service.h"
 
 #include "key_map.h"
+#include "mk/user_words.h"
 
 #include <initguid.h>  // inputscope.h only declares GUID_PROP_INPUTSCOPE without it
 #include <inputscope.h>
@@ -380,6 +381,19 @@ TextService::TextService() : session_(source_) {
   window_.setRemoveCallback([this](std::size_t index) {
     try {
       removeCandidate(index);
+    } catch (...) {
+    }
+  });
+  window_.setCanPinCallback([this](std::size_t index) {
+    try {
+      return candidatePinKey(index).lang != Lang::None;
+    } catch (...) {
+      return false;
+    }
+  });
+  window_.setPinCallback([this](std::size_t index) {
+    try {
+      pinCandidate(index);
     } catch (...) {
     }
   });
@@ -1416,10 +1430,34 @@ void TextService::removeCandidate(std::size_t index) {
   if (session_.composing() && context != nullptr) {
     const std::vector<Candidate> page = session_.page();
     if (index < page.size() && page[index].lang != Lang::Raw) {
-      if (source_.remove(page[index].key())) {
+      // Put first by the user: that goes too.
+      const WordKey pinned = candidatePinKey(index);
+      const bool unpinned = pinned.lang != Lang::None && source_.remove(pinned);
+      const bool removed = !UserWords::isPhrase(page[index].key()) && source_.remove(page[index].key());
+      if (unpinned || removed) {
         session_.requery();
         updateCandidateUi(context);
       }
+    }
+  }
+  if (context != nullptr) context->Release();
+  Release();
+}
+
+WordKey TextService::candidatePinKey(std::size_t index) const {
+  if (!session_.composing() || index >= session_.page().size()) return {};
+  return session_.pinKey(session_.pageIndex() * Session::kPageSize + index);
+}
+
+void TextService::pinCandidate(std::size_t index) {
+  AddRef();
+  ITfContext* context = uiContext_;
+  if (context != nullptr) context->AddRef();
+  if (context != nullptr) {
+    const WordKey key = candidatePinKey(index);
+    if (key.lang != Lang::None && source_.pin(key)) {
+      session_.requery();
+      updateCandidateUi(context);
     }
   }
   if (context != nullptr) context->Release();

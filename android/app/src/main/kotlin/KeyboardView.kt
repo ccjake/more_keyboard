@@ -9,6 +9,7 @@ import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -32,6 +33,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         fun onEnter()
         fun onCandidate(index: Int)
         fun onRemoveCandidate(index: Int) {}
+        /** Make it the first candidate whenever the same is typed. */
+        fun onPinCandidate(index: Int) {}
         fun onShowInputMethodPicker()
         fun onShortcut(shortcut: Shortcut)
         fun onEmoji(text: String)
@@ -65,12 +68,14 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private var undoOffered = false
     private val clipExpandButton = TextView(context)
     private val removeAsk = TextView(context)
+    private val removePin = TextView(context)
     private val removeConfirm = TextView(context)
     private val removeCancel = TextView(context)
     private val candidateHandler = Handler(Looper.getMainLooper())
     private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val letterPage = LinearLayout(context)
+    private val numberRow = LinearLayout(context)  // above the letters, if the user wants it
     private val symbolPage1 = LinearLayout(context)
     private val symbolPage2 = LinearLayout(context)
     private val numberPage = LinearLayout(context)
@@ -96,12 +101,18 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private val resizeBar = ResizeBar(context)
     private var modifierKey: KeyView? = null
 
+    private val umlautKeys = ArrayList<KeyView>()  // on the second symbol page
+    private var umlauts = true
+    private var numberRowOn = false
     private var qwertz = false
     private var shift = Shift.Off
     private var lastShiftTap = 0L
     private var page = Page.Letters
     private var night = false
     private var keyHeight = dp(52)
+    private val numberRowHeight: Int get() = if (numberRowOn) keyHeight / 5 * 4 else 0
+    /** The other pages are as high as the letters: with the row of digits their four rows grow. */
+    private val pageRowHeight: Int get() = keyHeight + numberRowHeight / 4
     private var keyHeightPercent = 100
     private var touched: KeyView? = null  // pressed last, not released yet
     private var navBottom = 0
@@ -130,6 +141,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private var clipDownX = 0f
     private var clipDownY = 0f
     private var removableCandidates: BooleanArray = BooleanArray(0)
+    private var pinnableCandidates = false
     private var confirmIndex = -1
     private var candidateDownIndex = -1
     private var candidateLongFired = false
@@ -138,7 +150,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private val candidateLongPress = Runnable {
         val index = candidateDownIndex
         if (index < 0 || confirmIndex >= 0) return@Runnable
-        if (index >= removableCandidates.size || !removableCandidates[index]) return@Runnable
+        if (!pinnableCandidates && !isRemovable(index)) return@Runnable
         candidateLongFired = true
         showRemoveConfirm(index)
     }
@@ -180,6 +192,23 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         if (qwertz == enabled) return
         qwertz = enabled
         refreshLetterLabels()
+    }
+
+    /** Call [applyAppearance] afterwards: the heights change. */
+    fun setNumberRow(on: Boolean) {
+        numberRowOn = on
+        numberRow.visibility = if (on) VISIBLE else GONE
+    }
+
+    /** Off when German is not typed: other symbols take the place of ä ö ü ß. */
+    fun setUmlauts(on: Boolean) {
+        if (umlauts == on) return
+        umlauts = on
+        for ((i, key) in umlautKeys.withIndex()) {
+            key.codePoint = (if (on) UMLAUTS else UMLAUTS_REPLACED)[i].code
+            refreshKey(key)
+        }
+        for (key in letterKeys) refreshKey(key)
     }
 
     fun setModifierActions(map: Map<Char, ModifierAction>) {
@@ -235,8 +264,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                     startPercent = keyHeightPercent
                 }
                 MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
-                    // Four key rows follow the finger: moving it by their height doubles them.
-                    val span = 4f * dp(52)
+                    // All key rows follow the finger: moving it by their height doubles them.
+                    val span = (if (numberRowOn) 4.8f else 4f) * dp(52)
                     val raw = startPercent - (event.rawY - startY) / span * 100f
                     val stepped = Math.round(raw / RESIZE_STEP) * RESIZE_STEP
                     resizeTo(stepped, event.actionMasked == MotionEvent.ACTION_UP)
@@ -285,12 +314,14 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         candidates: List<String>,
         removable: BooleanArray = BooleanArray(candidates.size) { true },
         clipboardOffer: String? = null,
+        pinnable: Boolean = false,
     ) {
         this.clipboardOffer = clipboardOffer
         shownCandidates = candidates
         removableCandidates = BooleanArray(candidates.size) { i ->
             i < removable.size && removable[i]
         }
+        pinnableCandidates = pinnable
         endRemoveConfirm()
         if (page == Page.Clip) {
             val current = listener?.clipboardText()
@@ -321,6 +352,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             undoButton.visibility = GONE
             clipExpandButton.visibility = GONE
             removeAsk.visibility = GONE
+            removePin.visibility = GONE
             removeConfirm.visibility = GONE
             removeCancel.visibility = GONE
             candidateScroll.scrollTo(0, 0)
@@ -347,6 +379,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         undoButton.visibility = if (undoOffered) extras else GONE
         clipExpandButton.visibility = if (offer != null) VISIBLE else GONE
         removeAsk.visibility = GONE
+        removePin.visibility = GONE
         removeConfirm.visibility = GONE
         removeCancel.visibility = GONE
         candidateScroll.scrollTo(0, 0)
@@ -361,16 +394,18 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         emojiButton.visibility = GONE
         undoButton.visibility = GONE
         clipExpandButton.visibility = GONE
-        val ask = context.getString(R.string.candidate_remove_ask, text)
-        removeAsk.text = ask
-        removeAsk.contentDescription = ask
+        removeAsk.text = text
+        removeAsk.contentDescription = context.getString(R.string.candidate_ask, text)
         removeAsk.visibility = VISIBLE
-        removeConfirm.visibility = VISIBLE
+        removePin.visibility = if (pinnableCandidates) VISIBLE else GONE
+        removeConfirm.visibility = if (isRemovable(index)) VISIBLE else GONE
         removeCancel.visibility = VISIBLE
         styleRemoveConfirm()
         candidateScroll.scrollTo(0, 0)
         haptics.tick()
     }
+
+    private fun isRemovable(index: Int) = index < removableCandidates.size && removableCandidates[index]
 
     private fun endRemoveConfirm() {
         confirmIndex = -1
@@ -391,6 +426,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         if (index >= 0) listener?.onRemoveCandidate(index)
     }
 
+    private fun pinCandidate() {
+        val index = confirmIndex
+        endRemoveConfirm()
+        if (index >= 0) listener?.onPinCandidate(index)
+    }
+
     fun applyAppearance() {
         night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -403,10 +444,11 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         candidateBar.setBackgroundColor(theme.keyboard)
         insetPad.setBackgroundColor(theme.keyboard)
         resizeBar.invalidate()
-        updateKeyHeights(letterPage)
-        updateKeyHeights(symbolPage1)
-        updateKeyHeights(symbolPage2)
-        updateKeyHeights(numberPage)
+        updateKeyHeights(letterPage, keyHeight)
+        updateRowHeight(numberRow, numberRowHeight)
+        updateKeyHeights(symbolPage1, pageRowHeight)
+        updateKeyHeights(symbolPage2, pageRowHeight)
+        updateKeyHeights(numberPage, pageRowHeight)
         updateEmojiPageHeight()
         updateClipPageHeight()
         refreshLetterLabels()
@@ -521,6 +563,9 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             view.gravity = Gravity.CENTER
             view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             view.setPadding(dp(12), 0, dp(12), 0)
+            view.isSingleLine = true
+            view.ellipsize = TextUtils.TruncateAt.END
+            view.maxWidth = dp(CANDIDATE_MAX_DP)
             view.visibility = GONE
             view.isClickable = true
             view.isFocusable = true
@@ -557,20 +602,26 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         removeAsk.gravity = Gravity.CENTER_VERTICAL
         removeAsk.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
         removeAsk.setPadding(dp(12), 0, dp(12), 0)
+        removeAsk.isSingleLine = true
+        removeAsk.ellipsize = TextUtils.TruncateAt.END
+        removeAsk.maxWidth = dp(REMOVE_ASK_MAX_DP)
         removeAsk.visibility = GONE
         removeAsk.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        styleButton(removePin, context.getString(R.string.candidate_pin))
         styleButton(removeConfirm, context.getString(R.string.candidate_remove))
         styleButton(removeCancel, context.getString(R.string.candidate_remove_cancel))
+        removePin.setOnClickListener { pinCandidate() }
         removeConfirm.setOnClickListener { confirmRemoveCandidate() }
         removeCancel.setOnClickListener { cancelRemoveConfirm() }
         candidateRow.addView(
             removeAsk,
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
         )
-        candidateRow.addView(
-            removeConfirm,
-            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
-        )
+        for (button in listOf(removePin, removeConfirm)) {
+            val params = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+            params.setMargins(dp(2), dp(5), dp(2), dp(5))
+            candidateRow.addView(button, params)
+        }
         candidateRow.addView(
             removeCancel,
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
@@ -585,7 +636,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
                 candidateLongFired = false
                 candidateDownX = event.x
                 candidateDownY = event.y
-                if (index < removableCandidates.size && removableCandidates[index]) {
+                if (pinnableCandidates || isRemovable(index)) {
                     candidateHandler.postDelayed(candidateLongPress, longPressTimeout)
                 }
             }
@@ -606,6 +657,11 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     private fun buildLetterPage() {
         letterPage.orientation = VERTICAL
+        numberRow.orientation = HORIZONTAL
+        numberRow.isMotionEventSplittingEnabled = true
+        numberRow.visibility = GONE
+        for (digit in ROW1_SYMBOLS) addChar(numberRow, digit[0].code, 1f)
+        letterPage.addView(numberRow, LayoutParams(LayoutParams.MATCH_PARENT, 0))
         addLetterRow(letterPage, ROW1_QWERTY, ROW1_SYMBOLS, insetEnds = false)
         addLetterRow(letterPage, ROW2, ROW2_SYMBOLS, insetEnds = true)
         val row3 = row(letterPage)
@@ -628,7 +684,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             var i = 0
             while (i < text.length) {
                 val cp = text.codePointAt(i)
-                addChar(row, cp, 1f)
+                val key = addChar(row, cp, 1f)
+                if (cp < 0x10000 && cp.toChar() in UMLAUTS) umlautKeys.add(key)
                 i += Character.charCount(cp)
             }
             if (r == rows.lastIndex) addSpecial(row, Special.Backspace, 1.5f)
@@ -953,7 +1010,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     private fun updateClipPageHeight() {
         val pageParams = clipPage.layoutParams
-        pageParams.height = keyHeight * 4
+        pageParams.height = pageRowHeight * 4
         clipPage.layoutParams = pageParams
         val bottomHeight = minOf(keyHeight, dp(EMOJI_BOTTOM_DP))
         val bottomParams = clipBottom.layoutParams
@@ -1027,7 +1084,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun addChar(row: LinearLayout, codePoint: Int, weight: Float, symbol: String = "") {
+    private fun addChar(row: LinearLayout, codePoint: Int, weight: Float, symbol: String = ""): KeyView {
         val key = KeyView(context)
         key.kind = Kind.Char
         key.codePoint = codePoint
@@ -1035,6 +1092,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         key.layoutParams = LayoutParams(0, keyHeight, weight)
         bindKey(key)
         row.addView(key)
+        return key
     }
 
     private fun addSpecial(row: LinearLayout, special: Special, weight: Float): KeyView {
@@ -1071,7 +1129,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     private fun updateEmojiPageHeight() {
         val pageParams = emojiPage.layoutParams
-        pageParams.height = keyHeight * 4
+        pageParams.height = pageRowHeight * 4
         emojiPage.layoutParams = pageParams
         // Slim tab and bottom rows leave the emoji grid as much room as possible.
         val tabParams = emojiTabs.layoutParams
@@ -1230,20 +1288,25 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun updateKeyHeights(group: ViewGroup) {
+    private fun updateRowHeight(row: LinearLayout, height: Int) {
+        row.layoutParams = row.layoutParams.apply { this.height = height }
+        updateKeyHeights(row, height)
+    }
+
+    private fun updateKeyHeights(group: ViewGroup, height: Int) {
         for (i in 0 until group.childCount) {
             val child = group.getChildAt(i)
             val params = child.layoutParams
             if (params != null && child is LinearLayout) {
-                params.height = keyHeight
+                params.height = height
                 child.layoutParams = params
             }
             if (child is KeyView) {
                 val keyParams = child.layoutParams
-                keyParams.height = keyHeight
+                keyParams.height = height
                 child.layoutParams = keyParams
             }
-            if (child is ViewGroup) updateKeyHeights(child)
+            if (child is ViewGroup) updateKeyHeights(child, height)
         }
     }
 
@@ -1333,6 +1396,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     }
 
     private fun letterHint(letter: Char): String {
+        if (!umlauts) return ""
         return when (letter) {
             'a' -> if (shift == Shift.Off) "ä" else "Ä"
             'o' -> if (shift == Shift.Off) "ö" else "Ö"
@@ -1365,10 +1429,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private fun styleRemoveConfirm() {
         val theme = Theme.of(night)
         removeAsk.setTextColor(theme.text)
-        removeConfirm.setTextColor(theme.onAccent)
+        removePin.setTextColor(theme.onAccent)
+        removeConfirm.setTextColor(theme.text)
         removeCancel.setTextColor(theme.text)
         removeAsk.setBackgroundColor(0x00000000)
-        removeConfirm.background = theme.round(theme.accent, dp(8).toFloat())
+        removePin.background = theme.round(theme.accent, dp(8).toFloat())
+        removeConfirm.background = theme.round(theme.functionKey, dp(8).toFloat())
         removeCancel.setBackgroundColor(0x00000000)
     }
 
@@ -1671,6 +1737,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     }
 
     private fun longPressLetter(letter: Char): Int? {
+        if (!umlauts) return null
         val shifted = shift != Shift.Off
         return when (letter) {
             'a' -> if (shifted) 0x00C4 else 0x00E4
@@ -2017,6 +2084,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         const val EDGE_REPEAT_MS = 150L
         const val RESIZE_STEP = 5
         const val CANDIDATE_POOL = 48
+        const val CANDIDATE_MAX_DP = 280
+        const val REMOVE_ASK_MAX_DP = 116
         const val BACKSPACE_DELAY_MS = 400L
         const val BACKSPACE_REPEAT_MS = 50L
         const val SWIPE_ARM_DP = 40
@@ -2057,6 +2126,8 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
             "<>[]{}|§°…",
             "„“”–ßäöü",
         )
+        const val UMLAUTS = "ßäöü"
+        const val UMLAUTS_REPLACED = "—·•×"
 
     }
 }

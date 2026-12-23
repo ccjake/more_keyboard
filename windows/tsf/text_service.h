@@ -180,6 +180,8 @@ class TextService final : public ITfTextInputProcessorEx,
   void selectCandidate(std::size_t index);
   bool candidateCanRemove(std::size_t index) const;
   void removeCandidate(std::size_t index);
+  WordKey candidatePinKey(std::size_t index) const;
+  void pinCandidate(std::size_t index);
   void resetUiAndSession();
 
   LONG ref_ = 1;

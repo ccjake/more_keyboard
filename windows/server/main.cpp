@@ -228,6 +228,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         mk::win::WordStore* store = words.get();
         handler.learn = [store](const std::vector<mk::WordKey>& keys) { return store->learn(keys); };
         handler.remove = [store](const mk::WordKey& key) { return store->remove(key); };
+        handler.pin = [store](const mk::WordKey& key) { return store->addPhrase(key); };
       }
     }
   } catch (...) {

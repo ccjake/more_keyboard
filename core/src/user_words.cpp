@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -285,7 +287,8 @@ UserWords::Bytes UserWords::save() const {
 }
 
 bool UserWords::learn(const WordKey& key, std::uint64_t nowMs) {
-  if (!usableKey(key) || !validId(self_)) return false;
+  // '=' marks phrases; a front end from before them may send one back as a word.
+  if (!usableKey(key) || key.code.find('=') != std::string::npos || !validId(self_)) return false;
   const std::uint64_t stamp = nowMs > clock_ ? nowMs : clock_ + 1;
   clock_ = stamp;
   Record* found = nullptr;
@@ -319,33 +322,12 @@ bool UserWords::learn(const WordKey& key, std::uint64_t nowMs) {
     found->seq = ++seq_;
     found->via.clear();
   }
-  // Drop overflow after the change.
-  auto liveCount = [this]() {
-    std::size_t n = 0;
-    for (const Record& r : records_) {
-      if (r.live) ++n;
-    }
-    return n;
-  };
-  while (liveCount() > kMaxUserWords) {
-    std::size_t drop = records_.size();
-    for (std::size_t i = 0; i < records_.size(); ++i) {
-      if (!records_[i].live) continue;
-      if (drop == records_.size()) {
-        drop = i;
-        continue;
-      }
-      const Record& a = records_[i];
-      const Record& b = records_[drop];
-      if (a.weight < b.weight || (a.weight == b.weight && a.stamp < b.stamp)) drop = i;
-    }
-    if (drop == records_.size()) break;
-    records_.erase(records_.begin() + static_cast<std::ptrdiff_t>(drop));
-  }
+  dropOverflow();
   return true;
 }
 
 bool UserWords::remove(const WordKey& key, std::uint64_t nowMs) {
+  if (isPhrase(key)) return removePhrase(key, nowMs);
   if (!usableKey(key) || !validId(self_)) return false;
   Record* found = nullptr;
   for (Record& r : records_) {
@@ -376,29 +358,14 @@ bool UserWords::remove(const WordKey& key, std::uint64_t nowMs) {
     found->via.clear();
   }
 
-  auto goneCount = [this]() {
-    std::size_t n = 0;
-    for (const Record& r : records_) {
-      if (!r.live) ++n;
-    }
-    return n;
-  };
-  while (goneCount() > kMaxRemovedWords) {
-    std::size_t drop = records_.size();
-    for (std::size_t i = 0; i < records_.size(); ++i) {
-      if (records_[i].live) continue;
-      if (drop == records_.size() || records_[i].stamp < records_[drop].stamp) drop = i;
-    }
-    if (drop == records_.size()) break;
-    records_.erase(records_.begin() + static_cast<std::ptrdiff_t>(drop));
-  }
+  dropOverflow();
   return true;
 }
 
 std::vector<UserWords::Word> UserWords::words() const {
   std::vector<Word> out;
   for (const Record& r : records_) {
-    if (!r.live) continue;
+    if (!r.live || isPhrase(r.key)) continue;
     Word w;
     w.key = r.key;
     w.weight = r.weight;
@@ -417,9 +384,251 @@ bool UserWords::removed(const WordKey& key) const {
 std::size_t UserWords::size() const {
   std::size_t n = 0;
   for (const Record& r : records_) {
-    if (r.live) ++n;
+    if (r.live && !isPhrase(r.key)) ++n;
   }
   return n;
+}
+
+// Learned words go first, phrases only when nothing else is left.
+void UserWords::dropOverflow() {
+  std::size_t live = 0;
+  std::size_t gone = 0;
+  for (const Record& r : records_) ++(r.live ? live : gone);
+  auto dropWorst = [this](bool wantLive, auto worse) {
+    std::size_t drop = records_.size();
+    for (std::size_t i = 0; i < records_.size(); ++i) {
+      if (records_[i].live != wantLive) continue;
+      if (drop == records_.size() || worse(records_[i], records_[drop])) drop = i;
+    }
+    records_.erase(records_.begin() + static_cast<std::ptrdiff_t>(drop));
+  };
+  for (; live > kMaxUserWords; --live) {
+    dropWorst(true, [](const Record& a, const Record& b) {
+      if (isPhrase(a.key) != isPhrase(b.key)) return !isPhrase(a.key);
+      return a.weight < b.weight || (a.weight == b.weight && a.stamp < b.stamp);
+    });
+  }
+  for (; gone > kMaxRemovedWords; --gone) {
+    dropWorst(false, [](const Record& a, const Record& b) { return a.stamp < b.stamp; });
+  }
+}
+
+// Phrases. The code of the record is "=" and the code. If the text is longer than a word may
+// be, or the phrase replaces only a part of the input, 14 hex digits follow after another "=":
+// consumed (2), a hash that keeps the parts of a text together (8), part (2), parts (2).
+// A front end may leave out all but the first two.
+
+struct UserWords::PhrasePart {
+  std::string code;
+  std::size_t consumed = 0;
+  std::uint32_t hash = 0;
+  std::size_t index = 0;
+  std::size_t count = 1;
+};
+
+namespace {
+
+std::uint32_t phraseHash(std::string_view text) {  // FNV-1a
+  std::uint32_t h = 2166136261u;
+  for (unsigned char c : text) h = (h ^ c) * 16777619u;
+  return h;
+}
+
+void appendHex(std::string& out, std::uint32_t v, int digits) {
+  for (int i = digits - 1; i >= 0; --i) out.push_back("0123456789abcdef"[(v >> (4 * i)) & 0xF]);
+}
+
+bool readHex(std::string_view s, std::uint32_t& out) {
+  out = 0;
+  for (char c : s) {
+    int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+    if (d < 0) return false;
+    out = out << 4 | static_cast<std::uint32_t>(d);
+  }
+  return true;
+}
+
+}  // namespace
+
+std::string UserWords::phraseCode(std::string_view typed) {
+  std::string out;
+  for (std::size_t i = 0; i < typed.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(typed[i]);
+    if (c >= 'A' && c <= 'Z') {
+      out.push_back(static_cast<char>(c - 'A' + 'a'));
+    } else if ((c >= 'a' && c <= 'z') || (c == '\'' && !out.empty())) {
+      out.push_back(static_cast<char>(c));
+    } else if (c == 0xC3 && i + 1 < typed.size()) {
+      unsigned char next = static_cast<unsigned char>(typed[++i]);
+      if (next == 0x84 || next == 0x96 || next == 0x9C) next = static_cast<unsigned char>(next + 0x20);
+      if (next != 0xA4 && next != 0xB6 && next != 0xBC && next != 0x9F) return {};
+      out.push_back(static_cast<char>(c));
+      out.push_back(static_cast<char>(next));
+    } else {
+      return {};
+    }
+  }
+  return out.size() <= kMaxPhraseCodeBytes ? out : std::string();
+}
+
+bool UserWords::validPhraseText(std::string_view text) {
+  if (text.empty() || text.size() > kMaxPhraseBytes) return false;
+  bool blank = true;
+  for (std::size_t i = 0; i < text.size();) {
+    char32_t cp = 0;
+    if (!decodeUtf8(text, i, cp) || cp < 0x20 || cp == 0x7F) return false;
+    if (cp != U' ' && cp != 0x3000) blank = false;
+  }
+  return !blank;
+}
+
+WordKey UserWords::phraseKey(std::string_view code, std::string_view text, std::size_t consumed) {
+  const std::string folded = phraseCode(code);
+  if (folded.empty() || !validPhraseText(text) || consumed > folded.size()) return {};
+  WordKey key{Lang::German, "=" + folded, std::string(text)};
+  if (consumed != 0 && consumed != folded.size()) {
+    key.code.push_back('=');
+    appendHex(key.code, static_cast<std::uint32_t>(consumed), 2);
+  }
+  return key;
+}
+
+bool UserWords::parsePhrase(const WordKey& key, PhrasePart& out) {
+  if (!isPhrase(key)) return false;
+  const std::string_view all = key.code;
+  const std::size_t end = all.find('=', 1);
+  out = PhrasePart{};
+  out.code = std::string(all.substr(1, end == std::string_view::npos ? end : end - 1));
+  if (out.code.empty() || phraseCode(out.code) != out.code) return false;
+  if (end == std::string_view::npos) return true;
+  const std::string_view rest = all.substr(end + 1);
+  std::uint32_t consumed = 0, index = 0, count = 1;
+  if (rest.size() != 2 && rest.size() != 14) return false;
+  if (!readHex(rest.substr(0, 2), consumed) || consumed >= out.code.size()) return false;
+  if (rest.size() == 14) {
+    if (!readHex(rest.substr(2, 8), out.hash) || !readHex(rest.substr(10, 2), index) ||
+        !readHex(rest.substr(12, 2), count) || index >= count) {
+      return false;
+    }
+  }
+  out.consumed = consumed;
+  out.index = index;
+  out.count = count;
+  return true;
+}
+
+void UserWords::put(const WordKey& key, bool live, std::uint64_t nowMs) {
+  Record* found = nullptr;
+  for (Record& r : records_) {
+    if (r.key == key) found = &r;
+  }
+  if (found == nullptr) {
+    records_.emplace_back();
+    found = &records_.back();
+    found->key = key;
+  }
+  clock_ = nowMs > clock_ ? nowMs : clock_ + 1;
+  found->live = live;
+  found->weight = live ? 1 : 0;
+  found->stamp = clock_;
+  found->origin = self_;
+  found->seq = ++seq_;
+  found->via.clear();
+}
+
+bool UserWords::addPhrase(const WordKey& key, std::uint64_t nowMs) {
+  PhrasePart part;
+  if (!validId(self_) || !parsePhrase(key, part) || part.count != 1 || !validPhraseText(key.text)) return false;
+  const std::vector<Phrase> known = phrases();
+  std::size_t others = 0;
+  for (const Phrase& p : known) {
+    if (p.code != part.code || p.text != key.text) ++others;
+  }
+  if (others >= kMaxPhrases) return false;
+  // The same text on the same code only once, whatever it replaced.
+  for (const Phrase& p : known) {
+    if (p.code == part.code && p.text == key.text && p.consumed != part.consumed) removePhrase(key, nowMs);
+  }
+
+  std::vector<std::string> pieces;
+  const std::string& text = key.text;
+  for (std::size_t from = 0; from < text.size();) {
+    std::size_t to = (std::min)(from + kMaxWordBytes, text.size());
+    while (to < text.size() && (static_cast<unsigned char>(text[to]) & 0xC0) == 0x80) --to;
+    pieces.push_back(text.substr(from, to - from));
+    from = to;
+  }
+  for (std::size_t i = 0; i < pieces.size(); ++i) {
+    WordKey piece{Lang::German, "=" + part.code, pieces[i]};
+    if (pieces.size() > 1 || part.consumed != 0) {
+      piece.code.push_back('=');
+      appendHex(piece.code, static_cast<std::uint32_t>(part.consumed), 2);
+      appendHex(piece.code, phraseHash(text), 8);
+      appendHex(piece.code, static_cast<std::uint32_t>(i), 2);
+      appendHex(piece.code, static_cast<std::uint32_t>(pieces.size()), 2);
+    }
+    put(piece, true, nowMs);
+  }
+  dropOverflow();
+  return true;
+}
+
+bool UserWords::removePhrase(const WordKey& key, std::uint64_t nowMs) {
+  PhrasePart wanted;
+  if (!validId(self_) || !parsePhrase(key, wanted)) return false;
+  const std::uint32_t hash = phraseHash(key.text);
+  std::vector<WordKey> gone;
+  for (const Record& r : records_) {
+    PhrasePart part;
+    if (!r.live || !parsePhrase(r.key, part) || part.code != wanted.code) continue;
+    if (part.count == 1 ? r.key.text == key.text : part.hash == hash) gone.push_back(r.key);
+  }
+  for (const WordKey& k : gone) put(k, false, nowMs);
+  dropOverflow();
+  return !gone.empty();
+}
+
+std::vector<UserWords::Phrase> UserWords::phrases() const {
+  struct Building {
+    Phrase phrase;
+    std::uint32_t hash = 0;
+    std::uint64_t stamp = 0;
+    std::map<std::size_t, std::string> pieces;
+    std::size_t count = 1;
+  };
+  std::map<std::string, Building> all;
+  for (const Record& r : records_) {
+    PhrasePart part;
+    if (!r.live || !parsePhrase(r.key, part)) continue;
+    // Whole texts are apart by their text, pieces of one text together by its hash.
+    std::string id = part.code + "=" + std::to_string(part.consumed) + "=" + std::to_string(part.count) + "=";
+    id += part.count == 1 ? r.key.text : std::to_string(part.hash);
+    Building& b = all[id];
+    b.phrase.code = part.code;
+    b.phrase.consumed = part.consumed;
+    b.hash = part.hash;
+    b.count = part.count;
+    b.stamp = (std::max)(b.stamp, r.stamp);
+    b.pieces[part.index] = r.key.text;
+  }
+  std::vector<Building> whole;
+  for (auto& item : all) {
+    Building& b = item.second;
+    if (b.pieces.size() != b.count) continue;  // the rest has not arrived yet, or is removed
+    for (const auto& piece : b.pieces) b.phrase.text += piece.second;
+    if (b.count > 1 && phraseHash(b.phrase.text) != b.hash) continue;
+    if (!validPhraseText(b.phrase.text)) continue;
+    whole.push_back(std::move(b));
+  }
+  std::sort(whole.begin(), whole.end(), [](const Building& a, const Building& b) {
+    if (a.stamp != b.stamp) return a.stamp > b.stamp;
+    if (a.phrase.code != b.phrase.code) return a.phrase.code < b.phrase.code;
+    return a.phrase.text < b.phrase.text;
+  });
+  std::vector<Phrase> out;
+  out.reserve(whole.size());
+  for (Building& b : whole) out.push_back(std::move(b.phrase));
+  return out;
 }
 
 UserWords::Bytes UserWords::pending(const std::string& peer) const {
@@ -578,44 +787,7 @@ UserWords::Receive UserWords::receive(const std::string& peer, const Bytes& mess
     result.changed = true;
   }
 
-  auto liveCount = [this]() {
-    std::size_t n = 0;
-    for (const Record& r : records_) {
-      if (r.live) ++n;
-    }
-    return n;
-  };
-  auto goneCount = [this]() {
-    std::size_t n = 0;
-    for (const Record& r : records_) {
-      if (!r.live) ++n;
-    }
-    return n;
-  };
-  while (liveCount() > kMaxUserWords) {
-    std::size_t drop = records_.size();
-    for (std::size_t i = 0; i < records_.size(); ++i) {
-      if (!records_[i].live) continue;
-      if (drop == records_.size()) {
-        drop = i;
-        continue;
-      }
-      const Record& a = records_[i];
-      const Record& b = records_[drop];
-      if (a.weight < b.weight || (a.weight == b.weight && a.stamp < b.stamp)) drop = i;
-    }
-    if (drop == records_.size()) break;
-    records_.erase(records_.begin() + static_cast<std::ptrdiff_t>(drop));
-  }
-  while (goneCount() > kMaxRemovedWords) {
-    std::size_t drop = records_.size();
-    for (std::size_t i = 0; i < records_.size(); ++i) {
-      if (records_[i].live) continue;
-      if (drop == records_.size() || records_[i].stamp < records_[drop].stamp) drop = i;
-    }
-    if (drop == records_.size()) break;
-    records_.erase(records_.begin() + static_cast<std::ptrdiff_t>(drop));
-  }
+  dropOverflow();
 
   result.reply.push_back(kMsgAck);
   appendU64(result.reply, upTo);

@@ -20,6 +20,9 @@ inline constexpr std::size_t kMaxRemovedWords = 10000;  // remembered removals; 
 inline constexpr std::uint32_t kMaxWordWeight = 1000;
 inline constexpr std::size_t kMaxWordBytes = 64;        // text and code, each (UTF-8)
 inline constexpr std::size_t kMaxWordsMessage = 200 * 1024;
+inline constexpr std::size_t kMaxPhrases = 1000;
+inline constexpr std::size_t kMaxPhraseBytes = 600;      // text of a phrase (UTF-8)
+inline constexpr std::size_t kMaxPhraseCodeBytes = 48;
 
 class UserWords {
  public:
@@ -48,6 +51,26 @@ class UserWords {
   // hidden. Both are remembered, so that other devices do not bring it back.
   bool remove(const WordKey& key, std::uint64_t nowMs);
 
+  // Phrases: text the user put on a code of letters. Typing exactly that code offers it
+  // first, whichever languages are on. A candidate the user put first is one too.
+  struct Phrase {
+    std::string code;  // folded, see phraseCode
+    std::string text;
+    std::size_t consumed = 0;  // bytes of the input it replaces; 0: all
+  };
+  // In lower case. Empty if it cannot be a code: letters (also äöüß), apostrophes after the first.
+  static std::string phraseCode(std::string_view typed);
+  static bool validPhraseText(std::string_view text);
+  // Phrases travel as words with a code that starts with '=', which older devices store and
+  // pass on. This is the key for addPhrase and remove; its lang is None if something is not valid.
+  static WordKey phraseKey(std::string_view code, std::string_view text, std::size_t consumed = 0);
+  static bool isPhrase(const WordKey& key) { return !key.code.empty() && key.code.front() == '='; }
+  // The newest phrase of a code goes first; adding one again makes it the newest. False: not
+  // a phrase key, or there are kMaxPhrases. remove() takes one away, whatever it replaces.
+  bool addPhrase(const WordKey& key, std::uint64_t nowMs);
+  std::vector<Phrase> phrases() const;  // newest first
+
+  // These leave the phrases out.
   std::vector<Word> words() const;          // live words, in no particular order
   bool removed(const WordKey& key) const;  // removed or hidden, and not learned again since
   std::size_t size() const;                 // live words
@@ -84,6 +107,12 @@ class UserWords {
     std::uint64_t seq = 0;    // local order of arrival, for pending()
     std::string via;          // the member it came from; empty if changed here
   };
+  struct PhrasePart;
+  static bool parsePhrase(const WordKey& key, PhrasePart& out);
+  void put(const WordKey& key, bool live, std::uint64_t nowMs);
+  bool removePhrase(const WordKey& key, std::uint64_t nowMs);
+  void dropOverflow();
+
   std::string self_;
   std::uint64_t clock_ = 0;  // newest stamp known; a new stamp is max(now, clock_ + 1)
   std::uint64_t seq_ = 0;

@@ -308,6 +308,22 @@ bool PipeSource::remove(const WordKey& key) {
   }
 }
 
+bool PipeSource::pin(const WordKey& key) {
+  try {
+    if (!impl_) return false;
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    WordsRequest req;
+    req.kind = WordsRequest::Kind::Pin;
+    req.keys.push_back(key);
+    bool ok = false;
+    if (!impl_->sendWords(req, ok)) return false;
+    return ok;
+  } catch (...) {
+    if (impl_) impl_->closePipe();
+    return false;
+  }
+}
+
 bool PipeSource::openSettings() {
   try {
     if (!impl_) return false;

@@ -615,6 +615,130 @@ void threeLanguages() {
   check(ok, "queries while the languages change");
 }
 
+// ---------------------------------------------------------------- phrases
+
+std::string joined(const UserWords& w) {
+  std::string out;
+  for (const auto& p : w.phrases()) out += p.code + ":" + p.text + (p.consumed ? "/" + std::to_string(p.consumed) : "") + ";";
+  return out;
+}
+
+void phrases() {
+  check(UserWords::phraseCode("DiZhi") == "dizhi" && UserWords::phraseCode("ÜBß") == "übß", "code in lower case");
+  check(UserWords::phraseCode("xi'an") == "xi'an" && UserWords::phraseCode("'a").empty(), "apostrophe inside");
+  check(UserWords::phraseCode("").empty() && UserWords::phraseCode("a1").empty() && UserWords::phraseCode("a b").empty() &&
+            UserWords::phraseCode("a=b").empty() && UserWords::phraseCode("é").empty(), "only what can be typed");
+  check(!UserWords::phraseCode(std::string(48, 'a')).empty() && UserWords::phraseCode(std::string(49, 'a')).empty(), "longest code");
+  check(UserWords::validPhraseText("Str. 5, 上海") && !UserWords::validPhraseText("") && !UserWords::validPhraseText(" \xE3\x80\x80") &&
+            !UserWords::validPhraseText("a\nb") && !UserWords::validPhraseText("\xFF") &&
+            UserWords::validPhraseText(std::string(kMaxPhraseBytes, 'x')) &&
+            !UserWords::validPhraseText(std::string(kMaxPhraseBytes + 1, 'x')), "usable texts");
+  check(UserWords::phraseKey("a1", "x").lang == Lang::None && UserWords::phraseKey("ab", "x", 3).lang == Lang::None, "no key");
+
+  UserWords w(kA);
+  const WordKey one = UserWords::phraseKey("dz", "上海市");
+  check(!w.addPhrase(zh("上海", "shang hai"), 1) && !w.addPhrase(WordKey{}, 1), "only phrase keys");
+  check(w.addPhrase(one, 10) && w.addPhrase(UserWords::phraseKey("DZ", "Hauptstr. 5"), 11), "two on one code");
+  check(joined(w) == "dz:Hauptstr. 5;dz:上海市;", "newest first");
+  check(w.addPhrase(one, 12) && joined(w) == "dz:上海市;dz:Hauptstr. 5;", "adding again brings it to the front");
+  check(w.words().empty() && w.size() == 0, "not among the learned words");
+  check(!w.learn(one, 13), "never learned");
+
+  std::string text;
+  for (int i = 0; i < 199; ++i) text += "长";  // 597 bytes, no piece ends at 64
+  check(w.addPhrase(UserWords::phraseKey("abc", text), 20) && w.phrases().front().text == text, "long text");
+  check(w.addPhrase(UserWords::phraseKey("nihao", "你", 2), 21) && w.phrases().front().consumed == 2, "part of the input");
+  check(w.addPhrase(UserWords::phraseKey("nihao", "你"), 22) && w.phrases().size() == 4 && w.phrases().front().consumed == 0,
+        "one text only once on a code");
+
+  auto loaded = UserWords::load(kA, w.save());
+  check(loaded && joined(*loaded) == joined(w), "stored");
+  UserWords b(kB);
+  bool sent = false;
+  UserWords::Bytes bytes = w.pending(kB);
+  if (!bytes.empty()) sent = b.receive(kA, bytes).changed;
+  check(sent && joined(b) == joined(w), "sent to another device");
+  check(b.remove(UserWords::phraseKey("abc", text), 40) && b.phrases().size() == 3, "long text removed");
+  check(!b.remove(UserWords::phraseKey("abc", text), 41) && !b.remove(UserWords::phraseKey("abc", "x"), 41), "nothing left to remove");
+  check(b.remove(UserWords::phraseKey("nihao", "你", 2), 42), "removed whatever it replaces");
+  bytes = b.pending(kA);
+  check(w.receive(kB, bytes).changed && joined(w) == "dz:上海市;dz:Hauptstr. 5;", "removal arrives");
+
+  UserWords full(kA);
+  full.addPhrase(one, 1);
+  for (std::size_t i = 0; i < kMaxUserWords + 5; ++i) full.learn(de(("w" + std::to_string(i)).c_str(), "w"), 2 + i);
+  check(full.phrases().size() == 1 && full.size() == kMaxUserWords - 1, "learned words make room, not phrases");
+  UserWords many(kA);
+  auto code = [](std::size_t i) { return std::string(1, char('a' + i / 676)) + char('a' + i / 26 % 26) + char('a' + i % 26); };
+  for (std::size_t i = 0; i < kMaxPhrases; ++i) many.addPhrase(UserWords::phraseKey(code(i), "x"), i + 1);
+  check(many.phrases().size() == kMaxPhrases && !many.addPhrase(UserWords::phraseKey("zzz", "x"), 5000), "as many as there may be");
+  check(many.addPhrase(UserWords::phraseKey("aaa", "x"), 5001) && many.phrases().front().code == "aaa", "known ones still move");
+}
+
+void phraseCandidates(const std::string& dir) {
+  Engine e = sample(dir);
+  const auto plain = e.query("nihao", 9);
+  UserWords w(kA);
+  w.addPhrase(UserWords::phraseKey("nihao", "您好，请问"), 1);
+  w.addPhrase(UserWords::phraseKey("qqq", "Mit freundlichen Grüßen"), 2);
+  e.setUserWords(w);
+  auto r = e.query("nihao", 9);
+  check(rank(r, "您好，请问") == 0 && r[0].consumed == 5 && r[0].lang == Lang::Chinese, "phrase first", r);
+  check(r.size() == plain.size() + 1 && r[1].text == plain[0].text && r[2].text == plain[1].text, "the others keep their order", r);
+  UserWords without = w;
+  check(without.remove(r[0].key(), 3) && without.phrases().size() == 1, "its key removes it", r);
+  check(rank(e.query("nihaoo", 9), "您好，请问") < 0 && rank(e.query("niha", 9), "您好，请问") < 0, "only the whole code");
+  check(rank(e.query("QQQ", 9), "Mit freundlichen Grüßen") == 0, "capitals do not matter");
+  e.setLanguages({true, false, false});
+  check(rank(e.query("qqq", 9), "Mit freundlichen Grüßen") == 0, "whatever languages are on");
+  e.setLanguages({true, true, false});
+
+  // Putting candidates first, through the session as the front ends do.
+  Source source(&e);
+  Session s(source);
+  s.setSmartSpace(true);
+  auto typed = [&](const char* text) { s.reset(); for (const char* c = text; *c; ++c) s.onKey(Key::Char, static_cast<unsigned char>(*c)); };
+  auto indexOf = [&](const std::string& text) { return static_cast<std::size_t>(rank(s.candidates(), text)); };
+  w.remove(UserWords::phraseKey("nihao", "您好，请问"), 5);
+  e.setUserWords(w);
+  typed("nihao");
+  check(s.pinKey(99).lang == Lang::None, "no such candidate");
+  const std::size_t at = indexOf("你");
+  check(at > 0 && at < s.candidates().size(), "a candidate for a part of the input", s.candidates());
+  if (at < s.candidates().size()) {
+    const Candidate wanted = s.candidates()[at];
+    check(w.addPhrase(s.pinKey(at), 10), "put first");
+    e.setUserWords(w);
+    s.requery();
+    check(s.candidates()[0].text == wanted.text && s.candidates()[0].consumed == wanted.consumed &&
+              s.candidates()[0].key() == wanted.key(), "it stays the same word", s.candidates());
+    check(rank(s.candidates(), "你好") == 1, "the former first is second", s.candidates());
+    KeyResult k = s.onKey(Key::Space);
+    check(k.commit == wanted.text && !k.learned.empty() && k.learned[0] == wanted.key(), "and is still learned");
+    typed("nihao");
+    check(w.remove(s.pinKey(0), 11), "taken back with the same key");
+    e.setUserWords(w);
+    s.requery();
+    check(s.candidates()[0].text == "你好", "as before", s.candidates());
+  }
+  typed("Haus");
+  check(s.pinKey(indexOf("HAUS")).lang == Lang::None, "not a candidate");
+  typed("Ich");
+  {
+    check(s.pinKey(indexOf("Ich")) == UserWords::phraseKey("ich", "ich"), "without the capital of the input", s.candidates());
+  }
+  typed("qxz");
+  check(w.addPhrase(s.pinKey(indexOf("qxz")), 20), "the input itself can go first");
+  e.setUserWords(w);
+  s.requery();
+  check(s.candidates()[0].text == "qxz" && UserWords::isPhrase(s.candidates()[0].key()), "and be removed again", s.candidates());
+
+  typed("Qqq");
+  check(s.candidates()[0].text == "Mit freundlichen Grüßen", "through the session", s.candidates());
+  KeyResult k = s.onKey(Key::Space);
+  check(k.commit == "Mit freundlichen Grüßen" && k.learned.empty(), "inserted as it is: no space, not learned");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -632,6 +756,8 @@ int main(int argc, char** argv) {
   sessionRequery(dir);
   learnedInSentences(dir);
   threeLanguages();
+  phrases();
+  phraseCandidates(dir);
   std::cout << checks << " checks, " << failures << " failures\n";
   return failures == 0 ? 0 : 1;
 }

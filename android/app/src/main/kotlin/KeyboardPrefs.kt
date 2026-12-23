@@ -20,6 +20,7 @@ object KeyboardPrefs {
     const val LAYOUT_QWERTZ = "qwertz"
     const val KEY_HEIGHT = "key_height"
     const val KEY_ENGLISH_PUNCT = "english_punct"
+    const val KEY_NUMBER_ROW = "number_row"
     const val KEY_VIBRATION = "vibration"
     const val DEFAULT_VIBRATION = 40
     const val KEY_LANG_ZH = "lang_zh"
@@ -106,6 +107,13 @@ object KeyboardPrefs {
 
     fun setVibration(context: Context, strength: Int) {
         prefs(context).edit().putInt(KEY_VIBRATION, strength.coerceIn(0, 100)).commit()
+    }
+
+    /** A row with the digits above the letters. */
+    fun numberRow(context: Context): Boolean = prefs(context).getBoolean(KEY_NUMBER_ROW, false)
+
+    fun setNumberRow(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_NUMBER_ROW, on).commit()
     }
 
     fun englishPunct(context: Context): Boolean =

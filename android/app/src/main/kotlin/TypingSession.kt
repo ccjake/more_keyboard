@@ -53,6 +53,9 @@ class TypingSession : AutoCloseable {
         return keys[index].second
     }
 
+    /** For [UserWordStore.pin]: puts this candidate first when the same is typed. Null if that cannot be. */
+    fun pinKey(index: Int): WordKey? = decodeKeys(Native.pinKey(handle, index)).firstOrNull()?.second
+
     fun isRawCandidate(index: Int): Boolean {
         val keys = decodeKeys(Native.candidateKeys(handle))
         if (index < 0 || index >= keys.size) return false

@@ -72,7 +72,15 @@ struct UserIndex {
   detail::GermanDict german;
   std::unordered_map<std::string, LearnedWord> learned;
   std::unordered_set<std::string> removed;
+  std::unordered_map<std::string, std::vector<UserWords::Phrase>> phrases;  // by code, newest first
 };
+
+Lang langOfPhrase(std::string_view text) {
+  for (std::size_t i = 0; i < text.size();) {
+    if (detail::isHan(detail::nextCodePoint(text, i))) return Lang::Chinese;
+  }
+  return Lang::German;
+}
 
 double foldedLog(double logProb) {
   return logProb / (1.0 + std::fabs(logProb));
@@ -213,6 +221,7 @@ struct Engine::Impl {
   std::shared_ptr<const UserIndex> users;
   std::vector<LearnedWord> learnedWords;
   std::unordered_set<std::string> removedKeys;
+  std::vector<UserWords::Phrase> phrases;
 
   std::shared_ptr<const UserIndex> snapshot() const {
     std::lock_guard<std::mutex> lock(usersMutex);
@@ -221,12 +230,13 @@ struct Engine::Impl {
 
   void rebuildUsers() {
     auto next = std::make_shared<UserIndex>();
-    if (learnedWords.empty() && removedKeys.empty()) {
+    if (learnedWords.empty() && removedKeys.empty() && phrases.empty()) {
       std::lock_guard<std::mutex> lock(usersMutex);
       users.reset();
       return;
     }
-    next->active = true;
+    next->active = !learnedWords.empty() || !removedKeys.empty();
+    for (const UserWords::Phrase& p : phrases) next->phrases[p.code].push_back(p);
     next->removed = removedKeys;
 
     std::vector<detail::PinyinDict::Incoming> zhExtra;
@@ -388,8 +398,9 @@ void Engine::setLastLang(Lang lang) { impl_->lastLang.store(lang, std::memory_or
 void Engine::setUserWords(const UserWords& words) {
   impl_->learnedWords.clear();
   impl_->removedKeys.clear();
+  impl_->phrases = words.phrases();
   for (const UserWords::Record& r : words.records_) {
-    if (r.live) {
+    if (r.live && !UserWords::isPhrase(r.key)) {
       LearnedWord w;
       w.key = r.key;
       w.weight = r.weight;
@@ -669,6 +680,35 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
       int dest = 2;
       if (front > dest) dest = front;
       if (at > dest) moveTo(hits, at, dest);
+    }
+  }
+
+  if (users && !users->phrases.empty()) {
+    const auto found = users->phrases.find(UserWords::phraseCode(input));
+    if (found != users->phrases.end()) {
+      for (auto p = found->second.rbegin(); p != found->second.rend(); ++p) {  // the newest ends up first
+        const std::size_t consumed = p->consumed == 0 ? input.size() : p->consumed;
+        int at = -1;
+        for (int i = 0; i < static_cast<int>(hits.size()); ++i) {
+          if (hits[static_cast<std::size_t>(i)].cand.text == p->text) at = i;
+        }
+        // A candidate the user put first stays what it is, so that it is still learned.
+        if (at >= 0 && hits[static_cast<std::size_t>(at)].cand.consumed == consumed &&
+            hits[static_cast<std::size_t>(at)].cand.lang != Lang::Raw) {
+          const double top = hits.front().cand.score;
+          moveTo(hits, at, 0);
+          hits.front().cand.score = std::max(top, hits.front().cand.score);
+          continue;
+        }
+        if (at >= 0) hits.erase(hits.begin() + at);
+        Hit h;
+        h.cand.text = p->text;
+        h.cand.code = "=" + p->code;
+        h.cand.lang = langOfPhrase(p->text);
+        h.cand.consumed = consumed;
+        h.cand.score = hits.empty() ? 1.0 : hits.front().cand.score;
+        hits.insert(hits.begin(), std::move(h));
+      }
     }
   }
 

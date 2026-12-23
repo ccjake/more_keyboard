@@ -9,6 +9,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <uxtheme.h>
+#include <imm.h>
 
 #include "../ui/theme.h"
 #include "clipboard.h"
@@ -43,6 +44,7 @@
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "uxtheme.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "imm32.lib")
 // Buttons in the style of the system.
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' \
 version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -53,6 +55,7 @@ namespace {
 constexpr wchar_t kWndClass[] = L"mk.win.syncapp";
 constexpr wchar_t kPairClass[] = L"mk.win.pairing";
 constexpr wchar_t kSettingsClass[] = L"mk.win.settings";
+constexpr wchar_t kPhrasesClass[] = L"mk.win.phrases";
 constexpr UINT kTrayId = 1;
 constexpr UINT kTrayMsg = WM_APP + 1;
 constexpr UINT kMsgFound = WM_APP + 2;
@@ -102,6 +105,17 @@ constexpr UINT kSetTitleInput = 722;    // static: titles of the cards
 constexpr UINT kSetTitleSync = 723;
 constexpr UINT kSetTitleDevices = 724;
 constexpr UINT kSetImages = 725;        // checkbox: images on the clipboard too
+constexpr UINT kSetPhrasesLabel = 726;  // static: 自造词
+constexpr UINT kSetPhrases = 727;       // button: opens the window with the phrases
+constexpr UINT kPhraseHint = 740;       // the window with the phrases
+constexpr UINT kPhraseCodeLabel = 741;
+constexpr UINT kPhraseCode = 742;       // edit: letters to type
+constexpr UINT kPhraseTextLabel = 743;
+constexpr UINT kPhraseText = 744;       // edit: what they give
+constexpr UINT kPhraseAdd = 745;
+constexpr UINT kPhraseList = 746;
+constexpr UINT kPhraseRemove = 747;
+constexpr UINT kPhraseStatus = 748;
 constexpr int kCardRadius = 8;
 constexpr int kButtonRadius = 6;
 constexpr DWORD kSettingsRefreshMs = 3000;
@@ -130,6 +144,26 @@ bool utf8ToWide(const std::string& text, std::wstring& out) {
   out.resize(static_cast<std::size_t>(n));
   return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()),
                              out.data(), n) == n;
+}
+
+std::string wideToUtf8(const std::wstring& text) {
+  if (text.empty()) return {};
+  const int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0,
+                                    nullptr, nullptr);
+  if (n <= 0) return {};
+  std::string out(static_cast<std::size_t>(n), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), n, nullptr, nullptr);
+  return out;
+}
+
+// Text of a control without the blanks around it.
+std::wstring trimmedText(HWND control) {
+  std::wstring text(static_cast<std::size_t>(GetWindowTextLengthW(control)) + 1, L'\0');
+  text.resize(static_cast<std::size_t>(GetWindowTextW(control, text.data(), static_cast<int>(text.size()))));
+  const wchar_t* blank = L" \t\u3000";
+  const std::size_t from = text.find_first_not_of(blank);
+  if (from == std::wstring::npos) return {};
+  return text.substr(from, text.find_last_not_of(blank) - from + 1);
 }
 
 std::wstring escapeMenu(const std::wstring& name) {
@@ -380,6 +414,7 @@ struct SyncApp::Impl {
   HWND hwnd = nullptr;
   HWND pairHwnd = nullptr;
   HWND settingsHwnd = nullptr;
+  HWND phrasesHwnd = nullptr;
   UINT taskbarCreated = 0;
   bool iconAdded = false;
   bool trayOn = false;
@@ -390,6 +425,7 @@ struct SyncApp::Impl {
   bool classRegistered = false;
   bool pairClassRegistered = false;
   bool settingsClassRegistered = false;
+  bool phrasesClassRegistered = false;
   HANDLE ipNotify = nullptr;
   ULONGLONG lastRefresh = 0;
 
@@ -414,6 +450,8 @@ struct SyncApp::Impl {
   std::vector<mk::sync::Device> settingsPaired;
   std::vector<std::wstring> settingsFoundLabels;  // as shown now
   std::vector<std::wstring> settingsMemberLabels;
+  std::vector<UserWords::Phrase> phrases;  // as listed now
+  std::vector<std::wstring> phraseLabels;
   std::string settingsFoundSel;
   std::string settingsMemberSel;
 
@@ -424,12 +462,14 @@ struct SyncApp::Impl {
   HFONT pairBigFont = nullptr;
   HFONT settingsFont = nullptr;
   HFONT titleFont = nullptr;
+  HFONT phrasesFont = nullptr;
   Theme theme;
   HBRUSH pageBrush = nullptr;
   HBRUSH surfaceBrush = nullptr;
   std::vector<RECT> cards;   // of the settings window
   std::vector<RECT> frames;  // around its lists
   std::vector<RECT> lines;   // between the rows of a card
+  std::vector<RECT> phraseFrames;
   UINT pairDpi = 96;
   UINT settingsDpi = 96;
   bool pairAnswered = false;
@@ -590,7 +630,7 @@ struct SyncApp::Impl {
     if (window == nullptr) return;
     const BOOL dark = theme.dark ? TRUE : FALSE;
     DwmSetWindowAttribute(window, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
-    for (UINT id : {kSetFound, kSetMembers}) {
+    for (UINT id : {kSetFound, kSetMembers, kPhraseList}) {
       const HWND list = GetDlgItem(window, static_cast<int>(id));
       if (list != nullptr) SetWindowTheme(list, theme.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
     }
@@ -668,19 +708,20 @@ struct SyncApp::Impl {
   void drawListItem(const DRAWITEMSTRUCT& item) const {
     fillRect(item.hDC, item.rcItem, theme.surface);
     if (item.itemID == static_cast<UINT>(-1)) return;
+    const UINT dpi = dpiOf(item.hwndItem);
     const bool selected = (item.itemState & ODS_SELECTED) != 0;
     if (selected) {
       RECT r = item.rcItem;
-      InflateRect(&r, 0, -scale(1, settingsDpi));
-      fillRound(item.hDC, r, scale(kButtonRadius, settingsDpi), theme.accent);
+      InflateRect(&r, 0, -scale(1, dpi));
+      fillRound(item.hDC, r, scale(kButtonRadius, dpi), theme.accent);
     }
     const LRESULT length = SendMessageW(item.hwndItem, LB_GETTEXTLEN, item.itemID, 0);
     if (length <= 0) return;
     std::wstring text(static_cast<std::size_t>(length) + 1, L'\0');
     SendMessageW(item.hwndItem, LB_GETTEXT, item.itemID, reinterpret_cast<LPARAM>(text.data()));
     RECT r = item.rcItem;
-    InflateRect(&r, -scale(8, settingsDpi), 0);
-    const HGDIOBJ old = SelectObject(item.hDC, settingsFont);
+    InflateRect(&r, -scale(8, dpi), 0);
+    const HGDIOBJ old = SelectObject(item.hDC, reinterpret_cast<HFONT>(SendMessageW(item.hwndItem, WM_GETFONT, 0, 0)));
     SetBkMode(item.hDC, TRANSPARENT);
     SetTextColor(item.hDC, selected ? theme.onAccent : theme.text);
     DrawTextW(item.hDC, text.c_str(), static_cast<int>(length), &r,
@@ -698,6 +739,7 @@ struct SyncApp::Impl {
   }
 
   void closeSettingsWindow() {
+    if (phrasesHwnd != nullptr) DestroyWindow(phrasesHwnd);
     if (settingsHwnd != nullptr) {
       HWND w = settingsHwnd;
       settingsHwnd = nullptr;
@@ -924,7 +966,7 @@ struct SyncApp::Impl {
     AppendMenuW(menu, MF_STRING | (syncOn ? MF_CHECKED : MF_UNCHECKED), kIdSync, L"剪贴板同步");
     AppendMenuW(menu,
                 MF_STRING | (syncWordsOn ? MF_CHECKED : MF_UNCHECKED) | (syncOn ? 0 : MF_GRAYED), kIdSyncWords,
-                L"同步学到的词");
+                L"同步学到的词和自造词");
     AppendMenuW(menu, MF_STRING | (syncImagesOn ? MF_CHECKED : MF_UNCHECKED) | (syncOn ? 0 : MF_GRAYED), kIdSyncImages,
                 L"同步图片");
 
@@ -1141,24 +1183,27 @@ struct SyncApp::Impl {
     auto line = [&](int top) { lines.push_back({px(28), px(top), px(492), px(top) + 1}); };
 
     move(kSetTitleInput, 20, 12, 200, 18);
-    cards.push_back(rect(16, 34, 504, 154));
-    move(kSetLangLabel, 28, 40, 160, 28);
-    move(kSetLangZh, 292, 40, 62, 28);
-    move(kSetLangDe, 361, 40, 62, 28);
-    move(kSetLangEn, 430, 40, 62, 28);
-    line(74);
-    move(kSetEnglishPunct, 28, 78, 464, 32);
-    line(114);
-    move(kSetTray, 28, 118, 464, 32);
+    cards.push_back(rect(16, 34, 504, 172));
+    move(kSetLangLabel, 28, 38, 160, 28);
+    move(kSetLangZh, 292, 38, 62, 28);
+    move(kSetLangDe, 361, 38, 62, 28);
+    move(kSetLangEn, 430, 38, 62, 28);
+    line(69);
+    move(kSetEnglishPunct, 28, 71, 464, 30);
+    line(103);
+    move(kSetTray, 28, 105, 464, 30);
+    line(137);
+    move(kSetPhrasesLabel, 28, 141, 330, 28);
+    move(kSetPhrases, 372, 141, 120, 28);
 
-    move(kSetTitleSync, 20, 164, 200, 18);
-    cards.push_back(rect(16, 186, 504, 320));
-    move(kSetSync, 28, 191, 464, 28);
-    move(kSetSyncHint, 28, 219, 400, 18);
-    line(240);
-    move(kSetImages, 28, 244, 464, 32);
-    line(280);
-    move(kSetWords, 28, 284, 464, 32);
+    move(kSetTitleSync, 20, 180, 200, 18);
+    cards.push_back(rect(16, 201, 504, 322));
+    move(kSetSync, 28, 205, 464, 26);
+    move(kSetSyncHint, 28, 232, 400, 18);
+    line(253);
+    move(kSetImages, 28, 255, 464, 30);
+    line(287);
+    move(kSetWords, 28, 289, 464, 30);
 
     move(kSetTitleDevices, 20, 330, 160, 18);
     move(kSetSelf, 200, 330, 300, 18);
@@ -1300,11 +1345,13 @@ struct SyncApp::Impl {
     makeButton(L"英语", kSetLangEn, Look::Chip);
     makeButton(L"只用英语标点（不转成中文标点）", kSetEnglishPunct, Look::Switch);
     makeButton(L"在任务栏右下角显示图标", kSetTray, Look::Switch);
+    makeChild(L"STATIC", L"自造词（输入匹配码，文字排第一）", label | SS_CENTERIMAGE, kSetPhrasesLabel);
+    makeButton(L"管理…", kSetPhrases, Look::Button);
     makeChild(L"STATIC", L"同步", label, kSetTitleSync);
     makeButton(L"剪贴板同步", kSetSync, Look::Switch);
     makeChild(L"STATIC", L"同一 Wi-Fi 下，设备组里的设备互相同步复制的内容。", label, kSetSyncHint);
     makeButton(L"同步图片（最大 10 MB）", kSetImages, Look::Switch);
-    makeButton(L"同步学到的词", kSetWords, Look::Switch);
+    makeButton(L"同步学到的词和自造词", kSetWords, Look::Switch);
     makeChild(L"STATIC", L"设备", label, kSetTitleDevices);
     makeChild(L"STATIC", L"", SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS, kSetSelf);
     makeChild(L"STATIC", L"设备组", label, kSetGroupBox);
@@ -1332,7 +1379,235 @@ struct SyncApp::Impl {
   void hideSettings() {
     if (settingsHwnd == nullptr) return;
     KillTimer(settingsHwnd, kTimerSettings);
+    hidePhrases();
     ShowWindow(settingsHwnd, SW_HIDE);
+  }
+
+  // The window with the phrases, above the settings.
+
+  void layoutPhrases(const RECT* place) {
+    if (phrasesHwnd == nullptr) return;
+    const UINT dpi = dpiOf(phrasesHwnd);
+    if (phrasesFont != nullptr) DeleteObject(phrasesFont);
+    phrasesFont = makeUiFont(9, dpi);
+    RECT rc{0, 0, scale(440, dpi), scale(436, dpi)};
+    AdjustWindowRectExForDpi(&rc, static_cast<DWORD>(GetWindowLongPtrW(phrasesHwnd, GWL_STYLE)), FALSE,
+                             static_cast<DWORD>(GetWindowLongPtrW(phrasesHwnd, GWL_EXSTYLE)), dpi);
+    const int width = rc.right - rc.left, height = rc.bottom - rc.top;
+    POINT at{};
+    if (place != nullptr) {
+      at = {place->left, place->top};
+    } else {
+      RECT below{};
+      GetWindowRect(settingsHwnd, &below);
+      at = {below.left + (below.right - below.left - width) / 2, below.top + (below.bottom - below.top - height) / 2};
+    }
+    SetWindowPos(phrasesHwnd, HWND_TOP, at.x, at.y, width, height, SWP_NOACTIVATE);
+    auto px = [&](int value) { return scale(value, dpi); };
+    auto move = [&](UINT id, int x, int y, int w, int h) {
+      const HWND child = GetDlgItem(phrasesHwnd, static_cast<int>(id));
+      MoveWindow(child, px(x), px(y), px(x + w) - px(x), px(y + h) - px(y), TRUE);
+      SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(phrasesFont), TRUE);
+    };
+    auto frame = [&](int x, int y, int w, int h) { phraseFrames.push_back({px(x), px(y), px(x + w), px(y + h)}); };
+    phraseFrames.clear();
+    move(kPhraseHint, 16, 12, 408, 36);
+    move(kPhraseCodeLabel, 16, 56, 110, 18);
+    move(kPhraseTextLabel, 136, 56, 196, 18);
+    frame(16, 76, 110, 30);
+    move(kPhraseCode, 24, 82, 94, 18);
+    frame(136, 76, 196, 30);
+    move(kPhraseText, 144, 82, 180, 18);
+    move(kPhraseAdd, 342, 76, 82, 30);
+    frame(16, 118, 408, 242);
+    move(kPhraseList, 20, 122, 400, 234);
+    move(kPhraseRemove, 342, 370, 82, 30);
+    move(kPhraseStatus, 16, 410, 408, 18);
+    SendDlgItemMessageW(phrasesHwnd, static_cast<int>(kPhraseList), LB_SETITEMHEIGHT, 0, px(26));
+    InvalidateRect(phrasesHwnd, nullptr, TRUE);
+  }
+
+  void phraseStatus(const wchar_t* text) { SetDlgItemTextW(phrasesHwnd, static_cast<int>(kPhraseStatus), text); }
+
+  void refreshPhrases() {
+    if (phrasesHwnd == nullptr) return;
+    const HWND list = GetDlgItem(phrasesHwnd, static_cast<int>(kPhraseList));
+    const int before = listSel(phrasesHwnd, kPhraseList);
+    UserWords::Phrase chosen;
+    if (before >= 0 && static_cast<std::size_t>(before) < phrases.size()) chosen = phrases[static_cast<std::size_t>(before)];
+    phrases = words != nullptr ? words->phrases() : std::vector<UserWords::Phrase>{};
+    std::vector<std::wstring> labels;
+    int selected = -1;
+    for (const UserWords::Phrase& p : phrases) {
+      std::wstring code, text;
+      utf8ToWide(p.code, code);
+      utf8ToWide(p.text, text);
+      if (p.code == chosen.code && p.text == chosen.text) selected = static_cast<int>(labels.size());
+      labels.push_back(code + L"  →  " + text);
+    }
+    fillList(list, labels, phraseLabels);
+    if (listSel(phrasesHwnd, kPhraseList) != selected) SendMessageW(list, LB_SETCURSEL, static_cast<WPARAM>(selected), 0);
+    EnableWindow(GetDlgItem(phrasesHwnd, static_cast<int>(kPhraseRemove)), selected >= 0);
+  }
+
+  void showPhrases() {
+    if (!phrasesClassRegistered || settingsHwnd == nullptr) return;
+    if (phrasesHwnd == nullptr) {
+      phrasesHwnd = CreateWindowExW(0, kPhrasesClass, L"自造词", WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, 0, 0, 440,
+                                    436, settingsHwnd, nullptr, GetModuleHandleW(nullptr), this);
+      if (phrasesHwnd == nullptr) return;
+      auto child = [&](const wchar_t* cls, const wchar_t* text, DWORD style, UINT id) {
+        return CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, phrasesHwnd,
+                               reinterpret_cast<HMENU>(static_cast<UINT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
+      };
+      const DWORD label = SS_LEFT | SS_NOPREFIX;
+      child(L"STATIC", L"输入匹配码时，对应的文字排在第一个候选。同一个匹配码可以有几条，后添加的在前。", label, kPhraseHint);
+      child(L"STATIC", L"匹配码（字母）", label, kPhraseCodeLabel);
+      const HWND code = child(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL | ES_LOWERCASE, kPhraseCode);
+      child(L"STATIC", L"输出的文字", label, kPhraseTextLabel);
+      const HWND text = child(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, kPhraseText);
+      setLook(child(L"BUTTON", L"添加", WS_TABSTOP, kPhraseAdd), Look::Primary);
+      child(L"LISTBOX", L"",
+            WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS, kPhraseList);
+      setLook(child(L"BUTTON", L"删除", WS_TABSTOP, kPhraseRemove), Look::Button);
+      child(L"STATIC", L"", label | SS_ENDELLIPSIS, kPhraseStatus);
+      SendMessageW(code, EM_SETLIMITTEXT, kMaxPhraseCodeBytes, 0);
+      SendMessageW(text, EM_SETLIMITTEXT, kMaxPhraseBytes, 0);
+      ImmAssociateContext(code, nullptr);  // the letters themselves, without candidates
+      phraseLabels.clear();
+      applyTheme(phrasesHwnd);
+    }
+    layoutPhrases(nullptr);
+    phraseStatus(words != nullptr ? L"" : L"现在不能保存自造词。");
+    EnableWindow(GetDlgItem(phrasesHwnd, static_cast<int>(kPhraseAdd)), words != nullptr);
+    refreshPhrases();
+    SetWindowPos(phrasesHwnd, nullptr, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+    SetForegroundWindow(phrasesHwnd);
+    SetFocus(GetDlgItem(phrasesHwnd, static_cast<int>(kPhraseCode)));
+    SetTimer(phrasesHwnd, kTimerSettings, kSettingsRefreshMs, nullptr);  // they arrive from other devices too
+  }
+
+  void hidePhrases() {
+    if (phrasesHwnd == nullptr) return;
+    KillTimer(phrasesHwnd, kTimerSettings);
+    ShowWindow(phrasesHwnd, SW_HIDE);
+  }
+
+  void addPhrase() {
+    if (words == nullptr) return;
+    const HWND codeEdit = GetDlgItem(phrasesHwnd, static_cast<int>(kPhraseCode));
+    const HWND textEdit = GetDlgItem(phrasesHwnd, static_cast<int>(kPhraseText));
+    const std::string code = UserWords::phraseCode(wideToUtf8(trimmedText(codeEdit)));
+    const std::string text = wideToUtf8(trimmedText(textEdit));
+    if (code.empty()) {
+      phraseStatus(L"匹配码只能用字母（a–z、ä ö ü ß），最多 48 个。");
+      SetFocus(codeEdit);
+      return;
+    }
+    if (!UserWords::validPhraseText(text)) {
+      phraseStatus(text.empty() ? L"请填写输出的文字。" : L"文字太长或者不能用，最多约 200 个汉字。");
+      SetFocus(textEdit);
+      return;
+    }
+    if (!words->addPhrase(UserWords::phraseKey(code, text))) {
+      phraseStatus(L"没有添加：自造词最多 1000 条。");
+      return;
+    }
+    std::wstring shown;
+    utf8ToWide(code, shown);
+    SetWindowTextW(codeEdit, L"");
+    SetWindowTextW(textEdit, L"");
+    refreshPhrases();
+    phraseStatus((L"已添加。输入 " + shown + L" 就能看到它。").c_str());
+    SetFocus(codeEdit);
+  }
+
+  void removePhrase() {
+    const int sel = listSel(phrasesHwnd, kPhraseList);
+    if (words == nullptr || sel < 0 || static_cast<std::size_t>(sel) >= phrases.size()) return;
+    const UserWords::Phrase p = phrases[static_cast<std::size_t>(sel)];
+    words->remove(UserWords::phraseKey(p.code, p.text));
+    refreshPhrases();
+    phraseStatus(L"已删除。");
+    if (GetFocus() == nullptr || !IsWindowEnabled(GetFocus())) SetFocus(GetDlgItem(phrasesHwnd, static_cast<int>(kPhraseList)));
+  }
+
+  static LRESULT CALLBACK phrasesProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    Impl* impl = nullptr;
+    try {
+      if (msg == WM_NCCREATE) {
+        auto* create = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        impl = static_cast<Impl*>(create->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(impl));
+      } else {
+        impl = from(hwnd);
+      }
+      if (impl == nullptr) return DefWindowProcW(hwnd, msg, wParam, lParam);
+      switch (msg) {
+        case WM_COMMAND: {
+          const UINT id = LOWORD(wParam);
+          const UINT code = HIWORD(wParam);
+          if (id == kPhraseAdd && code == BN_CLICKED) impl->addPhrase();
+          if (id == kPhraseRemove && code == BN_CLICKED) impl->removePhrase();
+          if (id == kPhraseList && code == LBN_SELCHANGE) {
+            EnableWindow(GetDlgItem(hwnd, static_cast<int>(kPhraseRemove)), listSel(hwnd, kPhraseList) >= 0);
+          }
+          if (id == IDCANCEL) impl->hidePhrases();
+          return 0;
+        }
+        case DM_GETDEFID: {  // Enter in one of the fields adds the phrase
+          const bool remove = GetFocus() == GetDlgItem(hwnd, static_cast<int>(kPhraseRemove));
+          return MAKELONG(remove ? kPhraseRemove : kPhraseAdd, DC_HASDEFID);
+        }
+        case WM_ERASEBKGND: {
+          const HDC dc = reinterpret_cast<HDC>(wParam);
+          RECT all{};
+          GetClientRect(hwnd, &all);
+          fillRect(dc, all, impl->theme.surface);
+          for (const RECT& r : impl->phraseFrames) {
+            fillRoundFrame(dc, r, scale(kButtonRadius, dpiOf(hwnd)), impl->theme.surface, impl->theme.border);
+          }
+          return 1;
+        }
+        case WM_CTLCOLORLISTBOX:
+          return reinterpret_cast<LRESULT>(impl->surfaceBrush);
+        case WM_CTLCOLOREDIT:
+          SetBkColor(reinterpret_cast<HDC>(wParam), impl->theme.surface);
+          SetTextColor(reinterpret_cast<HDC>(wParam), impl->theme.text);
+          return reinterpret_cast<LRESULT>(impl->surfaceBrush);
+        case WM_CTLCOLORSTATIC:
+          SetBkMode(reinterpret_cast<HDC>(wParam), TRANSPARENT);
+          SetTextColor(reinterpret_cast<HDC>(wParam),
+                       GetDlgCtrlID(reinterpret_cast<HWND>(lParam)) == static_cast<int>(kPhraseStatus) ? impl->theme.text
+                                                                                                       : impl->theme.secondary);
+          return reinterpret_cast<LRESULT>(impl->surfaceBrush);
+        case WM_DRAWITEM:
+          impl->drawListItem(*reinterpret_cast<const DRAWITEMSTRUCT*>(lParam));
+          return TRUE;
+        case WM_SETTINGCHANGE:
+          impl->onThemeChange(hwnd, lParam);
+          break;
+        case WM_TIMER:
+          if (wParam == kTimerSettings) impl->refreshPhrases();
+          return 0;
+        case WM_CLOSE:
+          impl->hidePhrases();
+          return 0;
+        case WM_DPICHANGED:
+          impl->layoutPhrases(reinterpret_cast<const RECT*>(lParam));
+          return 0;
+        case WM_NCDESTROY:
+          if (impl->phrasesHwnd == hwnd) impl->phrasesHwnd = nullptr;
+          if (impl->phrasesFont != nullptr) DeleteObject(impl->phrasesFont);
+          impl->phrasesFont = nullptr;
+          SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+          break;
+        default:
+          break;
+      }
+    } catch (...) {
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
   }
 
   void showUpdateStep() {
@@ -1407,6 +1682,10 @@ struct SyncApp::Impl {
   void onSettingsCommand(UINT id, UINT code) {
     if (id == kSetUpdate && code == BN_CLICKED) {
       onUpdateButton();
+      return;
+    }
+    if (id == kSetPhrases && code == BN_CLICKED) {
+      showPhrases();
       return;
     }
     if (id == kSetSync && code == BN_CLICKED) {
@@ -1720,7 +1999,7 @@ struct SyncApp::Impl {
           const HDC dc = reinterpret_cast<HDC>(wParam);
           const UINT id = static_cast<UINT>(GetDlgCtrlID(reinterpret_cast<HWND>(lParam)));
           SetBkMode(dc, TRANSPARENT);
-          const bool plain = id == kSetLangLabel || id == kSetStatus;
+          const bool plain = id == kSetLangLabel || id == kSetPhrasesLabel || id == kSetStatus;
           SetTextColor(dc, plain ? impl->theme.text : impl->theme.secondary);
           const bool onPage = id == kSetTitleInput || id == kSetTitleSync || id == kSetTitleDevices || id == kSetSelf ||
                               id == kSetStatus;
@@ -1902,6 +2181,9 @@ SyncApp::SyncApp(std::wstring folder, WordStore* words, std::function<void(const
     if (RegisterClassExW(&sc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
       impl_->settingsClassRegistered = true;
     }
+    sc.lpfnWndProc = Impl::phrasesProc;
+    sc.lpszClassName = kPhrasesClass;
+    impl_->phrasesClassRegistered = RegisterClassExW(&sc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
     if (!impl_->classRegistered) return;
 
     impl_->hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kWndClass, L"more_keyboard", WS_POPUP, 0, 0, 0, 0,
@@ -1933,6 +2215,7 @@ void SyncApp::showSettings() {
 bool SyncApp::dialogMessage(MSG& msg) {
   if (!impl_) return false;
   if (impl_->pairHwnd != nullptr && IsDialogMessageW(impl_->pairHwnd, &msg) != FALSE) return true;
+  if (impl_->phrasesHwnd != nullptr && IsDialogMessageW(impl_->phrasesHwnd, &msg) != FALSE) return true;
   if (impl_->settingsHwnd != nullptr && IsDialogMessageW(impl_->settingsHwnd, &msg) != FALSE) return true;
   return false;
 }

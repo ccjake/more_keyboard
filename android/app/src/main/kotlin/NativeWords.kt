@@ -17,6 +17,17 @@ internal object NativeWords {
 
     external fun remove(words: Long, lang: Int, code: ByteArray, text: ByteArray, nowMs: Long): Boolean
 
+    /** [typed] as the code of a phrase, in lower case. Empty if it cannot be one. */
+    external fun phraseCode(typed: ByteArray): ByteArray?
+
+    external fun validPhraseText(text: ByteArray): Boolean
+
+    /** [code] as in the key of a phrase: "=" and the code. */
+    external fun addPhrase(words: Long, code: ByteArray, text: ByteArray, nowMs: Long): Boolean
+
+    /** Code, text, code, text … newest first. Same encoding as [liveTexts]. */
+    external fun phrases(words: Long): ByteArray?
+
     /** Count, then length and bytes of every live text. Numbers are 4 bytes, big endian. */
     external fun liveTexts(words: Long): ByteArray?
 

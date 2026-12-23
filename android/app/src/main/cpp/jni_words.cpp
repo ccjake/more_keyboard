@@ -47,11 +47,6 @@ bool readKey(JNIEnv* env, jint lang, jbyteArray code, jbyteArray text, mk::WordK
   return fromJavaBytes(env, code, key.code) && fromJavaBytes(env, text, key.text);
 }
 
-void appendBlob(mk::UserWords::Bytes& out, const std::string& text) {
-  appendU32(out, static_cast<std::uint32_t>(text.size()));
-  out.insert(out.end(), text.begin(), text.end());
-}
-
 jbyteArray textsBytes(JNIEnv* env, const mk::UserWords& words) {
   mk::UserWords::Bytes encoded;
   const std::vector<mk::UserWords::Word> live = words.words();
@@ -142,6 +137,63 @@ extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeW
     return changed ? JNI_TRUE : JNI_FALSE;
   } catch (...) {
     return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_NativeWords_phraseCode(JNIEnv* env,
+                                                                                               jclass,
+                                                                                               jbyteArray typed) {
+  try {
+    std::string text;
+    if (!fromJavaBytes(env, typed, text)) return nullptr;
+    const std::string code = mk::UserWords::phraseCode(text);
+    return toJavaBytes(env, mk::UserWords::Bytes(code.begin(), code.end()));
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeWords_validPhraseText(JNIEnv* env,
+                                                                                                   jclass,
+                                                                                                   jbyteArray text) {
+  try {
+    std::string value;
+    return fromJavaBytes(env, text, value) && mk::UserWords::validPhraseText(value) ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_ccjake_morekeyboard_NativeWords_addPhrase(
+    JNIEnv* env, jclass, jlong words, jbyteArray code, jbyteArray text, jlong nowMs) {
+  try {
+    mk::WordKey key;
+    if (!readKey(env, static_cast<jint>(mk::Lang::German), code, text, key)) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    mk::UserWords* holder = findWords(words);
+    if (holder == nullptr) return JNI_FALSE;
+    return holder->addPhrase(key, static_cast<std::uint64_t>(nowMs)) ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_NativeWords_phrases(JNIEnv* env, jclass,
+                                                                                            jlong words) {
+  try {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    mk::UserWords* holder = findWords(words);
+    if (holder == nullptr) return nullptr;
+    const std::vector<mk::UserWords::Phrase> phrases = holder->phrases();
+    mk::UserWords::Bytes encoded;
+    appendU32(encoded, static_cast<std::uint32_t>(2 * phrases.size()));
+    for (const mk::UserWords::Phrase& phrase : phrases) {
+      appendBlob(encoded, phrase.code);
+      appendBlob(encoded, phrase.text);
+    }
+    return toJavaBytes(env, encoded);
+  } catch (...) {
+    return nullptr;
   }
 }
 

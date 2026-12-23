@@ -1,5 +1,6 @@
 #include "../../core/tests/make_model.h"
 #include "ipc.h"
+#include "mk/user_words.h"
 
 #include <windows.h>
 
@@ -121,6 +122,12 @@ void wordsProtocol() {
   WordsRequest remove{WordsRequest::Kind::Remove, {{Lang::Chinese, "dan", "单"}}};
   Bytes rdata = encodeWords(remove);
   check(decodeWords(rdata, back) && back.kind == remove.kind && back.keys == remove.keys, "remove round trip");
+  WordsRequest pin{WordsRequest::Kind::Pin, {{Lang::German, "=dz", std::string(kMaxPhraseBytes, 'x')}}};
+  check(decodeWords(encodeWords(pin), back) && back.kind == pin.kind && back.keys == pin.keys, "pin round trip");
+  pin.keys[0].text += "x";
+  check(!decodeWords(encodeWords(pin), back), "text of a phrase too long");
+  pin.keys = {{Lang::German, "dz", "x"}};
+  check(!decodeWords(encodeWords(pin), back), "pin takes a phrase key");
   for (std::size_t n = 0; n < data.size(); ++n) {
     check(!decodeWords(Bytes(data.begin(), data.begin() + n), back), "truncated words request");
   }
@@ -153,6 +160,12 @@ void wordsThroughThePipe() {
     removed.push_back(key);
     return key.text != "nein";
   };
+  std::vector<WordKey> pinned;
+  handler.pin = [&](const WordKey& key) {
+    std::lock_guard<std::mutex> l(m);
+    pinned.push_back(key);
+    return true;
+  };
   PipeServer server(e, name, handler);
   check(server.start(), "server with words starts");
   PipeSource client(name, 2000);
@@ -161,6 +174,8 @@ void wordsThroughThePipe() {
   client.learn({{Lang::Chinese, "tang ping", "躺平"}});
   check(client.remove({Lang::Chinese, "dan", "单"}), "remove answers true");
   check(!client.remove({Lang::Chinese, "nein", "nein"}), "remove answers false");
+  check(client.pin(UserWords::phraseKey("dan", "单")), "pin answers true");
+  check(!client.pin({Lang::Chinese, "dan", "单"}), "pin refuses a word key");
   for (int i = 0; i < 100; ++i) {
     {
       std::lock_guard<std::mutex> l(m);
@@ -171,6 +186,7 @@ void wordsThroughThePipe() {
   std::lock_guard<std::mutex> l(m);
   check(learned.size() == 1 && learned[0].text == "躺平" && learned[0].code == "tang ping", "learn reaches the server");
   check(removed.size() == 2 && removed[0].text == "单", "remove reaches the server");
+  check(pinned.size() == 1 && pinned[0].code == "=dan", "pin reaches the server");
   PipeSource none(testName(L"nothing"), 100);
   none.learn({{Lang::Chinese, "a", "a"}});
   check(!none.remove({Lang::Chinese, "a", "a"}), "no server: nothing removed, no hang");

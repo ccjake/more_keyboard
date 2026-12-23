@@ -420,6 +420,24 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Nativ
   }
 }
 
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Native_pinKey(JNIEnv* env, jclass,
+                                                                                       jlong session, jint index) {
+  try {
+    std::string encoded;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      SessionHolder* holder = findSession(session);
+      if (holder == nullptr || index < 0) return emptyBytes(env);
+      const mk::WordKey key = holder->session.pinKey(static_cast<std::size_t>(index));
+      if (key.lang == mk::Lang::None) return emptyBytes(env);
+      encoded = encodeKeys({key});
+    }
+    return toBytes(env, encoded);
+  } catch (...) {
+    return emptyBytes(env);
+  }
+}
+
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_ccjake_morekeyboard_Native_learned(JNIEnv* env,
                                                                                         jclass,
                                                                                         jlong session) {

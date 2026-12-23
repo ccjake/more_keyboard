@@ -11,6 +11,21 @@ data class WordKey(val lang: Int, val code: String, val text: String) {
     }
 }
 
+/** Text the user put on a code: it is the first candidate when exactly the code is typed. */
+data class Phrase(val code: String, val text: String) {
+    /** What removes it, or adds it. */
+    val key: WordKey get() = WordKey(WordKey.GERMAN, "=$code", text)
+
+    companion object {
+        /** [typed] in lower case, or null if it cannot be a code: only letters, not too long. */
+        fun codeOf(typed: String): String? =
+            NativeWords.phraseCode(typed.toByteArray(Charsets.UTF_8))?.takeIf { it.isNotEmpty() }
+                ?.let { String(it, Charsets.UTF_8) }
+
+        fun validText(text: String): Boolean = NativeWords.validPhraseText(text.toByteArray(Charsets.UTF_8))
+    }
+}
+
 /** The user's words on this device. Thread-safe. The file stays in app-private storage. */
 class UserWordStore(file: File, selfId: String) {
     class Received(val valid: Boolean, val changed: Boolean, val reply: ByteArray?)
@@ -45,13 +60,28 @@ class UserWordStore(file: File, selfId: String) {
         return changed
     }
 
-    fun remove(key: WordKey): Boolean {
-        val now = System.currentTimeMillis()
+    fun remove(key: WordKey): Boolean = change {
+        NativeWords.remove(it, key.lang, utf8(key.code), utf8(key.text), System.currentTimeMillis())
+    }
+
+    /** Adds a phrase, or brings it to the front: [Phrase.key] or [TypingSession.pinKey]. False if it cannot be stored. */
+    fun pin(key: WordKey): Boolean = change {
+        NativeWords.addPhrase(it, utf8(key.code), utf8(key.text), System.currentTimeMillis())
+    }
+
+    /** Newest first. */
+    fun phrases(): List<Phrase> = synchronized(lock) {
+        if (handle == 0L) return emptyList()
+        decodeTexts(NativeWords.phrases(handle) ?: return emptyList()).chunked(2)
+            .filter { it.size == 2 }.map { Phrase(it[0], it[1]) }
+    }
+
+    private fun change(apply: (Long) -> Boolean): Boolean {
         var notify: (() -> Unit)? = null
         val changed: Boolean
         synchronized(lock) {
             if (handle == 0L) return false
-            changed = NativeWords.remove(handle, key.lang, utf8(key.code), utf8(key.text), now)
+            changed = apply(handle)
             if (changed) {
                 saveLocked()
                 pushEnginesLocked()

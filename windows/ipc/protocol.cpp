@@ -142,13 +142,15 @@ bool validUtf8(const std::string& s) {
   return true;
 }
 
-bool usableWordField(const std::string& s) {
-  return !s.empty() && s.size() <= kMaxWordBytes && validUtf8(s);
+bool usableWordField(const std::string& s, std::size_t most = kMaxWordBytes) {
+  return !s.empty() && s.size() <= most && validUtf8(s);
 }
+
+std::size_t maxTextOf(const WordKey& key) { return UserWords::isPhrase(key) ? kMaxPhraseBytes : kMaxWordBytes; }
 
 bool usableWordKey(const WordKey& key) {
   if (key.lang != Lang::Chinese && key.lang != Lang::German) return false;
-  return usableWordField(key.text) && usableWordField(key.code);
+  return usableWordField(key.text, maxTextOf(key)) && usableWordField(key.code);
 }
 
 bool usableWordsRequest(const WordsRequest& request) {
@@ -156,6 +158,8 @@ bool usableWordsRequest(const WordsRequest& request) {
     if (request.keys.empty() || request.keys.size() > kMaxLearnKeys) return false;
   } else if (request.kind == WordsRequest::Kind::Remove) {
     if (request.keys.size() != 1) return false;
+  } else if (request.kind == WordsRequest::Kind::Pin) {
+    if (request.keys.size() != 1 || !UserWords::isPhrase(request.keys.front())) return false;
   } else {
     return false;
   }
@@ -381,6 +385,9 @@ bool decodeWords(const Bytes& data, WordsRequest& out) {
   } else if (kind == static_cast<std::uint8_t>(WordsRequest::Kind::Remove)) {
     parsed.kind = WordsRequest::Kind::Remove;
     if (count != 1) return false;
+  } else if (kind == static_cast<std::uint8_t>(WordsRequest::Kind::Pin)) {
+    parsed.kind = WordsRequest::Kind::Pin;
+    if (count != 1) return false;
   } else {
     return false;
   }
@@ -394,7 +401,7 @@ bool decodeWords(const Bytes& data, WordsRequest& out) {
     if (!r.getU8(lang) || !r.getU32(codeLen)) return false;
     if (codeLen < 1 || codeLen > kMaxWordBytes) return false;
     if (!r.getString(codeLen, key.code) || !r.getU32(textLen)) return false;
-    if (textLen < 1 || textLen > kMaxWordBytes) return false;
+    if (textLen < 1 || textLen > maxTextOf(key)) return false;
     if (!r.getString(textLen, key.text)) return false;
     if (lang == static_cast<std::uint8_t>(Lang::Chinese)) key.lang = Lang::Chinese;
     else if (lang == static_cast<std::uint8_t>(Lang::German)) key.lang = Lang::German;

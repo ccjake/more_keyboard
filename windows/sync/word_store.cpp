@@ -231,14 +231,14 @@ bool WordStore::learn(const std::vector<WordKey>& keys) {
   }
 }
 
-bool WordStore::remove(const WordKey& key) {
+bool WordStore::change(const std::function<bool(UserWords&)>& apply) {
   bool changed = false;
   std::function<void()> listener;
   try {
     {
       std::lock_guard<std::mutex> lock(mu_);
       UserWords next = words_;
-      changed = next.remove(key, nowMs());
+      changed = apply(next);
       if (!changed) return false;
       words_ = std::move(next);
       saveLocked();
@@ -254,6 +254,23 @@ bool WordStore::remove(const WordKey& key) {
     return true;
   } catch (...) {
     return false;
+  }
+}
+
+bool WordStore::remove(const WordKey& key) {
+  return change([&](UserWords& words) { return words.remove(key, nowMs()); });
+}
+
+bool WordStore::addPhrase(const WordKey& key) {
+  return change([&](UserWords& words) { return words.addPhrase(key, nowMs()); });
+}
+
+std::vector<UserWords::Phrase> WordStore::phrases() const {
+  try {
+    std::lock_guard<std::mutex> lock(mu_);
+    return words_.phrases();
+  } catch (...) {
+    return {};
   }
 }
 

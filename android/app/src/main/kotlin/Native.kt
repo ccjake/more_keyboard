@@ -55,6 +55,9 @@ internal object Native {
      */
     external fun candidateKeys(session: Long): ByteArray
 
+    /** The phrase that puts this candidate first for the same input. Same encoding as [candidateKeys], or empty. */
+    external fun pinKey(session: Long, index: Int): ByteArray
+
     /** The words learned by the last key, choose or finish. Same encoding as [candidateKeys]. */
     external fun learned(session: Long): ByteArray
 

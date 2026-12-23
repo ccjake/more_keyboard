@@ -1,5 +1,7 @@
 #include "mk/session.h"
 
+#include "mk/user_words.h"
+
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -161,6 +163,9 @@ std::string asciiLowerCopy(std::string_view s) {
   return out;
 }
 
+// Text the user put on a code: it is inserted as it is, and not learned.
+bool isPhrase(const Candidate& cand) { return UserWords::isPhrase(cand.key()); }
+
 std::string mapPunct(char32_t ch, Lang last, bool english = false) {
   if (last == Lang::Chinese && !english) {
     switch (ch) {
@@ -213,6 +218,7 @@ void Session::refresh() {
 
   if (startsWithUppercase(input_)) {
     for (Candidate& cand : kept) {
+      if (isPhrase(cand)) continue;
       if (cand.lang == Lang::German || cand.lang == Lang::English) capitalizeGerman(cand.text);
     }
   }
@@ -252,6 +258,11 @@ void Session::clearParts() {
 }
 
 void Session::remember(KeyResult& result, const Candidate& cand, bool explicitChoice) {
+  if (isPhrase(cand)) {
+    parts_.push_back(cand.key());
+    partExplicit_.push_back(0);  // nor is what was put together with it
+    return;
+  }
   if (cand.lang == Lang::Raw) {
     if (!learnableRaw(cand.text)) return;
   } else if (cand.lang != Lang::Chinese && cand.lang != Lang::German && cand.lang != Lang::English) {
@@ -289,7 +300,7 @@ std::string Session::take(std::size_t index) {
   input_.erase(0, chosen.consumed);
   if (chosen.lang == Lang::Chinese) {
     last_ = Lang::Chinese;
-    previous_ = chosen.text;
+    previous_ = isPhrase(chosen) ? std::string() : chosen.text;
   } else if (chosen.lang == Lang::English) {
     last_ = Lang::English;
     previous_.clear();
@@ -352,6 +363,24 @@ void Session::setBefore(std::string_view text) {
   before_ = std::string(text.substr(from));
 }
 
+WordKey Session::pinKey(std::size_t index) const {
+  if (!composing() || index >= candidates_.size()) return {};
+  const Candidate& cand = candidates_[index];
+  std::string text = cand.text;
+  if (startsWithUppercase(input_) && !isPhrase(cand) && (cand.lang == Lang::German || cand.lang == Lang::English)) {
+    // The capital comes from the input: what goes first is the word as the dictionary has it.
+    Context context;
+    context.last = last_;
+    for (const Candidate& c : source_->query(UserWords::phraseCode(input_), kQueryLimit, context)) {
+      if (c.lang == cand.lang && c.code == cand.code) {
+        text = c.text;
+        break;
+      }
+    }
+  }
+  return UserWords::phraseKey(input_, text, cand.consumed);
+}
+
 void Session::requery() {
   if (!composing()) return;
   refresh();
@@ -377,7 +406,7 @@ KeyResult Session::choose(std::size_t index) {
   const Candidate chosen = candidates_[pageIndex() * kPageSize + index];
   result.commit = take(pageIndex() * kPageSize + index);
   remember(result, chosen, true);
-  autoSpace(result, chosen.lang);
+  if (!isPhrase(chosen)) autoSpace(result, chosen.lang);
   if (!composing()) finishParts(result);
   return result;
 }
@@ -389,7 +418,7 @@ KeyResult Session::chooseAny(std::size_t index) {
   const Candidate chosen = candidates_[index];
   result.commit = take(index);
   remember(result, chosen, true);
-  autoSpace(result, chosen.lang);
+  if (!isPhrase(chosen)) autoSpace(result, chosen.lang);
   if (!composing()) finishParts(result);
   return result;
 }
@@ -435,7 +464,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
           const Candidate chosen = candidates_[at];
           result.commit = take(at);
           remember(result, chosen, true);
-          autoSpace(result, chosen.lang);
+          if (!isPhrase(chosen)) autoSpace(result, chosen.lang);
           if (!composing()) finishParts(result);
         }
         return result;
@@ -466,7 +495,7 @@ KeyResult Session::onKey(Key key, char32_t ch) {
         const Lang lang = chosen.lang;
         result.commit = take(selected_);
         remember(result, chosen, true);
-        autoSpace(result, lang);
+        if (!isPhrase(chosen)) autoSpace(result, lang);
         if (!composing()) finishParts(result);
         return result;
       }

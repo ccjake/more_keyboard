@@ -171,6 +171,68 @@ class SettingsTest {
     }
 
     @Test
+    fun numberRowSwitch() {
+        KeyboardPrefs.setNumberRow(context, false)
+        openPage(SettingsActivity.PAGE_MAIN)
+        val entry = waitView("数字行")
+        instrumentation.runOnMainSync { (entry.parent as View).performClick() }
+        assertEquals(true, KeyboardPrefs.numberRow(context))
+        instrumentation.runOnMainSync { (entry.parent as View).performClick() }
+        assertEquals(false, KeyboardPrefs.numberRow(context))
+    }
+
+    @Test
+    fun phrases() {
+        Words.resetForTests(context)
+        val words = Words.get(context)
+        fun fill(code: String?, text: String?) {
+            val automation = instrumentation.uiAutomation
+            waitFor("fields") {
+                val fields = ArrayList<AccessibilityNodeInfo>()
+                fun visit(node: AccessibilityNodeInfo?) {
+                    if (node == null) return
+                    if (node.className == "android.widget.EditText") fields += node
+                    for (i in 0 until node.childCount) visit(node.getChild(i))
+                }
+                automation.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.forEach { visit(it.root) }
+                fun put(node: AccessibilityNodeInfo, value: String) = node.performAction(
+                    AccessibilityNodeInfo.ACTION_SET_TEXT,
+                    android.os.Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+                    },
+                )
+                fields.size == 2 && (code == null || put(fields[0], code)) && (text == null || put(fields[1], text))
+            }
+            instrumentation.waitForIdleSync()
+        }
+        try {
+            openPage(SettingsActivity.PAGE_PHRASES)
+            clickText("添加自造词")
+            fill("d1", "上海")
+            clickText("保存")
+            SystemClock.sleep(300)
+            assertEquals("digits cannot be typed", emptyList<Phrase>(), words.phrases())
+            fill("DZ", " 上海市 ")
+            clickText("保存")
+            waitView("dz  →  上海市")
+            assertEquals(listOf(Phrase("dz", "上海市")), words.phrases())
+            clickText("dz  →  上海市")
+            fill(null, "北京市")
+            clickText("保存")
+            waitView("dz  →  北京市")
+            assertEquals(listOf(Phrase("dz", "北京市")), words.phrases())
+            clickText("dz  →  北京市")
+            clickText("删除")
+            waitFor("empty") { words.phrases().isEmpty() }
+            words.pin(Phrase("a", "b").key)
+            openPage(SettingsActivity.PAGE_MAIN)
+            waitView("1 条")
+        } finally {
+            Words.resetForTests(context)
+        }
+    }
+
+    @Test
     fun languagesAndVersion() {
         KeyboardPrefs.setLanguage(context, CandidateLanguage.Chinese, true)
         KeyboardPrefs.setLanguage(context, CandidateLanguage.German, true)

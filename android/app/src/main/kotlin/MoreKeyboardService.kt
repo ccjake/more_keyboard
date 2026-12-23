@@ -235,7 +235,19 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         if (direct) return
         val current = session ?: return
         if (current.isRawCandidate(index)) return
-        Words.get(this).remove(current.keyOf(index))
+        val key = current.keyOf(index)
+        // Put first by the user: that goes too.
+        current.pinKey(index)?.let { Words.get(this).remove(it) }
+        if (!key.code.startsWith("=")) Words.get(this).remove(key)
+        current.requery()
+        refreshCandidates()
+    }
+
+    override fun onPinCandidate(index: Int) {
+        if (direct) return
+        val current = session ?: return
+        val key = current.pinKey(index) ?: return
+        Words.get(this).pin(key)
         current.requery()
         refreshCandidates()
     }
@@ -573,7 +585,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             clipOfferShown = false
             val texts = current.candidates
             val removable = BooleanArray(texts.size) { index -> !current.isRawCandidate(index) }
-            keyboard?.setCandidates(texts, removable)
+            keyboard?.setCandidates(texts, removable, pinnable = Phrase.codeOf(current.input) != null)
             return
         }
         if (offerVisible()) {
@@ -755,6 +767,8 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             prefs.getString(KeyboardPrefs.KEY_LAYOUT, KeyboardPrefs.LAYOUT_QWERTY) ==
                 KeyboardPrefs.LAYOUT_QWERTZ,
         )
+        keyboard?.setNumberRow(KeyboardPrefs.numberRow(this))
+        keyboard?.setUmlauts(CandidateLanguage.German in KeyboardPrefs.languages(this))
         keyboard?.setModifierActions(KeyboardPrefs.modifierActions(this))
         keyboard?.setVibration(KeyboardPrefs.vibration(this))
         keyboard?.setKeyHeightPercent(KeyboardPrefs.keyHeightPercent(this))

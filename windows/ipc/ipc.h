@@ -38,12 +38,12 @@ Bytes encodeResponse(const std::vector<Candidate>& candidates);
 bool decodeResponse(const Bytes& data, std::vector<Candidate>& out);
 
 struct WordsRequest {
-  enum class Kind : std::uint8_t { Learn = 1, Remove = 2 };
+  enum class Kind : std::uint8_t { Learn = 1, Remove = 2, Pin = 3 };  // servers before Pin refuse it
   Kind kind = Kind::Learn;
-  std::vector<WordKey> keys;  // Learn: 1..64 keys; Remove: exactly 1
+  std::vector<WordKey> keys;  // Learn: 1..64 keys; Remove, Pin: exactly 1
 };
 Bytes encodeWords(const WordsRequest& request);
-bool decodeWords(const Bytes& data, WordsRequest& out);  // strict like the others; lang Chinese/German only; text/code 1..kMaxWordBytes, valid UTF-8
+bool decodeWords(const Bytes& data, WordsRequest& out);  // strict like the others; lang Chinese/German only; text/code 1..kMaxWordBytes, valid UTF-8; the text of a phrase up to kMaxPhraseBytes
 Bytes encodeWordsResult(bool ok);
 bool decodeWordsResult(const Bytes& data, bool& out);
 
@@ -61,6 +61,7 @@ bool decodePrefs(const Bytes& data, Prefs& out);      // strict: exact size, fla
 struct WordsHandler {  // called on server threads; must be thread-safe
   std::function<bool(const std::vector<WordKey>&)> learn;
   std::function<bool(const WordKey&)> remove;
+  std::function<bool(const WordKey&)> pin;  // a phrase key, see UserWords::addPhrase
 };
 
 // Pipe of the current user's logon session.
@@ -77,6 +78,7 @@ class PipeSource : public CandidateSource {
   std::vector<Candidate> query(std::string_view input, std::size_t limit, const Context& context) override;
   void learn(const std::vector<WordKey>& keys);
   bool remove(const WordKey& key);
+  bool pin(const WordKey& key);
   bool openSettings();
   bool prefs(Prefs& out);
 

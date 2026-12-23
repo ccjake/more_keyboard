@@ -76,6 +76,10 @@ class Session {
   // Commits the whole input with the best candidates, as punctuation does.
   KeyResult finish();
 
+  // For UserWords::addPhrase: puts the candidate at `index` in candidates() first whenever the
+  // same input is typed; UserWords::remove takes that back. Its lang is None if it cannot be done.
+  WordKey pinKey(std::size_t index) const;
+
   // The candidates may have changed (a word was removed): query them again.
   // The selection goes back to the first candidate.
   void requery();

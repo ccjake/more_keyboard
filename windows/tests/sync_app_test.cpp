@@ -175,7 +175,7 @@ int main(int argc, char** argv) {
       RECT all{};
       GetClientRect(s, &all);
       std::vector<RECT> rows;
-      for (UINT id : {mk::win::kSetSync, mk::win::kSetSyncHint, mk::win::kSetImages, mk::win::kSetWords, mk::win::kSetSelf, mk::win::kSetTray,
+      for (UINT id : {mk::win::kSetSync, mk::win::kSetSyncHint, mk::win::kSetImages, mk::win::kSetWords, mk::win::kSetSelf, mk::win::kSetTray, mk::win::kSetPhrasesLabel, mk::win::kSetPhrases,
                       mk::win::kSetEnglishPunct, mk::win::kSetLangLabel, mk::win::kSetLangZh, mk::win::kSetLangDe,
                       mk::win::kSetLangEn, mk::win::kSetGroupBox, mk::win::kSetAddBox, mk::win::kSetStatus,
                       mk::win::kSetAbout, mk::win::kSetUpdate, mk::win::kSetTitleInput, mk::win::kSetTitleSync,
@@ -189,6 +189,66 @@ int main(int argc, char** argv) {
         for (const RECT& other : rows) check(!IntersectRect(&both, &r, &other), "no overlap: " + std::to_string(id));
         rows.push_back(r);
       }
+    }
+
+    {  // phrases
+      using namespace mk::win;
+      std::unique_ptr<mk::sync::Crypto> crypto = makeCrypto();
+      WordStore store(folder + L"\\words", std::string(32, 'a'), *crypto);
+      SendMessageW(s, WM_COMMAND, MAKEWPARAM(kSetPhrases, BN_CLICKED), 0);
+      check(i.phrasesHwnd && shown(i.phrasesHwnd) && !enabled(i.phrasesHwnd, kPhraseAdd), "nothing to add without a store");
+      i.words = &store;
+      SendMessageW(s, WM_COMMAND, MAKEWPARAM(kSetPhrases, BN_CLICKED), 0);
+      pump(app);
+      HWND p = i.phrasesHwnd;
+      auto rows = [&] { return SendDlgItemMessageW(p, kPhraseList, LB_GETCOUNT, 0, 0); };
+      auto press = [&](UINT id) { SendMessageW(p, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), 0); };
+      auto add = [&](const wchar_t* code, const wchar_t* text) {
+        SetDlgItemTextW(p, kPhraseCode, code);
+        SetDlgItemTextW(p, kPhraseText, text);
+        press(kPhraseAdd);
+      };
+      check(p && enabled(p, kPhraseAdd) && !enabled(p, kPhraseRemove) && rows() == 0, "empty list at first");
+      add(L"a1", L"x");
+      check(rows() == 0 && textOf(p, kPhraseStatus).find(L"字母") != std::wstring::npos, "a code of letters");
+      add(L"dz", L"  ");
+      check(rows() == 0 && !textOf(p, kPhraseStatus).empty() && textOf(p, kPhraseCode) == L"dz", "text is needed");
+      add(L"dz", L"上海市浦东新区世纪大道 100 号");
+      add(L" MFG ", L" Mit freundlichen Grüßen ");
+      check(rows() == 2 && store.phrases().size() == 2 && store.phrases()[0].code == "mfg" &&
+                store.phrases()[0].text == "Mit freundlichen Grüßen" && textOf(p, kPhraseCode).empty(),
+            "added without the blanks around it");
+      if (argc > 7) picture(p, argv[7]);
+      SendDlgItemMessageW(p, kPhraseList, LB_SETCURSEL, 1, 0);
+      SendMessageW(p, WM_COMMAND, MAKEWPARAM(kPhraseList, LBN_SELCHANGE), 0);
+      check(enabled(p, kPhraseRemove), "a chosen one can be removed");
+      store.addPhrase(mk::UserWords::phraseKey("neu", "x"));
+      SendMessageW(p, WM_TIMER, kTimerSettings, 0);
+      check(rows() == 3 && SendDlgItemMessageW(p, kPhraseList, LB_GETCURSEL, 0, 0) == 2, "the choice stays when one arrives");
+      press(kPhraseRemove);
+      check(rows() == 2 && store.phrases().size() == 2 && store.phrases()[1].code == "mfg" && !enabled(p, kPhraseRemove), "removed");
+      SetFocus(GetDlgItem(p, kPhraseText));
+      SetDlgItemTextW(p, kPhraseCode, L"ab");
+      SetDlgItemTextW(p, kPhraseText, L"y");
+      PostMessageW(GetDlgItem(p, kPhraseText), WM_KEYDOWN, VK_RETURN, 0);
+      pump(app);
+      check(rows() == 3, "enter adds");
+      RECT all{};
+      GetClientRect(p, &all);
+      std::vector<RECT> places;
+      for (UINT id = kPhraseHint; id <= kPhraseStatus; ++id) {
+        RECT r{}, both{};
+        GetWindowRect(GetDlgItem(p, static_cast<int>(id)), &r);
+        MapWindowPoints(nullptr, p, reinterpret_cast<POINT*>(&r), 2);
+        check(r.left >= 0 && r.top >= 0 && r.right <= all.right && r.bottom <= all.bottom && r.right > r.left, "phrases: inside");
+        for (const RECT& other : places) check(!IntersectRect(&both, &r, &other), "phrases: no overlap " + std::to_string(id));
+        places.push_back(r);
+      }
+      PostMessageW(p, WM_KEYDOWN, VK_ESCAPE, 0);
+      pump(app);
+      check(!shown(p) && shown(s), "escape closes only this window");
+      i.words = nullptr;
+      DeleteFileW((folder + L"\\words").c_str());
     }
 
     {  // the steps of an update, without the network

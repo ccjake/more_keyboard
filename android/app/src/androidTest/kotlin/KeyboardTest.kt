@@ -72,6 +72,8 @@ class KeyboardTest {
         KeyboardPrefs.resetModifierActions(instrumentation.targetContext)
         KeyboardPrefs.setKeyHeightPercent(instrumentation.targetContext, 100)
         KeyboardPrefs.setEnglishPunct(instrumentation.targetContext, false)
+        KeyboardPrefs.setNumberRow(instrumentation.targetContext, false)
+        KeyboardPrefs.setLanguage(instrumentation.targetContext, CandidateLanguage.German, true)
         instrumentation.runOnMainSync { activity.finish() }
         Words.resetForTests(instrumentation.targetContext)
     }
@@ -1193,6 +1195,132 @@ class KeyboardTest {
         assertTrue("$before -> $after", after < before * 1.4)
         type("a")
         expect("a")
+    }
+
+    @Test
+    fun phrasesComeFirst() {
+        val words = Words.get(instrumentation.targetContext)
+        val address = "上海市浦东新区世纪大道 100 号，靠近地铁二号线的那栋楼，十二层"
+        assertTrue(words.pin(Phrase("dz", address).key))
+        assertTrue(words.pin(Phrase("mfg", "Mit freundlichen Grüßen").key))
+        type("dz")
+        waitFor("phrase") { candidateTexts().firstOrNull() == address }
+        val width = instrumentation.targetContext.resources.displayMetrics.widthPixels
+        assertTrue("room for others", candidate(address)!!.width() < width)
+        tap(candidate(address)!!)
+        expect(address)
+        set("")
+        type("mfg ")
+        expect("Mit freundlichen Grüßen")  // as it is, without a space
+        set("")
+        type("dz")
+        waitFor("phrase again") { candidateTexts().firstOrNull() == address }
+        tap(candidate(address)!!, hold = 800)
+        tap("删除选词")
+        waitFor("removed") { candidate(address) == null }
+        assertEquals(listOf("mfg"), words.phrases().map { it.code })
+    }
+
+    @Test
+    fun candidatePutFirst() {
+        type("dan")
+        find("但")
+        assertTrue(candidateTexts().indexOf("单") > 0)
+        tap(candidate("单")!!, hold = 800)
+        screenshot("pin")
+        tap("放到首位")
+        waitFor("first") { candidateTexts().firstOrNull() == "单" }
+        assertEquals("dan", text(first))  // the input stays
+        tap("空格")
+        expect("单")
+        type("dan")
+        waitFor("still first") { candidateTexts().firstOrNull() == "单" }
+        tap(candidate("单")!!, hold = 800)
+        tap("删除选词")
+        waitFor("back in place") { candidateTexts().firstOrNull() == "但" }
+        // The letters as typed can go first, though there is nothing to remove.
+        set("")
+        type("vvq")
+        find("vvq")
+        tap(candidate("vvq")!!, hold = 800)
+        find("放到首位")
+        assertEquals(null, key("删除选词"))
+        tap("放到首位")
+        waitFor("letters first") { candidateTexts().firstOrNull() == "vvq" }
+        tap(candidate("vvq")!!, hold = 800)
+        tap("删除选词")
+        waitFor("not kept") { Words.get(instrumentation.targetContext).phrases().isEmpty() }
+    }
+
+    @Test
+    fun numberRow() {
+        assertEquals(null, key("1"))
+        val height = find("空格").bottom - find("q").top
+        KeyboardPrefs.setNumberRow(instrumentation.targetContext, true)
+        focus(second)
+        first = second
+        waitFor("digits") { key("1") != null }
+        SystemClock.sleep(500)
+        val one = find("1")
+        val q = find("q")
+        assertTrue("$one above $q", one.bottom <= q.top && one.left == q.left && one.height() < q.height())
+        "1234567890".forEach { tap(it.toString()) }
+        expect("1234567890")
+        set("")
+        tap("n"); tap("i")
+        find("你")
+        tap("2")  // as on the page with the digits: finishes the word
+        expect("你2")
+        screenshot("numbers")
+        val top = find("1").top
+        val bottom = find("空格").bottom
+        assertTrue(bottom - top > height)
+        tap("数字")
+        waitFor("digit page") { key("q") == null }
+        assertTrue("no jump: ${find("+").top} $top", kotlin.math.abs(find("+").top - top) <= 2)
+        assertTrue(kotlin.math.abs(find("空格").bottom - bottom) <= 2)
+        tap("符号")
+        assertTrue(kotlin.math.abs(find("@").top - find("1").bottom) <= 2)
+    }
+
+    @Test
+    fun noGermanLettersWithoutGerman() {
+        fun secondSymbols() {
+            tap("数字"); tap("符号"); tap("更多符号")
+            find("„")
+        }
+        secondSymbols()
+        assertNotNull(key("ß"))
+        tap("字母")
+        KeyboardPrefs.setLanguage(instrumentation.targetContext, CandidateLanguage.German, false)
+        focus(second)
+        first = second
+        SystemClock.sleep(500)
+        tap("s", hold = 800)
+        expect("/")
+        tap("a", hold = 800)
+        expect("/-")
+        screenshot("no_german")
+        secondSymbols()
+        for (letter in listOf("ß", "ä", "ö", "ü")) assertEquals(null, key(letter))
+        tap("×")
+        expect("/-×")
+        tap("字母")
+        KeyboardPrefs.setLanguage(instrumentation.targetContext, CandidateLanguage.German, true)
+        instrumentation.runOnMainSync {
+            activity.getSystemService(InputMethodManager::class.java).restartInput(first)
+        }
+        SystemClock.sleep(500)
+        tap("s", hold = 800)
+        tap("回车")
+        expect("/-×ß")
+    }
+
+    private fun screenshot(name: String) {
+        SystemClock.sleep(300)
+        File(instrumentation.targetContext.cacheDir, "$name.png").outputStream().use {
+            automation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
     }
 
     private fun swipeUp(description: String) {

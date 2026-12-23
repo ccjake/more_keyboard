@@ -82,6 +82,10 @@ void CandidateWindow::setRemoveCallback(IndexCallback callback) { remove_ = std:
 
 void CandidateWindow::setCanRemoveCallback(CanRemoveCallback callback) { canRemove_ = std::move(callback); }
 
+void CandidateWindow::setPinCallback(IndexCallback callback) { pin_ = std::move(callback); }
+
+void CandidateWindow::setCanPinCallback(CanRemoveCallback callback) { canPin_ = std::move(callback); }
+
 void CandidateWindow::setSettingsCallback(std::function<void()> callback) { settings_ = std::move(callback); }
 
 void CandidateWindow::selectAt(std::size_t index) {
@@ -91,11 +95,12 @@ void CandidateWindow::selectAt(std::size_t index) {
   if (select_) select_(index);
 }
 
-void CandidateWindow::showRemoveMenu(POINT screen) {
+void CandidateWindow::showWordMenu(POINT screen, bool pin, bool remove) {
   if (hwnd_ == nullptr) return;
   HMENU menu = CreatePopupMenu();
   if (menu == nullptr) return;
-  AppendMenuW(menu, MF_STRING, 1, L"删除选词");
+  if (pin) AppendMenuW(menu, MF_STRING, 2, L"放到首位");
+  if (remove) AppendMenuW(menu, MF_STRING, 1, L"删除选词");
   const HWND previous = GetForegroundWindow();
   const UINT cmd =
       TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, 0, hwnd_, nullptr);
@@ -105,6 +110,7 @@ void CandidateWindow::showRemoveMenu(POINT screen) {
     SetForegroundWindow(previous);
   }
   if (cmd == 1 && remove_) remove_(model_.selected);
+  if (cmd == 2 && pin_) pin_(model_.selected);
 }
 
 bool CandidateWindow::ensureWindow() {
@@ -249,10 +255,12 @@ LRESULT CandidateWindow::handle(UINT msg, WPARAM wParam, LPARAM lParam) {
       const int index = hitTest(layout_, pt);
       if (index < 0) return 0;
       selectAt(static_cast<std::size_t>(index));
-      if (canRemove_ && canRemove_(static_cast<std::size_t>(index))) {
+      const bool pin = canPin_ && canPin_(static_cast<std::size_t>(index));
+      const bool remove = canRemove_ && canRemove_(static_cast<std::size_t>(index));
+      if (pin || remove) {
         POINT screen = pt;
         ClientToScreen(hwnd_, &screen);
-        showRemoveMenu(screen);
+        showWordMenu(screen, pin, remove);
       }
       return 0;
     }
