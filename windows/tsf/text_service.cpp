@@ -23,6 +23,7 @@ struct EditData {
   std::size_t deleteBefore = 0;
   RECT caret{};
   bool caretOk = false;
+  bool selection = false;  // Caret: without a composition, where the cursor is
   ITfContextView* view = nullptr;
   bool password = false;
   bool noLearn = false;
@@ -305,7 +306,8 @@ HRESULT executePayload(TextService* service, ITfContext* context, TfEditCookie c
     case EditData::Kind::Finish:
       return service->finishCompositionKeepText(payload->target, cookie);
     case EditData::Kind::Caret:
-      return service->readCaretRect(payload->target, cookie, payload->view, &payload->caret, &payload->caretOk);
+      return service->readCaretRect(payload->target, cookie, payload->view, payload->selection, &payload->caret,
+                                    &payload->caretOk);
     case EditData::Kind::Password: {
       payload->password = false;
       payload->noLearn = false;
@@ -493,6 +495,8 @@ STDMETHODIMP TextService::Deactivate() {
     unadviseLayout();
     unadviseSinks();
     session_.reset();
+    direct_ = false;
+    shiftAlone_ = false;
     safeRelease(uiContext_);
     safeRelease(threadMgr_);
     active_ = false;
@@ -508,6 +512,7 @@ STDMETHODIMP TextService::OnUninitDocumentMgr(ITfDocumentMgr*) { return S_OK; }
 
 STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr*, ITfDocumentMgr*) {
   try {
+    shiftAlone_ = false;
     finishCurrentTarget();
     return S_OK;
   } catch (...) {
@@ -520,6 +525,7 @@ STDMETHODIMP TextService::OnPopContext(ITfContext*) { return S_OK; }
 
 STDMETHODIMP TextService::OnSetFocus(BOOL fForeground) {
   try {
+    shiftAlone_ = false;
     if (fForeground) return S_OK;
     finishCurrentTarget();
     return S_OK;
@@ -532,6 +538,7 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LPARAM l
   try {
     if (pfEaten == nullptr) return E_POINTER;
     *pfEaten = FALSE;
+    watchShiftDown(wParam, lParam);
     refreshPrefsForKey(wParam, lParam, true);
     *pfEaten = decideKey(pic, wParam, lParam).eaten ? TRUE : FALSE;
     return S_OK;
@@ -545,6 +552,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
   try {
     if (pfEaten == nullptr) return E_POINTER;
     *pfEaten = FALSE;
+    watchShiftDown(wParam, lParam);
     refreshPrefsForKey(wParam, lParam, false);
     finishOtherContext(pic);
     const KeyDecision decision = decideKey(pic, wParam, lParam);
@@ -557,16 +565,26 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lPara
   }
 }
 
-STDMETHODIMP TextService::OnTestKeyUp(ITfContext*, WPARAM, LPARAM, BOOL* pfEaten) {
+STDMETHODIMP TextService::OnTestKeyUp(ITfContext* pic, WPARAM wParam, LPARAM, BOOL* pfEaten) {
   if (pfEaten == nullptr) return E_POINTER;
-  *pfEaten = FALSE;
-  return S_OK;
+  *pfEaten = FALSE;  // the program must see that Shift is up
+  try {
+    watchShiftUp(pic, wParam);
+    return S_OK;
+  } catch (...) {
+    return E_FAIL;
+  }
 }
 
-STDMETHODIMP TextService::OnKeyUp(ITfContext*, WPARAM, LPARAM, BOOL* pfEaten) {
+STDMETHODIMP TextService::OnKeyUp(ITfContext* pic, WPARAM wParam, LPARAM, BOOL* pfEaten) {
   if (pfEaten == nullptr) return E_POINTER;
-  *pfEaten = FALSE;
-  return S_OK;
+  *pfEaten = FALSE;  // the program must see that Shift is up
+  try {
+    watchShiftUp(pic, wParam);
+    return S_OK;
+  } catch (...) {
+    return E_FAIL;
+  }
 }
 
 STDMETHODIMP TextService::OnPreservedKey(ITfContext*, REFGUID, BOOL* pfEaten) {
@@ -869,6 +887,7 @@ bool TextService::contextAllowsInput(ITfContext* context) {
 
 TextService::KeyDecision TextService::decideKey(ITfContext* context, WPARAM wParam, LPARAM lParam) {
   KeyDecision decision;
+  if (direct_) return decision;
   if (!contextAllowsInput(context)) return decision;
   if (isModifierKey(wParam)) return decision;
 
@@ -901,6 +920,65 @@ TextService::KeyDecision TextService::decideKey(ITfContext* context, WPARAM wPar
   }
   decision.eaten = session_.wouldHandle(mapped->key, mapped->ch);
   return decision;
+}
+
+namespace {
+
+bool isShiftKey(WPARAM vk) { return vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT; }
+
+// Of these the service may hear nothing. Also resets what was pressed since the last call.
+bool otherInputSinceLastCall() {
+  bool used = false;
+  for (int key : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN}) {
+    if (GetAsyncKeyState(key) != 0) used = true;
+  }
+  return used;
+}
+
+}  // namespace
+
+void TextService::watchShiftDown(WPARAM wParam, LPARAM lParam) {
+  if (!isShiftKey(wParam)) {
+    shiftAlone_ = false;
+    return;
+  }
+  if ((lParam & (1 << 30)) != 0) return;  // held down
+  const ULONGLONG now = GetTickCount64();
+  if (shiftAlone_ && now - shiftDownAt_ < 20) return;  // the same key, first tested, then sent
+  BYTE state[256] = {};
+  otherInputSinceLastCall();
+  shiftAlone_ = GetKeyboardState(state) && (state[VK_CONTROL] & 0x80) == 0 && (state[VK_MENU] & 0x80) == 0 &&
+                (state[VK_LWIN] & 0x80) == 0 && (state[VK_RWIN] & 0x80) == 0 && (state[VK_LBUTTON] & 0x80) == 0;
+  shiftDownAt_ = now;
+}
+
+void TextService::watchShiftUp(ITfContext* context, WPARAM wParam) {
+  if (!isShiftKey(wParam) || !shiftAlone_) return;
+  shiftAlone_ = false;
+  // Held longer it was meant for something else, such as a selection with the mouse.
+  if (GetTickCount64() - shiftDownAt_ > 500 || otherInputSinceLastCall()) return;
+  if (!contextAllowsInput(context)) return;
+  if (!direct_) finishCurrentTarget();  // the letters stay as typed
+  direct_ = !direct_;
+  showMode(context);
+}
+
+void TextService::showMode(ITfContext* context) {
+  RECT caret{};
+  bool ok = false;
+  const std::shared_ptr<CompositionTarget> target = makeTarget(context);
+  const std::shared_ptr<EditData> data = makeEditData();
+  if (target != nullptr && data != nullptr) {
+    data->kind = EditData::Kind::Caret;
+    data->target = target;
+    data->selection = true;
+    HRESULT sessionHr = S_OK;
+    ok = SUCCEEDED(requestEditSession(context, TF_ES_SYNC | TF_ES_READ, data, &sessionHr)) && SUCCEEDED(sessionHr) &&
+         data->caretOk && data->caret.bottom > data->caret.top;
+    if (ok) caret = data->caret;
+  }
+  if (!ok && !fallbackCaret(&caret)) return;
+  window_.showNotice(direct_ ? L"直接输入" : L"选词", caret);
 }
 
 void TextService::finishOtherContext(ITfContext* context) {
@@ -1260,11 +1338,19 @@ HRESULT TextService::finishCompositionKeepText(const std::shared_ptr<Composition
 }
 
 HRESULT TextService::readCaretRect(const std::shared_ptr<CompositionTarget>& target, TfEditCookie cookie,
-                                   ITfContextView* view, RECT* caret, bool* ok) {
+                                   ITfContextView* view, bool selection, RECT* caret, bool* ok) {
   *ok = false;
   if (target == nullptr) return S_OK;
   ITfRange* range = nullptr;
-  if (target->composition != nullptr) target->composition->GetRange(&range);
+  if (target->composition != nullptr) {
+    target->composition->GetRange(&range);
+  } else if (selection && target->context != nullptr) {
+    TF_SELECTION sel{};
+    ULONG fetched = 0;
+    if (SUCCEEDED(target->context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched == 1) {
+      range = sel.range;
+    }
+  }
   if (range == nullptr) return S_OK;
   ITfContextView* localView = view;
   if (localView != nullptr) localView->AddRef();

@@ -34,6 +34,13 @@ internal object ClipImages {
 
     fun isOwn(context: Context, uri: Uri): Boolean = uri.authority == authority(context)
 
+    /** What its app says. Slow: not on the main thread. */
+    fun isImage(resolver: ContentResolver, uri: Uri): Boolean = try {
+        resolver.getType(uri)?.startsWith("image/") == true
+    } catch (_: Exception) {
+        false
+    }
+
     /** The copied image, or null. Slow: not on the main thread. */
     fun read(resolver: ContentResolver, uri: Uri): ByteArray? {
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null

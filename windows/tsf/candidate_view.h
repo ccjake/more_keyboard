@@ -16,6 +16,7 @@ struct CandidateViewModel {
   bool hasPrevious = false;  // earlier pages exist
   bool hasNext = false;
   bool settings = false;  // show the settings button
+  bool notice = false;    // one item that says something: no number, nothing selected
 };
 
 struct CandidateLayout {

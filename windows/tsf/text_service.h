@@ -125,7 +125,7 @@ class TextService final : public ITfTextInputProcessorEx,
                         const std::wstring& commit, const std::wstring& remaining, std::size_t deleteBefore);
   HRESULT finishCompositionKeepText(const std::shared_ptr<CompositionTarget>& target, TfEditCookie cookie);
   HRESULT readCaretRect(const std::shared_ptr<CompositionTarget>& target, TfEditCookie cookie, ITfContextView* view,
-                        RECT* caret, bool* ok);
+                        bool selection, RECT* caret, bool* ok);
 
  private:
   struct KeyDecision {
@@ -147,6 +147,11 @@ class TextService final : public ITfTextInputProcessorEx,
   bool composingMayLearn_ = false;
   KeyDecision decideKey(ITfContext* context, WPARAM wParam, LPARAM lParam);
   bool isModifierKey(WPARAM vk) const;
+  // Shift pressed and released alone switches between candidates and direct input.
+  // Programs may report a key with the test calls only, or twice.
+  void watchShiftDown(WPARAM wParam, LPARAM lParam);
+  void watchShiftUp(ITfContext* context, WPARAM wParam);
+  void showMode(ITfContext* context);
   void finishOtherContext(ITfContext* context);
   void finishCurrentTarget();
   void handleMappedKey(ITfContext* context, const MappedKey& key);
@@ -200,6 +205,9 @@ class TextService final : public ITfTextInputProcessorEx,
   bool passive_ = false;
   bool endingComposition_ = false;
   bool shown_ = false;
+  bool direct_ = false;  // keys go to the program; for this thread, until the service is left
+  bool shiftAlone_ = false;
+  ULONGLONG shiftDownAt_ = 0;
   RECT lastCaret_{};
   bool hasLastCaret_ = false;
 

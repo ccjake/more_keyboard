@@ -221,6 +221,20 @@ void settingsButton(const std::string& folder) {
       DeleteObject(b);
     }
   }
+  CandidateViewModel notice{{L"直接输入"}, 0, false, false, false, true};
+  const CandidateLayout ln = layoutCandidates(dc, notice, 144, 4000);
+  CandidateViewModel word = notice;
+  word.notice = false;
+  check(ln.size.cx > 0 && ln.size.cx < layoutCandidates(dc, word, 144, 4000).size.cx, "a notice has no number");
+  if (!folder.empty()) {
+    HBITMAP b = CreateCompatibleBitmap(screen, ln.size.cx, ln.size.cy);
+    HGDIOBJ old = SelectObject(dc, b);
+    drawCandidates(dc, notice, ln, 144, false);
+    GdiFlush();
+    SelectObject(dc, old);
+    saveBitmap(folder + "/bar_notice.bmp", dc, b, ln.size);
+    DeleteObject(b);
+  }
   CandidateViewModel arrows = m;
   arrows.hasNext = true;
   const CandidateLayout la = layoutCandidates(dc, arrows, 96, 4000);

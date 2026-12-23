@@ -3,9 +3,11 @@ package io.github.ccjake.morekeyboard
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -32,6 +34,7 @@ object ClipboardSync {
     private const val PREFS = "sync"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_SYNC_WORDS = "sync_words"
+    private const val MAX_CLIP_ITEMS = 10
     private const val KEY_SYNC_IMAGES = "sync_images"
     private const val MAX_TEXT = 256 * 1024
     private const val FORGET_MS = 5 * 60 * 1000L
@@ -373,6 +376,14 @@ object ClipboardSync {
         // The system may report a clip twice. The second report must not send the old
         // text again while a newer one from another device is on its way to the clipboard.
         if (!sensitive && text == lastClip) return
+        // A messenger puts a description next to the image: the image is meant.
+        if (!sensitive && syncImages) {
+            val image = imageUris(clip)
+            if (image.isNotEmpty()) {
+                sendImage(image, desc, text)
+                return
+            }
+        }
         lastClip = if (sensitive) null else text
         lastImage = null
         copies++
@@ -388,18 +399,39 @@ object ClipboardSync {
             node?.localText("", true)
             return
         }
-        if (!syncImages || clip.itemCount <= 0) return
-        val uri = clip.getItemAt(0)?.uri ?: return
-        if (ClipImages.isOwn(context, uri)) return
-        val seen = "$uri ${desc.timestamp}"
+        if (!syncImages) return
+        val uris = imageUris(clip)
+        if (uris.isNotEmpty()) sendImage(uris, desc, null)
+    }
+
+    /** What may be an image, without those that this app put there. */
+    private fun imageUris(clip: ClipData): List<Uri> {
+        val context = app ?: return emptyList()
+        return (0 until minOf(clip.itemCount, MAX_CLIP_ITEMS)).mapNotNull { clip.getItemAt(it)?.uri }
+            .filter { it.scheme == ContentResolver.SCHEME_CONTENT && !ClipImages.isOwn(context, it) }
+    }
+
+    /** Sends the first of [uris] that is an image, or [text] if there is none. */
+    private fun sendImage(uris: List<Uri>, desc: ClipDescription, text: String?) {
+        val context = app ?: return
+        val seen = "${uris[0]} ${desc.timestamp}"
         if (seen == lastImage) return
         lastImage = seen
-        lastClip = null
+        lastClip = text
         val copy = ++copies
         val from = node
         imageWork.execute {
-            val image = ClipImages.read(context.contentResolver, uri) ?: return@execute
-            main.post { if (copy == copies && node === from) from?.localImage(image) }
+            val image = uris.firstNotNullOfOrNull { uri ->
+                if (text == null || ClipImages.isImage(context.contentResolver, uri)) {
+                    ClipImages.read(context.contentResolver, uri)
+                } else {
+                    null
+                }
+            }
+            main.post {
+                if (copy != copies || node !== from) return@post
+                if (image != null) from?.localImage(image) else if (text != null) from?.localText(text, false)
+            }
         }
     }
 

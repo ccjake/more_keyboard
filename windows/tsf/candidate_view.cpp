@@ -72,11 +72,12 @@ struct Fonts {
   Fonts& operator=(const Fonts&) = delete;
 };
 
-int itemContentWidth(HDC dc, Fonts& fonts, std::size_t index, const std::wstring& text, UINT dpi) {
-  SelectObject(dc, fonts.number);
-  const int numberWidth = measure(dc, numberLabel(index)).cx;
+int itemContentWidth(HDC dc, Fonts& fonts, std::size_t index, const std::wstring& text, UINT dpi, bool notice) {
   SelectObject(dc, fonts.text);
   const int textWidth = measure(dc, text).cx;
+  if (notice) return 2 * scale(kItemPad, dpi) + textWidth;
+  SelectObject(dc, fonts.number);
+  const int numberWidth = measure(dc, numberLabel(index)).cx;
   return scale(kItemPad, dpi) + numberWidth + scale(4, dpi) + textWidth + scale(kItemPad, dpi);
 }
 
@@ -151,7 +152,8 @@ CandidateLayout layoutCandidates(HDC dc, const CandidateViewModel& model, UINT d
   int itemsWidth = 0;
   for (int i = 0; i < count; ++i) {
     widths[static_cast<std::size_t>(i)] =
-        itemContentWidth(dc, fonts, static_cast<std::size_t>(i), model.items[static_cast<std::size_t>(i)], dpi);
+        itemContentWidth(dc, fonts, static_cast<std::size_t>(i), model.items[static_cast<std::size_t>(i)], dpi,
+                         model.notice);
     itemsWidth += widths[static_cast<std::size_t>(i)];
   }
 
@@ -174,7 +176,8 @@ CandidateLayout layoutCandidates(HDC dc, const CandidateViewModel& model, UINT d
       int widest = 0;
       for (int i = 0; i < count; ++i) {
         widths[static_cast<std::size_t>(i)] =
-            itemContentWidth(dc, fonts, static_cast<std::size_t>(i), shown[static_cast<std::size_t>(i)], dpi);
+            itemContentWidth(dc, fonts, static_cast<std::size_t>(i), shown[static_cast<std::size_t>(i)], dpi,
+                             model.notice);
         itemsWidth += widths[static_cast<std::size_t>(i)];
         if (widths[static_cast<std::size_t>(i)] > widths[static_cast<std::size_t>(widest)]) widest = i;
       }
@@ -185,7 +188,7 @@ CandidateLayout layoutCandidates(HDC dc, const CandidateViewModel& model, UINT d
       if (!base.empty() && base.back() == L'…') base.pop_back();
       if (base.empty()) break;
       const int numberAndPad =
-          itemContentWidth(dc, fonts, static_cast<std::size_t>(widest), L"", dpi);
+          itemContentWidth(dc, fonts, static_cast<std::size_t>(widest), L"", dpi, model.notice);
       const int textBudget = (std::max)(scale(8, dpi), budget / count - numberAndPad);
       shown[static_cast<std::size_t>(widest)] = ellipsize(dc, base, (std::max)(1, textBudget));
       if (shown[static_cast<std::size_t>(widest)] == current) {
@@ -245,7 +248,7 @@ void drawCandidates(HDC dc, const CandidateViewModel& model, const CandidateLayo
   const std::size_t count = (std::min)(model.items.size(), layout.items.size());
   for (std::size_t i = 0; i < count; ++i) {
     const RECT& r = layout.items[i];
-    const bool selected = i == model.selected;
+    const bool selected = i == model.selected && !model.notice;
     if (selected) fillRound(dc, r, scale(kRadius, dpi), theme.accent);
 
     const int inner = scale(kItemPad, dpi);
@@ -254,11 +257,11 @@ void drawCandidates(HDC dc, const CandidateViewModel& model, const CandidateLayo
     const std::wstring label = numberLabel(i);
     const SIZE numberSize = measure(dc, label);
     const int numberY = r.top + ((r.bottom - r.top) - numberSize.cy) / 2;
-    TextOutW(dc, r.left + inner, numberY, label.c_str(), static_cast<int>(label.size()));
+    if (!model.notice) TextOutW(dc, r.left + inner, numberY, label.c_str(), static_cast<int>(label.size()));
 
     SelectObject(dc, fonts.text);
     SetTextColor(dc, selected ? theme.onAccent : theme.text);
-    const int textLeft = r.left + inner + numberSize.cx + scale(4, dpi);
+    const int textLeft = r.left + inner + (model.notice ? 0 : numberSize.cx + scale(4, dpi));
     const int textBudget = r.right - inner - textLeft;
     const std::wstring shown = ellipsize(dc, model.items[i], textBudget);
     const SIZE textSize = measure(dc, shown);

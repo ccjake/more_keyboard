@@ -563,7 +563,7 @@ void run(Program& p) {
   p.type(a, "ni");
   check(p.key(a, 'C', {VK_CONTROL, VK_LCONTROL}), "shortcut while composing is ignored");
   check(p.key(a, VK_DELETE), "unknown key while composing is ignored");
-  check(!p.key(a, VK_SHIFT), "modifier key is passed on");
+  check(!p.key(a, VK_CONTROL), "modifier key is passed on");
   expect(a, L"ni", "and changes nothing");
 
   // Another field gets the focus.
@@ -738,6 +738,55 @@ void run(Program& p) {
   a.field.runWaiting();
   check(a.field.text.rfind(L"Haus!", 0) == 0, "text that changed is never deleted: " + utf8(a.field.text));
   check(a.field.text.find(L' ') == std::wstring::npos, "and gets no space: " + utf8(a.field.text));
+  p.clear(a);
+
+  // Shift alone: keys go to the program as they are, until Shift alone again.
+  p.type(a, "nihao");
+  check(!p.key(a, VK_SHIFT), "Shift is passed on");
+  a.field.runWaiting();
+  expect(a, L"nihao", "the letters stay as typed");
+  check(p.ui.open == 0, "Shift closes the candidates");
+  for (UINT vk : {static_cast<UINT>('N'), static_cast<UINT>('1'), static_cast<UINT>(VK_OEM_COMMA), static_cast<UINT>(VK_SPACE)}) {
+    check(!p.key(a, vk), "direct input: the program gets key " + std::to_string(vk));
+  }
+  check(!p.key(a, 'N', {VK_SHIFT, VK_LSHIFT}), "also a capital letter");
+  p.clear(a);
+  check(!p.key(a, 'N'), "it stays in another field");
+  p.key(a, VK_SHIFT);
+  p.type(a, "nihao");
+  p.key(a, VK_SPACE);
+  a.field.runWaiting();
+  expect(a, L"你好", "Shift again: candidates are back");
+  p.clear(a);
+  // Shift used with something else is not a switch.
+  const LPARAM shiftKey = 1 | (static_cast<LPARAM>(MapVirtualKeyW(VK_SHIFT, MAPVK_VK_TO_VSC)) << 16);
+  BOOL eaten = FALSE;
+  auto shift = [&](bool down) {
+    if (down) p.keys->OnTestKeyDown(a.context, VK_SHIFT, shiftKey, &eaten);
+    else p.keys->OnTestKeyUp(a.context, VK_SHIFT, shiftKey | 0xC0000000, &eaten);
+  };
+  shift(true);
+  p.key(a, 'H', {VK_SHIFT, VK_LSHIFT});
+  shift(false);
+  p.type(a, "aus");
+  check(p.ui.open == 1, "a capital letter does not switch");
+  p.clear(a);
+  shift(true);
+  Sleep(600);
+  shift(false);
+  p.type(a, "ni");
+  check(p.ui.open == 1, "Shift held for long does not switch");
+  p.clear(a);
+  p.key(a, VK_SHIFT, {VK_CONTROL});
+  p.type(a, "ni");
+  check(p.ui.open == 1, "Ctrl+Shift does not switch");
+  p.clear(a);
+  shift(true);
+  shift(false);  // many programs only test the keys they do not get
+  check(!p.key(a, 'N'), "the test calls are enough");
+  shift(true);
+  shift(false);
+  p.type(a, "ni");
   p.clear(a);
 
   // The language of the text that is already there goes first, whoever wrote it.

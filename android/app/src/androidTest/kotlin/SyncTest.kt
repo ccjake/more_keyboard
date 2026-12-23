@@ -768,6 +768,19 @@ class SyncTest {
                 main { clipboard.setPrimaryClip(ClipData.newUri(context.contentResolver, "", inserted.last())) }
                 waitFor("converted image at the peer") { peer.images.size == 2 }
                 assertNotNull(ClipImages.type(peer.images[1]))
+
+                // As messengers do it: a description first, then the image.
+                fun mixed(text: String, uri: Uri) = ClipData("", arrayOf("text/plain", "image/png"), ClipData.Item(text))
+                    .apply { addItem(ClipData.Item(uri)) }
+                val texts = peer.texts.size
+                main { clipboard.setPrimaryClip(mixed("[Bild] a.png", inserted[0])) }
+                waitFor("image next to a text") { peer.images.size == 3 }
+                assertArrayEquals(png, peer.images[2])
+                assertEquals("only the image", texts, peer.texts.size)
+                inserted += insert("image/png", ByteArray(100))
+                main { clipboard.setPrimaryClip(mixed("nur Text", inserted.last())) }
+                waitFor("the text, as the image is unusable") { peer.texts.lastOrNull() == "nur Text" }
+                assertEquals(3, peer.images.size)
             } finally {
                 inserted.forEach { context.contentResolver.delete(it, null, null) }
             }
@@ -775,19 +788,21 @@ class SyncTest {
                 val image = encoded(format, 0xFFFF0000.toInt())
                 peer.node.localImage(image)
                 val type = ClipImages.type(image)!!
-                waitFor("image on the clipboard") { main { clipboard.primaryClipDescription?.hasMimeType(type) } == true }
+                waitFor("image on the clipboard") {
+                    main { clipboard.primaryClipDescription?.let { it.hasMimeType(type) && it.mimeTypeCount == 1 } } == true
+                }
                 val uri = main { clipboard.primaryClip!!.getItemAt(0).uri }
                 assertEquals(type, context.contentResolver.getType(uri))
                 assertArrayEquals(image, context.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
             }
             SystemClock.sleep(300)
-            assertEquals("no echo", 2, peer.images.size)
+            assertEquals("no echo", 3, peer.images.size)
 
             main { ClipboardSync.enabled = false }
             waitFor("off") { peer.node.connected().isEmpty() }
             main { clipboard.setPrimaryClip(ClipData.newPlainText("", "aus")) }
             SystemClock.sleep(300)
-            assertEquals("hin 29", peer.texts.last())
+            assertEquals("nur Text", peer.texts.last())
             assertNull("no message after switching off", main { ClipboardSync.pairingResult })
         } finally {
             main {

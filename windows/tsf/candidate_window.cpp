@@ -8,6 +8,8 @@
 namespace mk::win {
 namespace {
 
+constexpr UINT_PTR kNoticeTimer = 1;
+constexpr UINT kNoticeMs = 1000;
 constexpr wchar_t kClassName[] = L"more_keyboard.candidate";
 constexpr DWORD kCornerPreference = 33;  // DWMWA_WINDOW_CORNER_PREFERENCE
 constexpr DWORD kCornerRound = 2;        // DWMWCP_ROUND
@@ -171,6 +173,7 @@ void CandidateWindow::show(const CandidateViewModel& model, const RECT& caret) {
   dpi_ = dpiForCaret(caret);
   dark_ = readDarkTheme();
   if (!ensureWindow()) return;
+  KillTimer(hwnd_, kNoticeTimer);
   const COLORREF border = makeTheme(dark_).border;
   DwmSetWindowAttribute(hwnd_, kBorderColor, &border, sizeof(border));
   relayout();
@@ -178,6 +181,14 @@ void CandidateWindow::show(const CandidateViewModel& model, const RECT& caret) {
   ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
   InvalidateRect(hwnd_, nullptr, FALSE);
   visible_ = true;
+}
+
+void CandidateWindow::showNotice(const std::wstring& text, const RECT& caret) {
+  CandidateViewModel model;
+  model.items.push_back(text);
+  model.notice = true;
+  show(model, caret);
+  if (hwnd_ != nullptr) SetTimer(hwnd_, kNoticeTimer, kNoticeMs, nullptr);
 }
 
 void CandidateWindow::update(const CandidateViewModel& model) {
@@ -197,7 +208,10 @@ void CandidateWindow::moveTo(const RECT& caret) {
 }
 
 void CandidateWindow::hide() {
-  if (hwnd_ != nullptr) ShowWindow(hwnd_, SW_HIDE);
+  if (hwnd_ != nullptr) {
+    KillTimer(hwnd_, kNoticeTimer);
+    ShowWindow(hwnd_, SW_HIDE);
+  }
   visible_ = false;
 }
 
@@ -239,7 +253,12 @@ LRESULT CandidateWindow::handle(UINT msg, WPARAM wParam, LPARAM lParam) {
       }
       break;
     }
+    case WM_TIMER:
+      if (wParam != kNoticeTimer) break;
+      if (model_.notice) hide();
+      return 0;
     case WM_LBUTTONUP: {
+      if (model_.notice) return 0;
       POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
       if (hitSettings(layout_, pt)) {
         if (settings_) settings_();
@@ -250,6 +269,7 @@ LRESULT CandidateWindow::handle(UINT msg, WPARAM wParam, LPARAM lParam) {
       return 0;
     }
     case WM_RBUTTONUP: {
+      if (model_.notice) return 0;
       POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
       if (hitSettings(layout_, pt)) return 0;
       const int index = hitTest(layout_, pt);

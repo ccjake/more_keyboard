@@ -31,6 +31,8 @@ class CandidateWindow {
   void setCanPinCallback(CanRemoveCallback callback);
   void setSettingsCallback(std::function<void()> callback);
   void show(const CandidateViewModel& model, const RECT& caret);
+  // Says something for a moment; the next show() or hide() ends it.
+  void showNotice(const std::wstring& text, const RECT& caret);
   void update(const CandidateViewModel& model);
   void moveTo(const RECT& caret);
   void hide();
