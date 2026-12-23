@@ -54,6 +54,12 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         fun clipboardText(): String? = null
         fun onPasteClipboardPieces(text: String) {}
         fun onClipPiecesClosed() {}
+        /** The microphone button is held: speech goes to the editor until [onVoiceStop]. */
+        fun onVoiceStart() {}
+        /** [cancel]: it was only tapped. */
+        fun onVoiceStop(cancel: Boolean) {}
+        /** A key goes down, before anything it does. */
+        fun onAnyKey() {}
     }
 
     var listener: Listener? = null
@@ -66,6 +72,11 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     private val emojiButton = TextView(context)
     private val undoButton = ImageView(context)
     private var undoOffered = false
+    private val voiceButton = ImageView(context)
+    private val voiceStatusView = TextView(context)
+    private var voiceOffered = false
+    private var voiceStatus: String? = null  // not null while listening
+    private var voiceDownAt = 0L
     private val clipExpandButton = TextView(context)
     private val removeAsk = TextView(context)
     private val removePin = TextView(context)
@@ -344,7 +355,64 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         if (confirmIndex < 0) showCandidateRow()
     }
 
+    /** The microphone button, right in the bar. */
+    fun setVoiceOffered(offered: Boolean) {
+        if (voiceOffered == offered) return
+        voiceOffered = offered
+        showVoice()
+    }
+
+    /** What the voice input is doing, in place of the candidates; null when it is over. */
+    fun setVoiceStatus(status: String?) {
+        if (voiceStatus == status) return
+        voiceStatus = status
+        showCandidateRow()
+        styleVoice()
+    }
+
+    private fun showVoice() {
+        val status = voiceStatus
+        voiceButton.visibility = if ((voiceOffered && page != Page.Clip) || status != null) VISIBLE else GONE
+        voiceStatusView.visibility = if (status != null) VISIBLE else GONE
+        if (status == null) return
+        voiceStatusView.text = status
+        voiceStatusView.contentDescription = status
+        for (view in candidateViews) view.visibility = GONE
+        settingsButton.visibility = GONE
+        emojiButton.visibility = GONE
+        undoButton.visibility = GONE
+        clipExpandButton.visibility = GONE
+    }
+
+    private fun styleVoice() {
+        val theme = Theme.of(night)
+        val on = voiceStatus != null
+        voiceButton.setColorFilter(if (on) theme.onAccent else theme.text)
+        voiceButton.background = if (on) theme.round(theme.accent, dp(8).toFloat()) else null
+        voiceStatusView.setTextColor(theme.secondary)
+    }
+
+    private fun onVoiceTouch(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                haptics.tick()
+                voiceDownAt = event.eventTime
+                listener?.onVoiceStart()
+            }
+            MotionEvent.ACTION_UP -> {
+                listener?.onVoiceStop(cancel = event.eventTime - voiceDownAt < VOICE_TAP_MS)
+            }
+            MotionEvent.ACTION_CANCEL -> listener?.onVoiceStop(cancel = false)
+        }
+        return true
+    }
+
     private fun showCandidateRow() {
+        showCandidateViews()
+        showVoice()
+    }
+
+    private fun showCandidateViews() {
         if (page == Page.Clip) {
             for (view in candidateViews) view.visibility = GONE
             settingsButton.visibility = GONE
@@ -467,6 +535,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         styleSettingsButton()
         styleEmojiButton()
         styleClipExpandButton()
+        styleVoice()
         styleRemoveConfirm()
         matchSystemButtons()
         requestLayout()
@@ -517,6 +586,29 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
         clipExpandButton.setOnClickListener { openClipPage() }
         candidateBar.addView(
             clipExpandButton,
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
+        )
+        voiceButton.scaleType = ImageView.ScaleType.CENTER
+        voiceButton.setImageResource(R.drawable.ic_mic)
+        voiceButton.contentDescription = context.getString(R.string.key_voice)
+        voiceButton.isClickable = true
+        voiceButton.isFocusable = true
+        voiceButton.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        voiceButton.visibility = GONE
+        voiceButton.setOnTouchListener { _, event -> onVoiceTouch(event) }
+        // Only a screen reader clicks: it cannot hold, so the second click ends it.
+        voiceButton.setOnClickListener {
+            if (voiceStatus == null) listener?.onVoiceStart() else listener?.onVoiceStop(cancel = false)
+        }
+        val voiceParams = LinearLayout.LayoutParams(dp(56), LayoutParams.MATCH_PARENT)
+        voiceParams.setMargins(dp(2), dp(3), dp(4), dp(3))
+        candidateBar.addView(voiceButton, voiceParams)
+        voiceStatusView.gravity = Gravity.CENTER_VERTICAL
+        voiceStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        voiceStatusView.setPadding(dp(12), 0, dp(12), 0)
+        voiceStatusView.visibility = GONE
+        candidateRow.addView(
+            voiceStatusView,
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT),
         )
         settingsButton.gravity = Gravity.CENTER
@@ -1484,6 +1576,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
 
     /** With two thumbs the next key often goes down before this one is released. */
     internal fun onKeyDown(key: KeyView) {
+        listener?.onAnyKey()
         haptics.tick()
         val before = touched
         touched = key
@@ -2076,6 +2169,7 @@ internal class KeyboardView(context: Context) : LinearLayout(context) {
     }
 
     private companion object {
+        const val VOICE_TAP_MS = 250L
         const val RESIZE_BAR_DP = 28
         const val CURSOR_STEP_X_DP = 12
         const val CURSOR_STEP_Y_DP = 24

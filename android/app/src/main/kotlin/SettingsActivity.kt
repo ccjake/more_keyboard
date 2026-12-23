@@ -1,10 +1,14 @@
 package io.github.ccjake.morekeyboard
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
@@ -35,6 +39,9 @@ class SettingsActivity : Activity() {
     private var numberRowSwitch: Switch? = null
     private var phraseEntry: LinearLayout? = null
     private var phraseList: LinearLayout? = null
+    private var voiceEntry: LinearLayout? = null
+    private var voiceModelRow: LinearLayout? = null
+    private var voicePermissionRow: LinearLayout? = null
     private var langZh: CheckBox? = null
     private var langDe: CheckBox? = null
     private var langEn: CheckBox? = null
@@ -63,6 +70,7 @@ class SettingsActivity : Activity() {
             PAGE_LANGUAGES -> buildLanguagePage(root)
             PAGE_LAYOUT -> buildLayoutPage(root)
             PAGE_PHRASES -> buildPhrasePage(root)
+            PAGE_VOICE -> buildVoicePage(root)
             else -> buildMainPage(root)
         }
         val scroll = ScrollView(this)
@@ -111,7 +119,9 @@ class SettingsActivity : Activity() {
         }
         val phrases = ui.row(getString(R.string.settings_phrases), null) { open(PAGE_PHRASES) }
         phraseEntry = phrases
-        ui.addRows(typing, languages, phrases, punct)
+        val voice = ui.row(getString(R.string.settings_voice), null) { open(PAGE_VOICE) }
+        voiceEntry = voice
+        ui.addRows(typing, languages, phrases, voice, punct)
         root.addView(typing)
 
         root.addView(ui.section(getString(R.string.settings_group)))
@@ -252,6 +262,92 @@ class SettingsActivity : Activity() {
         if (words.pin(phrase.key)) return true
         Toast.makeText(this, R.string.phrase_too_many, Toast.LENGTH_LONG).show()
         return false
+    }
+
+    private fun buildVoicePage(root: LinearLayout) {
+        title = getString(R.string.settings_voice)
+        root.addView(ui.section(getString(R.string.settings_voice_note)))
+        val card = ui.card()
+        val model = ui.row(getString(R.string.voice_model), null) { tapVoiceModel() }
+        voiceModelRow = model
+        val permission = ui.row(getString(R.string.voice_permission), null) { askForMicrophone() }
+        voicePermissionRow = permission
+        ui.addRows(card, model, permission)
+        root.addView(card)
+        root.addView(ui.section(getString(R.string.settings_voice_credit)))
+    }
+
+    private fun microphoneAllowed() =
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun askForMicrophone() {
+        if (!microphoneAllowed()) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MICROPHONE)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, results)
+        refreshVoice()
+        if (requestCode != REQUEST_MICROPHONE || results.isEmpty() || microphoneAllowed()) return
+        // Refused for good: the system does not ask again, only its settings help.
+        if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)),
+            )
+        }
+    }
+
+    private fun tapVoiceModel() {
+        fun ask(message: String, action: Int, run: () -> Unit) {
+            AlertDialog.Builder(this)
+                .setMessage(message)
+                .setPositiveButton(action) { _, _ -> run() }
+                .setNegativeButton(R.string.sync_cancel, null)
+                .show()
+        }
+        when (VoiceModel.state(this)) {
+            VoiceModel.State.Missing -> ask(
+                getString(R.string.voice_model_ask, VoiceModel.downloadMegabytes),
+                R.string.voice_model_download,
+            ) {
+                VoiceModel.download(this)
+                askForMicrophone()
+            }
+            VoiceModel.State.Ready -> ask(
+                getString(R.string.voice_model_delete_ask),
+                R.string.voice_model_delete,
+            ) { VoiceModel.delete(this) }
+            else -> ask(getString(R.string.voice_model_stop_ask), R.string.voice_model_stop) { VoiceModel.cancel() }
+        }
+    }
+
+    private fun refreshVoice() {
+        val shown = when (val state = VoiceModel.state(this)) {
+            VoiceModel.State.Missing -> getString(R.string.voice_model_missing)
+            VoiceModel.State.Ready -> getString(R.string.voice_model_ready)
+            VoiceModel.State.Unpacking -> getString(R.string.voice_model_unpacking)
+            is VoiceModel.State.Downloading -> getString(R.string.voice_model_downloading, state.percent)
+        }
+        voiceEntry?.let { ui.setValue(it, shown) }
+        voiceModelRow?.let { ui.setValue(it, shown) }
+        voicePermissionRow?.let {
+            val text = if (microphoneAllowed()) R.string.voice_permission_on else R.string.voice_permission_off
+            ui.setValue(it, getString(text))
+        }
+    }
+
+    private fun onVoiceModelChange(failure: VoiceModel.Failure?) {
+        refreshVoice()
+        val message = when (failure) {
+            VoiceModel.Failure.NoSpace -> R.string.voice_model_no_space
+            VoiceModel.Failure.Download -> R.string.voice_model_failed
+            VoiceModel.Failure.Cancelled, null -> return
+        }
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    override fun onPause() {
+        VoiceModel.onChange = null
+        super.onPause()
     }
 
     private fun vibrationRow(): LinearLayout {
@@ -498,6 +594,7 @@ class SettingsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        VoiceModel.onChange = ::onVoiceModelChange
         refreshFromPrefs()
     }
 
@@ -513,6 +610,7 @@ class SettingsActivity : Activity() {
             ui.setValue(entry, if (count == 0) null else getString(R.string.phrase_count, count))
         }
         refreshPhrases()
+        refreshVoice()
         refreshLanguageBoxes()
         if (::heightLabel.isInitialized) {
             val text = getString(R.string.settings_key_height_value, heightPercent)
@@ -612,6 +710,8 @@ class SettingsActivity : Activity() {
         const val PAGE_LANGUAGES = "languages"
         const val PAGE_LAYOUT = "layout"
         const val PAGE_PHRASES = "phrases"
+        const val PAGE_VOICE = "voice"
+        private const val REQUEST_MICROPHONE = 1
         private const val ID_QWERTY = 1
         private const val ID_QWERTZ = 2
     }

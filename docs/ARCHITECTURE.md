@@ -101,7 +101,17 @@ Windows 和安卓输入法：界面简洁，中文、德语和英语不切换就
 - 从其他设备同步来的图片在候选栏显示为「[复制的图片]」，点击粘贴（空格不会粘贴）。输入框声明能接收图片时用 `commitContent` 直接交给应用，否则执行应用自己的「粘贴」；如果应用只贴进了图片地址，就删掉地址并提示。
 - 设置里可选只用英语标点和候选语言，最下面显示版本号。
 - 选德语词或英语词后自动加空格，紧接着打标点会和这个空格互换位置。
-- 输入内容不写日志，也不保存。权限只有震动、网络访问和网络状态（安卓 13 及更早还有组播），网络用于剪贴板同步和用户点击的检查更新；还有「安装应用」请求权限，只在用户确认更新时交给系统安装器。
+- 输入内容不写日志，也不保存。权限只有震动、网络访问、网络状态（安卓 13 及更早还有组播）和麦克风（只在按住话筒时使用），网络用于剪贴板同步、用户点击的检查更新和下载语音模型；还有「安装应用」请求权限，只在用户确认更新时交给系统安装器。
+
+### 语音输入（安卓）
+
+- 按住候选栏右边的话筒说话，文字边说边出现在输入框里（作为组词文字），松开结束。话筒在没有组词时显示；密码框和数字类输入框没有。识别时按别的键就立即结束，已出现的文字保留。读屏软件不能按住，点一下开始，再点一下结束。
+- 模型是 X-ASR-zh-en 的 480 毫秒流式版（int8，中文和英语，带标点），用 sherpa-onnx 在手机上识别。录音只在内存里，不上传、不保存，识别的文字不写日志，也不学习。
+- 模型不在安装包里。用户在设置的「语音输入」页下载（134 MB，解压后 170 MB），来源是 sherpa-onnx 的 GitHub Release，核对大小和 SHA-256 后解压到应用私有的 `files/voice`。安卓不提供 bzip2，解压程序在 `BZip2Input.kt`。
+- 按下话筒才加载模型，加载时已经在录音，不会漏掉开头；3 分钟不用就释放。模拟器上加载约 2.3 秒，占内存约 280 MB，松手后约 0.4 秒出最终结果。真手机上还没测。
+- 在电脑上用 100 句 AISHELL-1 测试录音测过，字错误率：480 毫秒版 3.59%，960 毫秒版 3.38%。选 480 毫秒版是因为出字更快。结尾要补一段静音，否则最后几个字出不来。
+- 识别库自带的 cpuinfo 有个缺陷：某个核心没有列在 `/proc/cpuinfo` 里（例如被系统关掉），而系统仍给出它的二级缓存时，加载就会崩溃，整个键盘进程跟着退出。`SpeechEngine.processorsReadable` 在加载前检查这种情况。arm64 模拟环境正好会遇到：它只列出 2 个核心，换成列全 4 个后，arm64 库在模拟器上能正常识别。
+- 识别库只打包 arm64；发布版在 x86_64 模拟器上没有语音输入。测试 `KeyboardTest#voiceInput` 需要先下载模型，并把模型压缩包里的 `test_wavs` 复制到 `files/voice-test`，否则跳过。
 
 构建需要 Android SDK 36.1、NDK 30.0.16248370、CMake 3.22 或更新和 Ninja：在 `android/` 里运行 `./gradlew assembleDebug`。`./gradlew connectedDebugAndroidTest` 会在连接的设备上打字，并把本输入法设为当前输入法。模拟器带有实体键盘时，要先打开“显示屏幕键盘”（`adb shell settings put secure show_ime_with_hard_keyboard 1`）。
 
@@ -166,6 +176,8 @@ Windows 和安卓输入法：界面简洁，中文、德语和英语不切换就
 整个项目使用 GPL-3.0（见根目录 `LICENSE`）。
 
 `data/dict/` 是正式词库，由 `tools/build_dicts.py` 从固定版本的来源生成，来源和许可证见 `data/dict/README.md`。中文词库来自雾凇拼音（rime-ice，GPL-3.0）的 `8105` 和 `base`，词频和 rime-pinyin-simp（Apache 2.0）混合，约 56 万词。中文语言模型来自 fcitx5 的 libime（LGPL-2.1-or-later），由 `tools/build_lm.py` 生成。德语和英语词库使用 CC BY-SA 4.0（可以和 GPL-3.0 一起分发），只适用于词库。英语词频来自 FrequencyWords，拼写来自 SCOWL 的 Hunspell 词典。`data/extra/` 是手工补充的词和大小写标注。
+
+语音识别（安卓）：模型 [X-ASR-zh-en](https://huggingface.co/GilgameshWind/X-ASR-zh-en) 和识别库 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 都是 Apache-2.0，sherpa-onnx 包含的 ONNX Runtime 是 MIT。识别库在第一次构建时下载并核对 SHA-256（`android/app/build.gradle.kts`），不放进仓库。
 
 `data/sample/` 是手写的小样例，只用于测试。引入第三方引擎或词库前，要核对其上游许可证并记录在仓库里。
 

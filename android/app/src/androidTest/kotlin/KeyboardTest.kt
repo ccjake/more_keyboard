@@ -26,6 +26,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -1457,6 +1458,125 @@ class KeyboardTest {
         waitFor("button again") { key("撤销删除") != null }
         focus(second)
         waitFor("button gone in the next field") { key("撤销删除") == null }
+    }
+
+    /** Plays a recording as fast as somebody speaks. */
+    private class Recording(wav: File) : VoiceInput.Samples {
+        private val data = wav.readBytes()
+        private var at = 44
+        override fun read(into: ShortArray): Int {
+            SystemClock.sleep(into.size * 1000L / VoiceInput.RATE)
+            for (i in into.indices) {
+                into[i] = if (at + 1 >= data.size) 0 else {
+                    ((data[at].toInt() and 0xFF) or (data[at + 1].toInt() shl 8)).toShort()
+                }
+                at += 2
+            }
+            return into.size
+        }
+        override fun close() = Unit
+    }
+
+    private fun allowMicrophone() =
+        shell("pm grant ${instrumentation.targetContext.packageName} android.permission.RECORD_AUDIO")
+
+    /**
+     * Needs the model and the recordings of its archive: download the model in the settings, and copy
+     * test_wavs to files/voice-test. Skipped without them.
+     */
+    @Test
+    fun voiceInput() {
+        val context = instrumentation.targetContext
+        val wav = File(context.filesDir, "voice-test/1.wav")
+        assumeTrue(VoiceModel.installed(context) && wav.exists())
+        allowMicrophone()
+        VoiceInput.microphone = { Recording(wav) }
+        try {
+            for (round in 0..1) {
+                set("前")
+                SystemClock.sleep(300)
+                val button = find("语音输入")
+                val down = SystemClock.uptimeMillis()
+                touch(down, MotionEvent.ACTION_DOWN, button)
+                waitFor("listening") { candidate("正在听，松开结束") != null }
+                Log.i("KeyboardTest", "listening after ${SystemClock.uptimeMillis() - down} ms")
+                waitFor("words while speaking") { text(first).startsWith("前这是第一种") }
+                Log.i("KeyboardTest", "first words after ${SystemClock.uptimeMillis() - down} ms")
+                if (round == 0) screenshot("voice")
+                SystemClock.sleep(maxOf(0, 5300 - (SystemClock.uptimeMillis() - down)))
+                val up = SystemClock.uptimeMillis()
+                touch(down, MotionEvent.ACTION_UP, button)
+                waitFor("end") { key("设置") != null }
+                Log.i("KeyboardTest", "done ${SystemClock.uptimeMillis() - up} ms after the release")
+                val said = text(first)
+                Log.i("KeyboardTest", "recognised $said")
+                assertTrue(said, said.startsWith("前这是第一种，第二种叫") && said.endsWith("什么意思啊"))
+            }
+            // A key ends it at once, and typing goes on behind the words.
+            set("")
+            SystemClock.sleep(300)
+            val button = find("语音输入")
+            val n = find("n")
+            val down = SystemClock.uptimeMillis()
+            touch(down, MotionEvent.ACTION_DOWN, button)
+            waitFor("words") { text(first).isNotEmpty() }
+            touch(down, MotionEvent.ACTION_UP, button)
+            tap(n)
+            val typed = text(first)
+            assertTrue(typed, typed.length > 1 && typed.endsWith("n"))
+            SystemClock.sleep(1500)
+            expect(typed)
+        } finally {
+            VoiceInput.microphone = VoiceInput::openMicrophone
+        }
+    }
+
+    /** The system gives silence to apps that it takes to be in the background. */
+    @Test
+    fun microphoneWorksInTheKeyboard() {
+        val context = instrumentation.targetContext
+        assumeTrue(VoiceModel.installed(context))
+        allowMicrophone()
+        val audio = context.getSystemService(android.media.AudioManager::class.java)
+        val button = find("语音输入")
+        val down = SystemClock.uptimeMillis()
+        touch(down, MotionEvent.ACTION_DOWN, button)
+        try {
+            waitFor("recording") { audio.activeRecordingConfigurations.isNotEmpty() }
+            SystemClock.sleep(500)
+            assertTrue(audio.activeRecordingConfigurations.none { it.isClientSilenced })
+        } finally {
+            touch(down, MotionEvent.ACTION_UP, button)
+        }
+        waitFor("recording ends") { audio.activeRecordingConfigurations.isEmpty() }
+    }
+
+    @Test
+    fun voiceButtonOnlyWhereItIsOfUse() {
+        waitFor("voice button at first") { key("语音输入") != null }
+        type("ni")
+        waitFor("candidates") { candidate("你") != null }
+        assertEquals(null, key("语音输入"))
+        tap("删除"); tap("删除")
+        waitFor("voice button") { key("语音输入") != null }
+        useField(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        waitFor("no voice button") { key("语音输入") == null }
+    }
+
+    @Test
+    fun voiceButtonLeadsToTheModel() {
+        assumeTrue(!VoiceModel.installed(instrumentation.targetContext))
+        tap("语音输入", hold = 400)
+        waitFor("voice page") {
+            var open = false
+            instrumentation.runOnMainSync {
+                val page = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    .filterIsInstance<SettingsActivity>().firstOrNull()
+                open = page?.title == "语音输入"
+                page?.finish()
+            }
+            open
+        }
     }
 
     @Test

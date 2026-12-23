@@ -1,8 +1,10 @@
 package io.github.ccjake.morekeyboard
 
+import android.Manifest
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
 import android.inputmethodservice.InputMethodService
@@ -19,7 +21,7 @@ import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 
-class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
+class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceInput.Listener {
     private var session: TypingSession? = null
     private var keyboard: KeyboardView? = null
     private var direct = false
@@ -36,6 +38,8 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     private var clipOfferShown = false
     private var clipOfferDone: String? = null
     private var inputViewShown = false
+    private val voice by lazy { VoiceInput(this, this) }
+    private var voiceOn = false  // what is recognised so far is the composing text of the editor
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
         onPrimaryClipChanged()
@@ -52,6 +56,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onDestroy() {
+        endVoice()
         stopClipboardWatch()
         clearClipOffer()
         clipOfferDone = null
@@ -367,8 +372,16 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onOpenSettings() {
+        openSettings(SettingsActivity.PAGE_MAIN)
+    }
+
+    private fun openSettings(page: String) {
         requestHideSelf(0)
-        startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        startActivity(
+            Intent(this, SettingsActivity::class.java)
+                .putExtra(SettingsActivity.EXTRA_PAGE, page)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
     }
 
     override fun clipboardText(): String? = if (offerVisible() && clipOfferImage == null) clipOffer else null
@@ -384,6 +397,63 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onClipPiecesClosed() {
         refreshCandidates()
+    }
+
+    override fun onVoiceStart() {
+        if (direct) return
+        endVoice()  // the last words may still be on their way: the new ones matter more
+        val allowed = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!allowed || !VoiceModel.installed(this)) {
+            openSettings(SettingsActivity.PAGE_VOICE)
+            return
+        }
+        forgetDeleted()
+        dismissOfferIfShown()
+        finishCompositionLikeEnter()
+        voiceOn = true
+        keyboard?.setVoiceStatus(getString(R.string.voice_loading))
+        voice.start()
+    }
+
+    override fun onVoiceReady() {
+        if (voiceOn) keyboard?.setVoiceStatus(getString(R.string.voice_listening))
+    }
+
+    override fun onVoiceStop(cancel: Boolean) {
+        if (!voiceOn) return
+        if (cancel) {
+            currentInputConnection?.setComposingText("", 1)
+            endVoice()
+            Toast.makeText(this, R.string.voice_hold, Toast.LENGTH_SHORT).show()
+            return
+        }
+        voice.stop()
+        keyboard?.setVoiceStatus(getString(R.string.voice_finishing))
+    }
+
+    override fun onVoiceText(text: String, done: Boolean) {
+        if (!voiceOn) return
+        val shown = VoiceInput.tidy(text, KeyboardPrefs.englishPunct(this))
+        currentInputConnection?.setComposingText(shown, 1)
+        if (done) endVoice()
+    }
+
+    override fun onVoiceFailed(microphone: Boolean) {
+        if (!voiceOn) return
+        endVoice()
+        val message = if (microphone) R.string.voice_no_microphone else R.string.voice_no_model
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    /** Typing goes on after what was recognised up to now. */
+    override fun onAnyKey() = endVoice()
+
+    private fun endVoice() {
+        if (!voiceOn) return
+        voiceOn = false
+        voice.cancel()
+        currentInputConnection?.finishComposingText()
+        keyboard?.setVoiceStatus(null)
     }
 
     private fun applySessionResult(commit: String?, codePoint: Int) {
@@ -574,6 +644,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun abandonComposition() {
+        endVoice()
         val ic = currentInputConnection
         if (composingActive || lastComposing.isNotEmpty()) {
             ic?.finishComposingText()
@@ -586,6 +657,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     private fun refreshCandidates() {
         val current = session
+        keyboard?.setVoiceOffered(!direct && current?.isComposing() != true)
         if (!direct && current != null && current.isComposing()) {
             clipOfferShown = false
             val texts = current.candidates

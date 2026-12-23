@@ -1,5 +1,20 @@
+import java.net.URI
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
+}
+
+// Speech recognition (Apache-2.0). Not on Maven, so it is fetched once and checked.
+val sherpa = file("libs/sherpa-onnx-2.0.4.aar")
+if (!sherpa.exists()) {
+    val url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/" +
+        "sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
+    val bytes = URI(url).toURL().openStream().use { it.readBytes() }
+    val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    check(hash == "0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087") { "sherpa-onnx: wrong hash" }
+    sherpa.parentFile.mkdirs()
+    sherpa.writeBytes(bytes)
 }
 
 android {
@@ -57,7 +72,15 @@ android {
     lint { abortOnError = true }
 }
 
+// 30 MB for emulators only: there the released app has no voice input.
+androidComponents {
+    onVariants(selector().withBuildType("release")) {
+        it.packaging.jniLibs.excludes.add("**/x86_64/libsherpa-onnx-jni.so")
+    }
+}
+
 dependencies {
+    implementation(files(sherpa))
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }
