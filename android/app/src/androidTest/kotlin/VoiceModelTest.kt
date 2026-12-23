@@ -1,14 +1,18 @@
 package io.github.ccjake.morekeyboard
 
+import android.os.SystemClock
 import android.util.Base64
+import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -71,6 +75,67 @@ class VoiceModelTest {
         cpuinfo.writeText("processor\t: 0\nCPU part\t: 0xd0b\n")
         assertFalse(SpeechEngine.processorsReadable(cpuinfo, folder))
         assertTrue(SpeechEngine.processorsReadable())
+    }
+
+    @Test
+    fun cutsLongRecordingsWhereTheyAreQuiet() {
+        val rate = VoiceInput.RATE
+        assertEquals(listOf(0 until 100), WholeRecognizer.pieces(FloatArray(100)))
+        val samples = FloatArray(rate * 50) { if (it % 2 == 0) 0.1f else -0.1f }
+        samples.fill(0f, rate * 15, rate * 15 + rate / 2)
+        val parts = WholeRecognizer.pieces(samples)
+        assertEquals(0, parts.first().first)
+        assertEquals(samples.size - 1, parts.last().last)
+        for ((a, b) in parts.zipWithNext()) assertEquals(a.last + 1, b.first)
+        assertTrue(parts.all { it.last - it.first < rate * 20 })
+        assertTrue(parts[1].first in rate * 15..rate * 15 + rate / 2)
+    }
+
+    @Test
+    fun wordsOfTheUserAsTokens() {
+        val hints = VoiceHints(
+            listOf("<blk>", "▁小", "▁明", "▁毛", "▁the", "▁K", "u", "ber", "ne", "te", "s", "▁to", "b", "e", "r", "▁"),
+        )
+        assertEquals("▁小 ▁明", hints.split("小明"))
+        assertEquals("▁小 ▁K u ber ne te s ▁明", hints.split("小Kubernetes 明"))
+        assertNull(hints.split("小强"))
+        assertNull(hints.split("小/明"))
+        assertNull(hints.split("Grüße"))
+        // Phrases first and stronger; learned words only in Chinese.
+        assertEquals(
+            "▁小 ▁明 :2.0/▁K u ber ne te s :2.0/▁明 ▁毛 :1.5",
+            hints.encode(listOf("小明", "Kubernetes", "明", "小/毛", "小强"), listOf("明毛", "小明", "毛", "the")),
+        )
+        assertEquals("", hints.encode(emptyList(), emptyList()))
+    }
+
+    /** Needs the model and 1.wav of its archive; see docs/ARCHITECTURE.md. */
+    @Test
+    fun hearsShortAndLongRecordings() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val wav = File(context.filesDir, "voice-test/1.wav")
+        assumeTrue(VoiceModel.WHOLE.installed(context) && wav.exists())
+        val bytes = wav.readBytes()
+        val samples = FloatArray((bytes.size - 44) / 2) {
+            ((bytes[45 + 2 * it].toInt() shl 8) or (bytes[44 + 2 * it].toInt() and 255)) / 32768f
+        }
+        val recognizer = WholeRecognizer.load(VoiceModel.WHOLE.folder(context))!!
+        try {
+            for (n in listOf(0, 1, 100, 1600, 7999, 8000)) recognizer.recognise(samples.copyOf(n), emptyList(), emptyList())
+            val start = SystemClock.uptimeMillis()
+            val text = recognizer.recognise(samples, emptyList(), emptyList())
+            Log.i("VoiceModelTest", "${samples.size / VoiceInput.RATE} s in ${SystemClock.uptimeMillis() - start} ms: $text")
+            assertTrue(text, text.startsWith("这是第一种") && "always" in text)
+            val words = List(3000) { "${(0x4e00 + it % 90).toChar()}${(0x5b00 + it % 97).toChar()}" }
+            val hinted = recognizer.recognise(samples, listOf("小明", "Kubernetes"), words)
+            assertTrue(hinted, hinted.startsWith("这是第一种") && "always" in hinted)
+            val minutes = FloatArray(samples.size * 18) { samples[it % samples.size] }
+            val long = recognizer.recognise(minutes, listOf("小明"), emptyList())
+            assertTrue(long, long.split("什么意思").size > 14)
+            assertEquals("", recognizer.recognise(samples, emptyList(), emptyList()) { true })
+        } finally {
+            recognizer.release()
+        }
     }
 
     @Test

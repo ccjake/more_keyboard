@@ -1488,7 +1488,7 @@ class KeyboardTest {
     fun voiceInput() {
         val context = instrumentation.targetContext
         val wav = File(context.filesDir, "voice-test/1.wav")
-        assumeTrue(VoiceModel.installed(context) && wav.exists())
+        assumeTrue(VoiceModel.LIVE.installed(context) && wav.exists())
         allowMicrophone()
         VoiceInput.microphone = { Recording(wav) }
         try {
@@ -1510,7 +1510,9 @@ class KeyboardTest {
                 Log.i("KeyboardTest", "done ${SystemClock.uptimeMillis() - up} ms after the release")
                 val said = text(first)
                 Log.i("KeyboardTest", "recognised $said")
-                assertTrue(said, said.startsWith("前这是第一种，第二种叫") && said.endsWith("什么意思啊"))
+                assertTrue(said, said.startsWith("前这是第一种，第二种叫") && said.trimEnd('？').endsWith("什么意思啊"))
+                // Only the model that hears all of it again notices the question.
+                assertEquals(said, VoiceModel.WHOLE.installed(context) && VoiceInput.canHearAgain(context), said.endsWith("？"))
             }
             // A key ends it at once, and typing goes on behind the words.
             set("")
@@ -1535,7 +1537,7 @@ class KeyboardTest {
     @Test
     fun microphoneWorksInTheKeyboard() {
         val context = instrumentation.targetContext
-        assumeTrue(VoiceModel.installed(context))
+        assumeTrue(VoiceModel.LIVE.installed(context))
         allowMicrophone()
         val audio = context.getSystemService(android.media.AudioManager::class.java)
         val button = find("语音输入")
@@ -1565,7 +1567,7 @@ class KeyboardTest {
 
     @Test
     fun voiceButtonLeadsToTheModel() {
-        assumeTrue(!VoiceModel.installed(instrumentation.targetContext))
+        assumeTrue(!VoiceModel.LIVE.installed(instrumentation.targetContext))
         tap("语音输入", hold = 400)
         waitFor("voice page") {
             var open = false

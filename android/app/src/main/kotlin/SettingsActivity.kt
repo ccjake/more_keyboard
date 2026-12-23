@@ -41,6 +41,7 @@ class SettingsActivity : Activity() {
     private var phraseList: LinearLayout? = null
     private var voiceEntry: LinearLayout? = null
     private var voiceModelRow: LinearLayout? = null
+    private var voiceAgainRow: LinearLayout? = null
     private var voicePermissionRow: LinearLayout? = null
     private var langZh: CheckBox? = null
     private var langDe: CheckBox? = null
@@ -268,11 +269,21 @@ class SettingsActivity : Activity() {
         title = getString(R.string.settings_voice)
         root.addView(ui.section(getString(R.string.settings_voice_note)))
         val card = ui.card()
-        val model = ui.row(getString(R.string.voice_model), null) { tapVoiceModel() }
+        val model = ui.row(getString(R.string.voice_model), null) {
+            tapVoiceModel(VoiceModel.LIVE, R.string.voice_model_ask)
+        }
         voiceModelRow = model
+        val again = ui.row(getString(R.string.voice_again), null) {
+            if (VoiceModel.WHOLE.state(this) == VoiceModel.State.Missing && !VoiceInput.canHearAgain(this)) {
+                Toast.makeText(this, R.string.voice_again_no_memory, Toast.LENGTH_LONG).show()
+            } else {
+                tapVoiceModel(VoiceModel.WHOLE, R.string.voice_again_ask)
+            }
+        }
+        voiceAgainRow = again
         val permission = ui.row(getString(R.string.voice_permission), null) { askForMicrophone() }
         voicePermissionRow = permission
-        ui.addRows(card, model, permission)
+        ui.addRows(card, model, again, permission)
         root.addView(card)
         root.addView(ui.section(getString(R.string.settings_voice_credit)))
     }
@@ -296,7 +307,7 @@ class SettingsActivity : Activity() {
         }
     }
 
-    private fun tapVoiceModel() {
+    private fun tapVoiceModel(model: VoiceModel, question: Int) {
         fun ask(message: String, action: Int, run: () -> Unit) {
             AlertDialog.Builder(this)
                 .setMessage(message)
@@ -304,31 +315,32 @@ class SettingsActivity : Activity() {
                 .setNegativeButton(R.string.sync_cancel, null)
                 .show()
         }
-        when (VoiceModel.state(this)) {
+        when (model.state(this)) {
             VoiceModel.State.Missing -> ask(
-                getString(R.string.voice_model_ask, VoiceModel.downloadMegabytes),
+                getString(question, model.downloadMegabytes),
                 R.string.voice_model_download,
             ) {
-                VoiceModel.download(this)
+                model.download(this)
                 askForMicrophone()
             }
             VoiceModel.State.Ready -> ask(
                 getString(R.string.voice_model_delete_ask),
                 R.string.voice_model_delete,
-            ) { VoiceModel.delete(this) }
-            else -> ask(getString(R.string.voice_model_stop_ask), R.string.voice_model_stop) { VoiceModel.cancel() }
+            ) { model.delete(this) }
+            else -> ask(getString(R.string.voice_model_stop_ask), R.string.voice_model_stop) { model.cancel() }
         }
     }
 
     private fun refreshVoice() {
-        val shown = when (val state = VoiceModel.state(this)) {
+        fun shown(model: VoiceModel) = when (val state = model.state(this)) {
             VoiceModel.State.Missing -> getString(R.string.voice_model_missing)
             VoiceModel.State.Ready -> getString(R.string.voice_model_ready)
             VoiceModel.State.Unpacking -> getString(R.string.voice_model_unpacking)
             is VoiceModel.State.Downloading -> getString(R.string.voice_model_downloading, state.percent)
         }
-        voiceEntry?.let { ui.setValue(it, shown) }
-        voiceModelRow?.let { ui.setValue(it, shown) }
+        voiceEntry?.let { ui.setValue(it, shown(VoiceModel.LIVE)) }
+        voiceModelRow?.let { ui.setValue(it, shown(VoiceModel.LIVE)) }
+        voiceAgainRow?.let { ui.setValue(it, shown(VoiceModel.WHOLE)) }
         voicePermissionRow?.let {
             val text = if (microphoneAllowed()) R.string.voice_permission_on else R.string.voice_permission_off
             ui.setValue(it, getString(text))

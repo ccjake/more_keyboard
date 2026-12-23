@@ -403,7 +403,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
         if (direct) return
         endVoice()  // the last words may still be on their way: the new ones matter more
         val allowed = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (!allowed || !VoiceModel.installed(this)) {
+        if (!allowed || !VoiceModel.LIVE.installed(this)) {
             openSettings(SettingsActivity.PAGE_VOICE)
             return
         }
