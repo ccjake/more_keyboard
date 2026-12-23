@@ -3,6 +3,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include "discovery.h"
 #include "mk/sync.h"
@@ -44,6 +45,18 @@ bool usable(const std::wstring& id, std::uint32_t address, std::uint16_t port = 
 std::string nameOf(const std::wstring& name) {
   FoundDevice d;
   return Discovery::parse(kId, name, kHome, 5000, d) ? d.name : "(refused)";
+}
+
+int threadsNow() {
+  HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  THREADENTRY32 entry{};
+  entry.dwSize = sizeof(entry);
+  int n = 0;
+  for (BOOL ok = Thread32First(all, &entry); ok; ok = Thread32Next(all, &entry)) {
+    if (entry.th32OwnerProcessID == GetCurrentProcessId()) ++n;
+  }
+  CloseHandle(all);
+  return n;
 }
 
 // Two devices with random ids and neutral names find each other. By hand only:
@@ -114,6 +127,14 @@ void network() {
     for (const auto& f : atA) if (f.id == idB && f.port == 40003 && f.name == "test b2") return true;
     return false;
   }, 15000), "found again with the new port");
+  for (int i = 0; i < 20; ++i) {  // mk_server searches again every minute, for weeks
+    a.refresh();
+    Sleep(700);
+  }
+  Sleep(1000);
+  const int threads = threadsNow();
+  std::cout << "  threads after 20 searches: " << threads << "\n";
+  check(threads < 100, "searching again leaves no threads behind");
   timed("stop", [&] { a.stop(); });
   timed("stop", [&] { b.stop(); });
   WSACleanup();

@@ -76,6 +76,8 @@ class PipeSource : public CandidateSource {
   ~PipeSource() override;
   std::vector<Candidate> query(std::string_view input, std::size_t limit, Lang last) override;
   std::vector<Candidate> query(std::string_view input, std::size_t limit, const Context& context) override;
+  // Whether the last query got an answer in time: if not, asking again later may help.
+  bool answered() const;
   void learn(const std::vector<WordKey>& keys);
   bool remove(const WordKey& key);
   bool pin(const WordKey& key);

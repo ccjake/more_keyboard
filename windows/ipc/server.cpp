@@ -17,7 +17,7 @@
 namespace mk::win {
 namespace {
 
-constexpr DWORD kMaxClients = 64;
+constexpr DWORD kMaxClients = 250;  // every program that is typed in keeps one; Windows allows 254 pipes
 constexpr DWORD kMaxInstances = kMaxClients + 1;
 constexpr ULONG_PTR kIoKey = 0;
 constexpr ULONG_PTR kStopKey = 1;

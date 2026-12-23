@@ -15,6 +15,8 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+constexpr std::chrono::milliseconds kReconnectAfter{100};
+
 constexpr DWORD kClientPipeAccess = FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES |
                                     FILE_WRITE_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE;
 
@@ -92,6 +94,7 @@ struct PipeSource::Impl {
   HANDLE pipe = INVALID_HANDLE_VALUE;
   HANDLE event = nullptr;
   Clock::time_point retryAfter{};
+  bool answered = true;
   std::mutex mu;
 
   Impl(std::wstring pipeName, std::uint32_t timeout)
@@ -117,7 +120,7 @@ struct PipeSource::Impl {
   bool connect(Clock::time_point deadline) {
     if (Clock::now() < retryAfter) return false;
     if (!event) {
-      retryAfter = Clock::now() + std::chrono::milliseconds(500);
+      retryAfter = Clock::now() + kReconnectAfter;
       return false;
     }
 
@@ -129,7 +132,7 @@ struct PipeSource::Impl {
         DWORD mode = PIPE_READMODE_MESSAGE;
         if (!SetNamedPipeHandleState(h, &mode, nullptr, nullptr) || !sameLogonSession(h)) {
           CloseHandle(h);
-          retryAfter = Clock::now() + std::chrono::milliseconds(500);
+          retryAfter = Clock::now() + kReconnectAfter;
           return false;
         }
         pipe = h;
@@ -138,12 +141,12 @@ struct PipeSource::Impl {
 
       const DWORD err = GetLastError();
       if (err != ERROR_PIPE_BUSY) {
-        retryAfter = Clock::now() + std::chrono::milliseconds(500);
+        retryAfter = Clock::now() + kReconnectAfter;
         return false;
       }
       const DWORD waitMs = remainingMs(deadline);
       if (waitMs == 0 || !WaitNamedPipeW(name.c_str(), waitMs)) {
-        retryAfter = Clock::now() + std::chrono::milliseconds(500);
+        retryAfter = Clock::now() + kReconnectAfter;
         return false;
       }
     }
@@ -239,6 +242,7 @@ std::vector<Candidate> PipeSource::query(std::string_view input, std::size_t lim
   try {
     if (!impl_) return {};
     std::lock_guard<std::mutex> lock(impl_->mu);
+    impl_->answered = false;
     const auto deadline = Clock::now() + std::chrono::milliseconds(impl_->timeoutMs);
     Request req;
     req.last = context.last;
@@ -260,7 +264,10 @@ std::vector<Candidate> PipeSource::query(std::string_view input, std::size_t lim
         if (!impl_->connect(deadline)) return {};
       }
       std::vector<Candidate> result;
-      if (impl_->transactQuery(encoded, result, deadline)) return result;
+      if (impl_->transactQuery(encoded, result, deadline)) {
+        impl_->answered = true;
+        return result;
+      }
       impl_->closePipe();
       if (attempt == 0 && remainingMs(deadline) > 0) continue;
       return {};
@@ -270,6 +277,12 @@ std::vector<Candidate> PipeSource::query(std::string_view input, std::size_t lim
     if (impl_) impl_->closePipe();
     return {};
   }
+}
+
+bool PipeSource::answered() const {
+  if (!impl_) return false;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  return impl_->answered;
 }
 
 void PipeSource::learn(const std::vector<WordKey>& keys) {

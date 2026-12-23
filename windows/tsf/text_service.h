@@ -169,6 +169,9 @@ class TextService final : public ITfTextInputProcessorEx,
                              HRESULT* sessionHr);
   void updateCandidateUi(ITfContext* context);
   void hideCandidateUi();
+  // The server did not answer in time: the candidates come later without another key.
+  void retryLater();
+  void retryCandidates();
   void refreshModel();
   void maybeRestartServer();
   RECT compositionCaret(ITfContext* context);
@@ -213,6 +216,7 @@ class TextService final : public ITfTextInputProcessorEx,
 
   PipeSource source_;
   Session session_;
+  int retries_ = 0;  // since the last key
   Prefs prefs_{};
   bool prefsFetched_ = false;
   ULONGLONG prefsFetchedAt_ = 0;

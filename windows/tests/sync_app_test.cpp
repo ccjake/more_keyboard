@@ -248,6 +248,7 @@ int main(int argc, char** argv) {
       pump(app);
       check(!shown(p) && shown(s), "escape closes only this window");
       i.words = nullptr;
+      store.flush();
       DeleteFileW((folder + L"\\words").c_str());
     }
 

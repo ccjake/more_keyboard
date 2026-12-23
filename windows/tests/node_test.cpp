@@ -595,6 +595,7 @@ void words(mk::sync::Crypto& c) {
   b.node->wordsChanged();
   check(waitFor([&] { return !hasWord(*a.words, "躺平") && a.words->removed(tangping); }), "removal reaches a");
   {
+    a.words->flush();
     WordStore again(file(L"wa.words"), a.id(), c);
     check(again.removed(tangping), "kept in the file");
     const std::string raw = content(file(L"wa.words"));
@@ -611,6 +612,12 @@ void words(mk::sync::Crypto& c) {
   check(!hasWord(*b.words, "Privatwort"), "switched off: nothing goes out");
   a.node->syncWords(true);
   check(waitFor([&] { return hasWord(*b.words, "Privatwort"); }), "switched on again");
+  {  // what was learned last is written when the store goes away
+    const mk::WordKey last{mk::Lang::German, "zuletzt", "Zuletzt"};
+    { WordStore w(file(L"we.words"), std::string(32, 'e'), c); check(w.learn({last}) && hasWord(w, "Zuletzt"), "counts at once"); }
+    WordStore again(file(L"we.words"), std::string(32, 'e'), c);
+    check(hasWord(again, "Zuletzt"), "written at the end");
+  }
   // A damaged file starts empty and is kept aside.
   a.node->stop();
   b.node->stop();
@@ -772,7 +779,7 @@ int main() {
   } else std::cout << "SKIPPED clipboard tests: no window station of its own\n";
   WSACleanup();
   for (const wchar_t* name : {L"a", L"b", L"d", L"e", L"f", L"g", L"h", L"sub\\devices", L"wa", L"wb", L"wa.words",
-                              L"wb.words", L"wc.words", L"wc.words.damaged", L"wa.words.tmp", L"wb.words.tmp",
+                              L"wb.words", L"wc.words", L"wc.words.damaged", L"wa.words.tmp", L"wb.words.tmp", L"we.words",
                               L"ia", L"ib", L"ia.words", L"ib.words", L"ia.words.tmp", L"ib.words.tmp"}) {
     DeleteFileW(file(name).c_str());
   }

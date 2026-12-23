@@ -120,6 +120,20 @@ void keepDamaged(const std::wstring& path) {
 WordStore::WordStore(std::wstring path, std::string selfId, mk::sync::Crypto& crypto)
     : path_(std::move(path)), selfId_(std::move(selfId)), crypto_(crypto), words_(selfId_) {
   (void)crypto_;
+  load();
+  saver_ = std::thread([this] { saveLoop(); });
+}
+
+WordStore::~WordStore() {
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    stop_ = true;
+  }
+  saveCv_.notify_all();
+  if (saver_.joinable()) saver_.join();
+}
+
+void WordStore::load() {
   try {
     Bytes raw;
     const FileState state = readFile(path_, raw);
@@ -162,11 +176,40 @@ std::uint64_t WordStore::nowMs() const {
   return static_cast<std::uint64_t>(ms);
 }
 
-bool WordStore::saveLocked() const {
+void WordStore::saveLocked() {
+  ++changes_;
+  saveCv_.notify_all();
+}
+
+void WordStore::flush() {
+  std::unique_lock<std::mutex> lock(mu_);
+  const std::uint64_t want = changes_;
+  saveCv_.wait(lock, [&] { return saved_ >= want; });
+}
+
+void WordStore::saveLoop() {
+  std::unique_lock<std::mutex> lock(mu_);
+  for (;;) {
+    saveCv_.wait(lock, [this] { return stop_ || saved_ != changes_; });
+    if (saved_ == changes_) return;
+    const std::uint64_t now = changes_;
+    try {
+      const UserWords words = words_;
+      lock.unlock();
+      writeFile(words);
+    } catch (...) {  // no memory: the next change tries again
+    }
+    if (!lock.owns_lock()) lock.lock();
+    saved_ = now;
+    saveCv_.notify_all();
+  }
+}
+
+bool WordStore::writeFile(const UserWords& words) const {
   Bytes plain;
   Bytes blob;
   try {
-    plain = words_.save();
+    plain = words.save();
     if (plain.empty()) return false;
     if (!protect(plain, blob)) {
       wipeBytes(plain);
@@ -308,7 +351,7 @@ std::optional<Bytes> WordStore::pending(const std::string& peer) const {
 WordStore::Received WordStore::receive(const std::string& peer, const Bytes& message) {
   Received out;
   try {
-    std::lock_guard<std::mutex> lock(mu_);
+    std::unique_lock<std::mutex> lock(mu_);
     UserWords next = words_;
     const UserWords::Receive got = next.receive(peer, message);
     out.valid = got.valid;
@@ -318,6 +361,8 @@ WordStore::Received WordStore::receive(const std::string& peer, const Bytes& mes
     words_ = std::move(next);
     saveLocked();
     if (got.changed) applyToEnginesLocked();
+    lock.unlock();
+    flush();  // the reply tells the other device that it need not send this again
     return out;
   } catch (...) {
     return {};

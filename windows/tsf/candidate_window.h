@@ -30,10 +30,13 @@ class CandidateWindow {
   void setPinCallback(IndexCallback callback);
   void setCanPinCallback(CanRemoveCallback callback);
   void setSettingsCallback(std::function<void()> callback);
+  void setRetryCallback(std::function<void()> callback);
   void show(const CandidateViewModel& model, const RECT& caret);
   // Says something for a moment; the next show() or hide() ends it.
   void showNotice(const std::wstring& text, const RECT& caret);
   void update(const CandidateViewModel& model);
+  // Calls the retry callback once after `ms`; hide() takes it back.
+  void retryIn(UINT ms);
   void moveTo(const RECT& caret);
   void hide();
   bool visible() const { return visible_; }
@@ -69,6 +72,7 @@ class CandidateWindow {
   IndexCallback pin_;
   CanRemoveCallback canPin_;
   std::function<void()> settings_;
+  std::function<void()> retry_;
 };
 
 }  // namespace mk::win

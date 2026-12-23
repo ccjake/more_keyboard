@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -24,6 +25,9 @@ constexpr wchar_t kServiceType[] = L"_more-keyboard._tcp.local";
 constexpr wchar_t kServiceSuffix[] = L"._more-keyboard._tcp.local";
 constexpr int kMaxResolves = 32;
 constexpr std::chrono::seconds kWait{3};  // the system may never answer
+constexpr std::chrono::seconds kResolveTime{20};
+constexpr std::chrono::milliseconds kCallbackEnd{100};
+constexpr std::chrono::milliseconds kCleanEvery{200};
 
 bool dnsPendingOrOk(DWORD status) {
   return status == ERROR_SUCCESS || status == static_cast<DWORD>(DNS_REQUEST_PENDING);
@@ -206,6 +210,12 @@ struct Cookie {
   DNS_SERVICE_CANCEL resolveCancel{};
   DNS_SERVICE_BROWSE_REQUEST browseReq{};
   DNS_SERVICE_CANCEL browseCancel{};
+  // Of a resolve, guarded by State::mu:
+  bool resolve = false;
+  bool issued = false;     // DnsServiceResolve has returned, resolveCancel is valid
+  bool cancelled = false;
+  bool done = false;       // its callback has been called
+  std::chrono::steady_clock::time_point since{};  // started, then done
 };
 
 struct State {
@@ -234,6 +244,7 @@ struct State {
   std::shared_ptr<Cookie> browseCookie;
 
   int resolves = 0;
+  std::condition_variable cleanCv;  // for cleanResolves
   std::vector<std::shared_ptr<Cookie>> liveCookies;
 
   void keep(const std::shared_ptr<Cookie>& cookie) { liveCookies.push_back(cookie); }
@@ -247,6 +258,50 @@ struct State {
     }
   }
 };
+
+// Windows keeps some threads for every resolve, also after its answer, until it is
+// cancelled, and cancelling inside the callback does not free them. Without this
+// mk_server had hundreds of threads after half an hour. Runs until stop() and its last resolve.
+void cleanResolves(const std::shared_ptr<State>& state) {
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point stopped{};
+  std::unique_lock<std::mutex> lock(state->mu);
+  for (;;) {
+    const auto now = Clock::now();
+    if (!state->active && stopped == Clock::time_point{}) stopped = now;
+    std::vector<std::shared_ptr<Cookie>> cancel;
+    bool left = false;
+    for (auto it = state->liveCookies.begin(); it != state->liveCookies.end();) {
+      const std::shared_ptr<Cookie> cookie = *it;
+      if (!cookie->resolve) {
+        ++it;
+        continue;
+      }
+      const bool over = cookie->issued && cookie->done && now - cookie->since >= kCallbackEnd;
+      const bool late = cookie->issued && !cookie->done && (!state->active || now - cookie->since >= kResolveTime);
+      if ((over || late) && !cookie->cancelled) {
+        cookie->cancelled = true;
+        cancel.push_back(cookie);
+      }
+      if (over) {
+        it = state->liveCookies.erase(it);
+      } else {
+        left = true;
+        ++it;
+      }
+    }
+    if (!cancel.empty()) {
+      lock.unlock();
+      for (const auto& cookie : cancel) DnsServiceResolveCancel(&cookie->resolveCancel);
+      cancel.clear();
+      lock.lock();
+      continue;
+    }
+    if (!state->active && (!left || now - stopped > kWait)) return;
+    if (left || !state->active) state->cleanCv.wait_for(lock, kCleanEvery);
+    else state->cleanCv.wait(lock);
+  }
+}
 
 void deliverFound(const std::shared_ptr<State>& state, const FoundDevice& device) {
   std::lock_guard<std::recursive_mutex> call(state->callMu);
@@ -280,24 +335,19 @@ void handleResolved(const std::shared_ptr<State>& state, PDNS_SERVICE_INSTANCE i
 
 void WINAPI resolveComplete(DWORD status, PVOID context, PDNS_SERVICE_INSTANCE instance) {
   auto* cookie = static_cast<Cookie*>(context);
-  std::shared_ptr<State> state;
   try {
-    if (cookie != nullptr) state = cookie->state;
-    if (state) {
+    if (cookie != nullptr && cookie->state) {
+      const std::shared_ptr<State> state = cookie->state;
       if (status == ERROR_SUCCESS) handleResolved(state, instance);
       std::lock_guard<std::mutex> lock(state->mu);
-      if (state->resolves > 0) --state->resolves;
-      state->drop(cookie);
-    }
-  } catch (...) {
-    if (state) {
-      try {
-        std::lock_guard<std::mutex> lock(state->mu);
+      if (!cookie->done) {
+        cookie->done = true;
+        cookie->since = std::chrono::steady_clock::now();
         if (state->resolves > 0) --state->resolves;
-        state->drop(cookie);
-      } catch (...) {
+        state->cleanCv.notify_all();
       }
     }
+  } catch (...) {
   }
   freeInstance(instance);
 }
@@ -318,12 +368,17 @@ void startResolve(const std::shared_ptr<State>& state, const std::wstring& insta
     cookie->resolveReq.pResolveCompletionCallback = resolveComplete;
     cookie->resolveReq.pQueryContext = cookie.get();
     cookie->resolveCancel.reserved = nullptr;
+    cookie->resolve = true;
+    cookie->since = std::chrono::steady_clock::now();
     ++state->resolves;
     state->keep(cookie);
   }
   const DNS_STATUS st = DnsServiceResolve(&cookie->resolveReq, &cookie->resolveCancel);
-  if (!dnsPendingOrOk(st)) {
-    std::lock_guard<std::mutex> lock(state->mu);
+  std::lock_guard<std::mutex> lock(state->mu);
+  if (dnsPendingOrOk(st)) {
+    cookie->issued = true;
+    state->cleanCv.notify_all();
+  } else {
     if (state->resolves > 0) --state->resolves;
     state->drop(cookie.get());
   }
@@ -511,10 +566,18 @@ bool Discovery::start(const std::string& id, const std::string& name, std::uint1
       state->keep(regCookie);
     }
 
+    std::thread([state] {
+      try {
+        cleanResolves(state);
+      } catch (...) {
+      }
+    }).detach();  // ends by itself after stop()
+
     const DWORD rst = DnsServiceRegister(&state->registerReq, &state->registerCancel);
     if (!dnsPendingOrOk(rst)) {
       std::lock_guard<std::mutex> lock(state->mu);
       state->active = false;
+      state->cleanCv.notify_all();
       state->registerPending = false;
       state->drop(regCookie.get());
       freeInstance(state->registered);
@@ -544,6 +607,7 @@ void Discovery::stop() {
     {
       std::lock_guard<std::mutex> lock(state->mu);
       state->active = false;
+      state->cleanCv.notify_all();
     }
     cancelBrowse(state);
     bool inside = false;  // called from `found`: must not wait for the system

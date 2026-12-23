@@ -529,7 +529,7 @@ void silentServer() {
   {
     PipeSource client(name, 200);
     auto t0 = Clock::now();
-    check(client.query("nihao", 9, Lang::None).empty(), "silent server gives nothing");
+    check(client.query("nihao", 9, Lang::None).empty() && !client.answered(), "silent server gives nothing");
     const double ms = msSince(t0);
     check(ms < 1500, "time limit holds, ms: " + std::to_string(ms));
     Bytes late = encodeResponse({{"spät", Lang::German, 5, 1.0}});

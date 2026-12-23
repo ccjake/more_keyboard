@@ -487,6 +487,7 @@ struct Program {
 };
 
 std::atomic<bool> g_english{false};
+std::atomic<int> g_stallMs{0};  // the server is busy that long, once
 
 void expect(const Document& d, const std::wstring& want, const std::string& name) {
   check(d.field.text == want, name + ": got \"" + utf8(d.field.text) + "\", want \"" + utf8(want) + "\"");
@@ -507,6 +508,24 @@ void setFlag(IUnknown* object, REFGUID id, TfClientId client, LONG value) {
     }
     m->Release();
   }
+}
+
+std::wstring firstCandidate(Program& p) {
+  std::wstring text;
+  ITfUIElementMgr* manager = nullptr;
+  ITfUIElement* element = nullptr;
+  ITfCandidateListUIElement* list = nullptr;
+  p.threads->QueryInterface(IID_ITfUIElementMgr, reinterpret_cast<void**>(&manager));
+  if (manager && SUCCEEDED(manager->GetUIElement(p.ui.id, &element)) && element) {
+    element->QueryInterface(IID_ITfCandidateListUIElement, reinterpret_cast<void**>(&list));
+    BSTR first = nullptr;
+    if (list && SUCCEEDED(list->GetString(0, &first)) && first) text = first;
+    SysFreeString(first);
+  }
+  if (list) list->Release();
+  if (element) element->Release();
+  if (manager) manager->Release();
+  return text;
 }
 
 void run(Program& p) {
@@ -831,6 +850,22 @@ void run(Program& p) {
   g_english = false;
   Sleep(1200);
   p.clear(a);
+
+  // A server that is busy for a moment: the candidates come without another key.
+  Sleep(1100);  // the next key asks for the settings, which is where the server waits
+  g_stallMs = 700;
+  p.type(a, "nihao");
+  check(firstCandidate(p) == L"nihao", "only the letters while the server is busy");
+  const ULONGLONG begin = GetTickCount64();
+  while (firstCandidate(p) != L"你好" && GetTickCount64() - begin < 5000) {
+    pump();
+    Sleep(10);
+  }
+  check(firstCandidate(p) == L"你好", "candidates come by themselves");
+  p.key(a, VK_SPACE);
+  a.field.runWaiting();
+  expect(a, L"你好", "and can be taken");
+  p.clear(a);
 }
 
 }  // namespace
@@ -846,6 +881,7 @@ int wmain(int argc, wchar_t** argv) {
   engine.loadPinyin(zh);
   engine.loadGerman(de);
   mk::win::PipeServer server(engine, mk::win::defaultPipeName(), {}, {}, [] {
+    Sleep(static_cast<DWORD>(g_stallMs.exchange(0)));
     mk::win::Prefs prefs;
     prefs.englishPunct = g_english.load();
     return prefs;

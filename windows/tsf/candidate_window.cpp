@@ -10,6 +10,7 @@ namespace {
 
 constexpr UINT_PTR kNoticeTimer = 1;
 constexpr UINT kNoticeMs = 1000;
+constexpr UINT_PTR kRetryTimer = 2;
 constexpr wchar_t kClassName[] = L"more_keyboard.candidate";
 constexpr DWORD kCornerPreference = 33;  // DWMWA_WINDOW_CORNER_PREFERENCE
 constexpr DWORD kCornerRound = 2;        // DWMWCP_ROUND
@@ -89,6 +90,8 @@ void CandidateWindow::setPinCallback(IndexCallback callback) { pin_ = std::move(
 void CandidateWindow::setCanPinCallback(CanRemoveCallback callback) { canPin_ = std::move(callback); }
 
 void CandidateWindow::setSettingsCallback(std::function<void()> callback) { settings_ = std::move(callback); }
+
+void CandidateWindow::setRetryCallback(std::function<void()> callback) { retry_ = std::move(callback); }
 
 void CandidateWindow::selectAt(std::size_t index) {
   if (index >= model_.items.size()) return;
@@ -199,6 +202,10 @@ void CandidateWindow::update(const CandidateViewModel& model) {
   InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void CandidateWindow::retryIn(UINT ms) {
+  if (ensureWindow()) SetTimer(hwnd_, kRetryTimer, ms, nullptr);
+}
+
 void CandidateWindow::moveTo(const RECT& caret) {
   caret_ = caret;
   if (!visible_ || hwnd_ == nullptr) return;
@@ -210,6 +217,7 @@ void CandidateWindow::moveTo(const RECT& caret) {
 void CandidateWindow::hide() {
   if (hwnd_ != nullptr) {
     KillTimer(hwnd_, kNoticeTimer);
+    KillTimer(hwnd_, kRetryTimer);
     ShowWindow(hwnd_, SW_HIDE);
   }
   visible_ = false;
@@ -254,6 +262,11 @@ LRESULT CandidateWindow::handle(UINT msg, WPARAM wParam, LPARAM lParam) {
       break;
     }
     case WM_TIMER:
+      if (wParam == kRetryTimer) {
+        KillTimer(hwnd_, kRetryTimer);
+        if (retry_) retry_();
+        return 0;
+      }
       if (wParam != kNoticeTimer) break;
       if (model_.notice) hide();
       return 0;

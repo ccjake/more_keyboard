@@ -5,19 +5,27 @@
 #include "mk/sync.h"
 #include "mk/user_words.h"
 
+#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace mk::win {
 
 using Bytes = mk::sync::Bytes;
 
-class WordStore {  // thread-safe
+// Thread-safe. Changes count at once; the file is written right after, on a thread of its own,
+// because a slow disk must not hold up the thread that answers the queries.
+class WordStore {
  public:
   WordStore(std::wstring path, std::string selfId, mk::sync::Crypto& crypto);
+  ~WordStore();  // writes what is left
+  WordStore(const WordStore&) = delete;
+  WordStore& operator=(const WordStore&) = delete;
+  void flush();  // waits until everything so far is written
   bool learn(const std::vector<WordKey>& keys);
   bool remove(const WordKey& key);
   bool addPhrase(const WordKey& key);  // see UserWords::addPhrase; remove takes it away
@@ -37,7 +45,10 @@ class WordStore {  // thread-safe
 
  private:
   bool change(const std::function<bool(UserWords&)>& apply);
-  bool saveLocked() const;
+  void load();
+  void saveLocked();  // hands the words to the thread
+  void saveLoop();
+  bool writeFile(const UserWords& words) const;
   void applyToEnginesLocked() const;
   std::uint64_t nowMs() const;
 
@@ -48,6 +59,11 @@ class WordStore {  // thread-safe
   UserWords words_;
   std::vector<Engine*> engines_;
   std::function<void()> listener_;
+  std::condition_variable saveCv_;
+  std::uint64_t changes_ = 0;  // guarded by mu_, as the next two
+  std::uint64_t saved_ = 0;
+  bool stop_ = false;
+  std::thread saver_;  // last: it uses the others
 };
 
 }  // namespace mk::win

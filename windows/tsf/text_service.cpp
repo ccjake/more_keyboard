@@ -399,6 +399,12 @@ TextService::TextService() : session_(source_) {
     } catch (...) {
     }
   });
+  window_.setRetryCallback([this] {
+    try {
+      retryCandidates();
+    } catch (...) {
+    }
+  });
   window_.setSettingsCallback([this] {
     try {
       openSettings();
@@ -1008,6 +1014,7 @@ void TextService::handleMappedKey(ITfContext* context, const MappedKey& key) {
     composingMayLearn_ = contextMayLearn(context, &before);
     session_.setBefore(before);
   }
+  retries_ = 0;
   const KeyResult result = session_.onKey(key.key, key.ch);
   if (!result.handled) return;
   applySessionResult(context, result);
@@ -1454,6 +1461,30 @@ void TextService::updateCandidateUi(ITfContext* context) {
   if (!appDrawsUi_) window_.show(model_, compositionCaret(context));
   else window_.hide();
   if (ui != nullptr) ui->Release();
+  retryLater();
+}
+
+void TextService::retryLater() {
+  constexpr int kMaxRetries = 40;  // about 20 seconds, enough for a server that starts
+  if (source_.answered() || retries_ >= kMaxRetries) return;
+  window_.retryIn(retries_ == 0 ? 100 : retries_ == 1 ? 200 : 500);
+}
+
+void TextService::retryCandidates() {
+  if (!active_ || !session_.composing() || uiContext_ == nullptr || source_.answered()) return;
+  AddRef();
+  ITfContext* context = uiContext_;
+  context->AddRef();
+  ++retries_;
+  session_.requery();
+  if (source_.answered()) {
+    updateCandidateUi(context);
+  } else {
+    maybeRestartServer();
+    retryLater();
+  }
+  context->Release();
+  Release();
 }
 
 void TextService::hideCandidateUi() {
