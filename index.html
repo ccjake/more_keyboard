@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多元输入法</title>
+<meta name="description" content="Windows 和安卓输入法：中文、德语、英语不切换就能混输，还有剪贴板同步、修饰键和离线语音输入。">
+<meta property="og:type" content="website">
+<meta property="og:title" content="多元输入法">
+<meta property="og:description" content="Windows 和安卓输入法：中文、德语、英语不切换就能混输，还有剪贴板同步、修饰键和离线语音输入。">
+<meta property="og:url" content="https://ccjake.github.io/multi_keyboard/">
+<meta property="og:image" content="https://ccjake.github.io/multi_keyboard/images/icon.png">
+<link rel="canonical" href="https://ccjake.github.io/multi_keyboard/">
+<link rel="alternate" hreflang="zh-CN" href="https://ccjake.github.io/multi_keyboard/">
+<link rel="alternate" hreflang="en" href="https://ccjake.github.io/multi_keyboard/en/">
+<link rel="icon" type="image/png" href="images/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="band top"><div class="in">
+<nav>
+<a class="name" href="./"><img src="images/icon.png" width="36" height="36" alt="">多元输入法</a>
+<a class="part" href="#features">功能</a>
+<a class="part" href="#install">安装</a>
+<a href="https://github.com/ccjake/multi_keyboard">GitHub</a>
+<a href="en/" lang="en" hreflang="en">English</a>
+</nav>
+<div class="hero">
+<div>
+<h1><span class="phrase">中文、德语、英语，</span><span class="phrase">不切换就能混输</span></h1>
+<p class="lead">多元输入法（multi_keyboard）是 Windows 和安卓上的开源输入法。电脑和手机之间还能直接同步剪贴板。</p>
+<div class="buttons"><a class="button" href="https://github.com/ccjake/multi_keyboard/releases/latest">下载最新版</a><a class="button second" href="#install">怎么安装</a></div>
+<p class="small">Windows 64 位 · 安卓 8.0 起，64 位 · GPL-3.0 开源</p>
+</div>
+<img src="images/keys.svg" width="640" height="560" alt="">
+</div>
+</div></header>
+<main>
+<section class="band" id="features"><div class="in two">
+<div>
+<p class="where">Windows 和安卓</p>
+<h2>在中文键盘上直接打德语</h2>
+<p class="lead">每次按键同时查询所有打开的语言，结果合并成一个候选列表。没有“当前语言”，也就不用切换。</p>
+<dl class="types">
+<div><dt>backerei</dt><dd lang="de">Bäckerei</dd></div>
+<div><dt>schon / schoen</dt><dd lang="de">schön</dd></div>
+<div><dt>zm</dt><dd lang="zh-CN">怎么</dd></div>
+<div><dt>nihoa</dt><dd lang="zh-CN">你好</dd></div>
+</dl>
+<ul>
+<li>变音字母不用特意打，名词的大写自动补上。</li>
+<li>候选跟着上下文走：光标前是德语时德语词靠前，是中文时中文靠前。</li>
+<li>默认打开中文和德语，英语可以在设置的「候选语言」里勾选。</li>
+</ul>
+</div>
+<div class="shot"><picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="images/mixed.png">
+<img src="images/mixed.gif" width="480" height="557" loading="lazy" alt="连续输入 womenjintianqu、backerei、mai、brotchen，得到“我们今天去Bäckerei 买Brötchen”">
+</picture></div>
+</div></section>
+<section class="band sync" id="sync"><div class="in">
+<p class="where">Windows 和安卓</p>
+<h2>电脑上复制，手机上粘贴</h2>
+<p class="lead">反过来也一样。同一 Wi-Fi 下，设备组里的 Windows 和安卓设备互相同步复制的文字和图片。</p>
+<div class="shot"><picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="images/sync.png">
+<img src="images/sync.gif" width="980" height="570" loading="lazy" alt="在 Windows 上复制取件码，手机的候选栏里出现它，点一下粘贴；再在手机上复制网址，在 Windows 上粘贴">
+</picture></div>
+<div class="cols">
+<div><h3>不经过服务器</h3><p>只在局域网里直接传送，全程加密。标记为敏感的内容（例如密码管理器复制的）不会发送。</p></div>
+<div><h3>支持多台设备</h3><p>新设备和组里任意一台核对一次 6 位数字，就能和全组同步，最多 33 台。</p></div>
+<div><h3>点一下就粘贴</h3><p>收到的内容出现在手机的候选栏里，点 ▾ 还可以只挑其中几个字或词。</p></div>
+<div><h3>断线会补发</h3><p>设备重新连上时，会收到最近一次复制的内容。图片最大 10 MB。</p></div>
+</div>
+</div></section>
+<section class="band mod" id="modifier"><div class="in two flip">
+<div>
+<p class="where">安卓</p>
+<h2>按住 ⌘，键盘多出一层快捷操作</h2>
+<p class="lead">不用再长按文字、拖动光标。</p>
+<ul class="keys">
+<li><kbd>⌘</kbd><span>按住后手指滑出按键，光标跟着上下左右移动</span></li>
+<li><kbd>L</kbd><span>再滑动，选中文字</span></li>
+<li><kbd>J</kbd><span>复制</span></li>
+<li><kbd>K</kbd><span>粘贴，按住 ⌘ 可以连续粘贴</span></li>
+<li><kbd>P</kbd><span>全选</span></li>
+</ul>
+<p>每个字母的功能都可以在设置里改，还能设为剪切、撤销、重做或一个表情。</p>
+</div>
+<div class="shot"><picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="images/modifier.png">
+<img src="images/modifier.gif" width="480" height="557" loading="lazy" alt="按住修饰键滑动来移动光标、选中文字，再复制、连续粘贴三次、全选">
+</picture></div>
+</div></section>
+<section class="band voice" id="voice"><div class="in two">
+<div>
+<p class="where">安卓</p>
+<h2>按住空格说话，没有网络也能用</h2>
+<p class="lead">识别全部在手机上进行，录音不上传也不保存。演示是在飞行模式下录的。</p>
+<ul>
+<li>边说边出字，支持中文、英语和中英混说，暂不支持德语。</li>
+<li>松手后用更准的模型再听一遍，优先选用你的自造词和学过的词。需要 6 GB 内存。</li>
+<li>自动补上漏掉的逗号、句号和问号。</li>
+<li>语音模型要先在设置的「语音输入」里联网下载一次，共 335 MB；内存不到 6 GB 的手机是 199 MB。之后不再需要网络。</li>
+</ul>
+</div>
+<div class="shot"><picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="images/voice.png">
+<img src="images/voice.gif" width="480" height="557" loading="lazy" alt="飞行模式下按住空格说话，文字边说边出现，松开后补上问号">
+</picture></div>
+</div></section>
+<section class="band" id="install"><div class="in">
+<h2>安装</h2>
+<p class="lead">安装包都在 <a href="https://github.com/ccjake/multi_keyboard/releases/latest">GitHub Releases</a> 里。</p>
+<div class="steps">
+<div><h3>Windows</h3><ol>
+<li>运行 <code>setup.exe</code> 结尾的安装包，在 Windows 的提示里选“是”。</li>
+<li>在“设置 &gt; 时间和语言 &gt; 语言和区域”里，打开中文或德语的“语言选项”，在“键盘”里添加“多元输入法”。</li>
+</ol><p class="note">安装程序没有代码签名，Windows 可能提示“未知发布者”。目前不能在 32 位程序里使用。</p></div>
+<div><h3>安卓</h3><ol>
+<li>安装 <code>.apk</code> 结尾的安装包。</li>
+<li>打开应用，按提示启用并选择“多元输入法”。</li>
+</ol></div>
+<div><h3>打开剪贴板同步</h3><ol>
+<li>在两台设备上都打开「剪贴板同步」：Windows 点候选栏右边的 ⚙，安卓在设置的「设备组」里。</li>
+<li>在一台设备上选「允许加入」，在另一台上选中它并添加，核对两边的 6 位数字。</li>
+</ol></div>
+</div>
+</div></section>
+<section class="band more"><div class="in">
+<h2>还有这些</h2>
+<div class="cols">
+<div><h3>学习和自造词</h3><p>选过的词会靠前，也可以把候选“放到首位”，或者给常用的文字设一个匹配码，例如 <code>dz1</code>。这些词会在设备组里同步。</p></div>
+<div><h3>隐私</h3><p>输入内容不写日志。只有剪贴板同步、点击“检查更新”和下载语音模型时才使用网络。</p></div>
+<div><h3>外观</h3><p>跟随系统的浅色和深色。安卓上可以调键盘高度、按键震动、数字行和 QWERTY / QWERTZ 布局。</p></div>
+</div>
+</div></section>
+</main>
+<footer class="band"><div class="in">
+<h2>致谢</h2>
+<p>词库和语言模型来自 <a href="https://github.com/iDvel/rime-ice">rime-ice</a>、<a href="https://github.com/rime/rime-pinyin-simp">rime-pinyin-simp</a>、<a href="https://github.com/fcitx/libime">libime</a>、<a href="https://github.com/hermitdave/FrequencyWords">FrequencyWords</a>、<a href="https://github.com/enz/german-wordlist">german-wordlist</a>、<a href="http://wordlist.aspell.net/">SCOWL</a>、<a href="https://github.com/wooorm/dictionaries">Hunspell</a>。</p>
+<p>语音输入使用 <a href="https://huggingface.co/GilgameshWind/X-ASR-zh-en">X-ASR-zh-en</a>、<a href="https://github.com/k2-fsa/sherpa-onnx">sherpa-onnx</a>、<a href="https://modelscope.cn/models/iic/punc_ct-transformer_zh-cn-common-vocab272727-pytorch">CT-Transformer</a>、<a href="https://github.com/modelscope/FunASR">FunASR</a>、<a href="https://github.com/microsoft/onnxruntime">ONNX Runtime</a>。各项目的用途和许可证见 <a href="https://github.com/ccjake/multi_keyboard#致谢">README</a>。</p>
+<p>程序使用 <a href="https://github.com/ccjake/multi_keyboard/blob/main/LICENSE">GPL-3.0</a>，德语和英语词库使用 <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>。</p>
+<div class="links"><a href="https://github.com/ccjake/multi_keyboard">源代码</a><a href="https://github.com/ccjake/multi_keyboard/blob/main/docs/ARCHITECTURE.md">架构说明</a><a href="https://github.com/ccjake/multi_keyboard/issues">反馈问题</a></div>
+</div></footer>
+</body>
+</html>

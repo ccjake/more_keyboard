@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>multi_keyboard</title>
+<meta name="description" content="An input method for Windows and Android: type Chinese, German and English without switching, with clipboard sync, a modifier key and offline voice input.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="multi_keyboard">
+<meta property="og:description" content="An input method for Windows and Android: type Chinese, German and English without switching, with clipboard sync, a modifier key and offline voice input.">
+<meta property="og:url" content="https://ccjake.github.io/multi_keyboard/en/">
+<meta property="og:image" content="https://ccjake.github.io/multi_keyboard/images/icon.png">
+<link rel="canonical" href="https://ccjake.github.io/multi_keyboard/en/">
+<link rel="alternate" hreflang="zh-CN" href="https://ccjake.github.io/multi_keyboard/">
+<link rel="alternate" hreflang="en" href="https://ccjake.github.io/multi_keyboard/en/">
+<link rel="icon" type="image/png" href="../images/icon.png">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="band top"><div class="in">
+<nav>
+<a class="name" href="./"><img src="../images/icon.png" width="36" height="36" alt="">multi_keyboard</a>
+<a class="part" href="#features">Features</a>
+<a class="part" href="#install">Installation</a>
+<a href="https://github.com/ccjake/multi_keyboard">GitHub</a>
+<a href="../" lang="zh-CN" hreflang="zh-CN">中文</a>
+</nav>
+<div class="hero">
+<div>
+<h1>Type Chinese, German and English without switching</h1>
+<p class="lead">multi_keyboard (多元输入法) is an open source input method for Windows and Android. It also syncs the clipboard between computer and phone. The app itself is in Chinese.</p>
+<div class="buttons"><a class="button" href="https://github.com/ccjake/multi_keyboard/releases/latest">Download</a><a class="button second" href="#install">How to install</a></div>
+<p class="small">Windows 64-bit · Android 8.0 or later, 64-bit · GPL-3.0</p>
+</div>
+<img src="../images/keys.svg" width="640" height="560" alt="">
+</div>
+</div></header>
+<main>
+<section class="band" id="features"><div class="in two">
+<div>
+<p class="where">Windows and Android</p>
+<h2>German, right on the Chinese keyboard</h2>
+<p class="lead">Every key press looks in all the languages you have turned on and merges the results into one list of candidates. There is no “current language”, so there is nothing to switch.</p>
+<dl class="types">
+<div><dt>backerei</dt><dd lang="de">Bäckerei</dd></div>
+<div><dt>schon / schoen</dt><dd lang="de">schön</dd></div>
+<div><dt>zm</dt><dd lang="zh-CN">怎么</dd></div>
+<div><dt>nihoa</dt><dd lang="zh-CN">你好</dd></div>
+</dl>
+<ul>
+<li>Umlauts need no special keys, and nouns get their capital letter.</li>
+<li>Candidates follow the context: German words come first after German text, Chinese words after Chinese text.</li>
+<li>Chinese and German are on at first. Turn on English under 候选语言 (candidate languages) in the settings.</li>
+</ul>
+</div>
+<div class="shot"><picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="../images/mixed.png">
+<img src="../images/mixed.gif" width="480" height="557" loading="lazy" alt="Typing womenjintianqu, backerei, mai and brotchen gives “我们今天去Bäckerei 买Brötchen”">
+</picture></div>
+</div></section>
+<section class="band sync" id="sync"><div class="in">
+<p class="where">Windows and Android</p>
+<h2>Copy on the computer, paste on the phone</h2>
+<p class="lead">And the other way round. Windows and Android devices in one group share the text and images you copy while they are on the same Wi-Fi.</p>
+<div class="shot"><picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="../images/sync.png">
+<img src="../images/sync.gif" width="980" height="570" loading="lazy" alt="A code copied on Windows appears in the candidate bar of the phone and is pasted with a tap; then a web address copied on the phone is pasted on Windows">
+</picture></div>
+<div class="cols">
+<div><h3>No server</h3><p>Everything goes directly over the local network and is encrypted. Content marked as sensitive, for example by a password manager, is not sent.</p></div>
+<div><h3>More than two devices</h3><p>Compare a 6-digit number with any one device of the group, and the new device syncs with all of them. Up to 33 devices.</p></div>
+<div><h3>One tap to paste</h3><p>What arrives is shown in the candidate bar of the phone. Tap ▾ to pick only some of its words.</p></div>
+<div><h3>Catches up</h3><p>A device that reconnects gets what was copied last. Images can have up to 10 MB.</p></div>
+</div>
+</div></section>
+<section class="band mod" id="modifier"><div class="in two flip">
+<div>
+<p class="where">Android</p>
+<h2>Hold ⌘ for a layer of shortcuts</h2>
+<p class="lead">No more long presses on text or dragging the cursor.</p>
+<ul class="keys">
+<li><kbd>⌘</kbd><span>Hold it and slide off the key to move the cursor in all four directions</span></li>
+<li><kbd>L</kbd><span>Then slide to select text</span></li>
+<li><kbd>J</kbd><span>Copy</span></li>
+<li><kbd>K</kbd><span>Paste; keep holding ⌘ to paste again</span></li>
+<li><kbd>P</kbd><span>Select all</span></li>
+</ul>
+<p>You can change what each letter does in the settings, also to cut, undo, redo or an emoji.</p>
+</div>
+<div class="shot"><picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="../images/modifier.png">
+<img src="../images/modifier.gif" width="480" height="557" loading="lazy" alt="Holding the modifier key and sliding moves the cursor and selects text, which is then copied, pasted three times and selected">
+</picture></div>
+</div></section>
+<section class="band voice" id="voice"><div class="in two">
+<div>
+<p class="where">Android</p>
+<h2>Hold the space bar and speak, even offline</h2>
+<p class="lead">Recognition runs entirely on the phone. Recordings are neither uploaded nor stored. This demo was recorded in airplane mode.</p>
+<ul>
+<li>Text appears while you speak, in Chinese, English or both mixed. German is not supported yet.</li>
+<li>After you let go, a more accurate model listens again and prefers your own phrases and the words you use. Needs 6 GB of memory.</li>
+<li>Missing commas, full stops and question marks are added.</li>
+<li>Download the voice models once under 语音输入 (voice input) in the settings: 335 MB, or 199 MB on phones with less than 6 GB of memory. After that no network is needed.</li>
+</ul>
+</div>
+<div class="shot"><picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="../images/voice.png">
+<img src="../images/voice.gif" width="480" height="557" loading="lazy" alt="In airplane mode, text appears while speaking with the space bar held; a question mark is added after letting go">
+</picture></div>
+</div></section>
+<section class="band" id="install"><div class="in">
+<h2>Installation</h2>
+<p class="lead">Both packages are on <a href="https://github.com/ccjake/multi_keyboard/releases/latest">GitHub Releases</a>.</p>
+<div class="steps">
+<div><h3>Windows</h3><ol>
+<li>Run the file ending in <code>setup.exe</code> and choose Yes when Windows asks.</li>
+<li>In Settings &gt; Time &amp; language &gt; Language &amp; region, open the language options of Chinese or German and add 多元输入法 under Keyboards.</li>
+</ol><p class="note">The setup is not code-signed, so Windows may warn about an unknown publisher. 32-bit programs are not supported yet.</p></div>
+<div><h3>Android</h3><ol>
+<li>Install the file ending in <code>.apk</code>.</li>
+<li>Open the app and follow the steps to enable and select 多元输入法.</li>
+</ol></div>
+<div><h3>Turning on clipboard sync</h3><ol>
+<li>Turn on 剪贴板同步 (clipboard sync) on both devices: on Windows, click ⚙ at the right of the candidate bar; on Android it is under 设备组 (device group) in the settings.</li>
+<li>Choose 允许加入 (allow joining) on one device, select it on the other one and add it. Check that both show the same 6 digits.</li>
+</ol></div>
+</div>
+</div></section>
+<section class="band more"><div class="in">
+<h2>Also included</h2>
+<div class="cols">
+<div><h3>Learned words and phrases</h3><p>Words you have chosen move up, any candidate can be put first, and text you need often can get a code such as <code>dz1</code>. All of them sync within the device group.</p></div>
+<div><h3>Privacy</h3><p>What you type is never logged. The network is used only for clipboard sync, when you check for updates, and to download the voice models.</p></div>
+<div><h3>Looks</h3><p>Follows the light and dark theme of the system. On Android you can set the height of the keyboard, vibration, a number row, and QWERTY or QWERTZ.</p></div>
+</div>
+</div></section>
+</main>
+<footer class="band"><div class="in">
+<h2>Acknowledgements</h2>
+<p>Dictionaries and language model: <a href="https://github.com/iDvel/rime-ice">rime-ice</a>, <a href="https://github.com/rime/rime-pinyin-simp">rime-pinyin-simp</a>, <a href="https://github.com/fcitx/libime">libime</a>, <a href="https://github.com/hermitdave/FrequencyWords">FrequencyWords</a>, <a href="https://github.com/enz/german-wordlist">german-wordlist</a>, <a href="http://wordlist.aspell.net/">SCOWL</a>, <a href="https://github.com/wooorm/dictionaries">Hunspell</a>.</p>
+<p>Voice input: <a href="https://huggingface.co/GilgameshWind/X-ASR-zh-en">X-ASR-zh-en</a>, <a href="https://github.com/k2-fsa/sherpa-onnx">sherpa-onnx</a>, <a href="https://modelscope.cn/models/iic/punc_ct-transformer_zh-cn-common-vocab272727-pytorch">CT-Transformer</a>, <a href="https://github.com/modelscope/FunASR">FunASR</a>, <a href="https://github.com/microsoft/onnxruntime">ONNX Runtime</a>. The <a href="https://github.com/ccjake/multi_keyboard/blob/main/README.en.md#acknowledgements">README</a> lists what each one is used for and its license.</p>
+<p>The program is licensed under <a href="https://github.com/ccjake/multi_keyboard/blob/main/LICENSE">GPL-3.0</a>, the German and English dictionaries under <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</p>
+<div class="links"><a href="https://github.com/ccjake/multi_keyboard">Source code</a><a href="https://github.com/ccjake/multi_keyboard/blob/main/docs/ARCHITECTURE.md">Architecture (Chinese)</a><a href="https://github.com/ccjake/multi_keyboard/issues">Report a problem</a></div>
+</div></footer>
+</body>
+</html>
