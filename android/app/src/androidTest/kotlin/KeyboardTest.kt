@@ -754,6 +754,64 @@ class KeyboardTest {
         expect(" ")
     }
 
+    /** Puts an image on the clipboard as the sync does. Returns its length. */
+    private fun copyImage(): Int {
+        val data = java.io.ByteArrayOutputStream().also {
+            android.graphics.Bitmap.createBitmap(30, 20, android.graphics.Bitmap.Config.ARGB_8888)
+                .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        val clip = ClipImages.store(instrumentation.targetContext, data)!!
+        instrumentation.runOnMainSync {
+            activity.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+        }
+        return data.size
+    }
+
+    @Test
+    fun imageSuggestion() {
+        val offer = "[复制的图片]"
+        copyImage()
+        waitFor("offered") { candidate(offer) != null }
+        assertEquals("an image has no pieces", null, key("展开剪贴板"))
+        // A field for text only: nothing is left behind.
+        tap(candidate(offer)!!)
+        SystemClock.sleep(800)
+        expect("")
+        waitFor("gone") { candidate(offer) == null && key("设置") != null }
+        // Space is a space and dismisses it.
+        copyImage()
+        waitFor("offered again") { candidate(offer) != null }
+        type(" ")
+        expect(" ")
+        assertEquals(null, candidate(offer))
+        // A later text replaces it.
+        copyImage()
+        waitFor("offered a third time") { candidate(offer) != null }
+        copy("text danach")
+        waitFor("text instead") { candidate("剪贴板：text danach") != null && candidate(offer) == null }
+    }
+
+    @Test
+    fun imageGoesToAnotherApp() {
+        val size = copyImage()
+        val intent = Intent().setClassName(instrumentation.context.packageName, "io.github.ccjake.morekeyboard.WebFieldActivity")
+            .putExtra("image", true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        instrumentation.context.startActivity(intent)
+        fun state(): String = automation.windows.mapNotNull { it.root }
+            .flatMap { it.findAccessibilityNodeInfosByText("web ") }
+            .firstNotNullOfOrNull { it.text?.toString()?.takeIf { t -> t.startsWith("web ") } } ?: ""
+        try {
+            waitFor("field") { state() == "web empty" }
+            waitFor("offered") { candidate("[复制的图片]") != null }
+            SystemClock.sleep(500)
+            tap(candidate("[复制的图片]")!!)
+            waitFor("the app has the image: ${state()}") { state() == "web image $size" }
+        } finally {
+            shell("am force-stop ${instrumentation.context.packageName}")
+        }
+    }
+
     @Test
     fun modifierShortcuts() {
         set("hallo welt")

@@ -4,6 +4,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.SystemClock
@@ -14,7 +15,9 @@ import android.view.View
 import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
 
 class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     private var session: TypingSession? = null
@@ -28,6 +31,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
     private var lastComposing = ""
     private var clipboardManager: ClipboardManager? = null
     private var clipOffer: String? = null
+    private var clipOfferImage: Uri? = null  // an image from another device; then clipOffer is its address
     private var clipOfferSeen = 0L
     private var clipOfferShown = false
     private var clipOfferDone: String? = null
@@ -194,10 +198,11 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             sendDirect(' '.code)
             return
         }
-        if (offerVisible()) {
+        if (offerVisible() && clipOfferImage == null) {  // an image needs a tap: some apps send it at once
             pasteOffer()
             return
         }
+        dismissOfferIfShown()
         if (clipOfferShown) {
             clipOfferShown = false
             refreshCandidates()
@@ -366,7 +371,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    override fun clipboardText(): String? = if (offerVisible()) clipOffer else null
+    override fun clipboardText(): String? = if (offerVisible() && clipOfferImage == null) clipOffer else null
 
     override fun onPasteClipboardPieces(text: String) {
         if (text.isNotEmpty()) forgetDeleted()
@@ -592,6 +597,10 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             val offer = clipOffer
             if (offer != null) {
                 clipOfferShown = true
+                if (clipOfferImage != null) {
+                    keyboard?.setCandidates(listOf(getString(R.string.clip_image)), booleanArrayOf(false))
+                    return
+                }
                 val short = shortClip(offer)
                 keyboard?.setCandidates(
                     listOf("📋 $short"),
@@ -641,6 +650,11 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
             } catch (_: Exception) {
                 return
             } ?: return
+            val image = clip.getItemAt(0)?.uri?.takeIf { ClipImages.isOwn(this, it) }
+            if (image != null) {
+                offerImage(image)
+                return
+            }
             val plain = desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)
             val html = desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
             if ((!plain && !html) || sensitiveClip(desc)) {
@@ -675,11 +689,48 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
                 return
             }
             clipOfferDone = null
+            clipOfferImage = null
             clipOffer = text
             clipOfferSeen = SystemClock.elapsedRealtime()
             refreshCandidates()
         } catch (_: Exception) {
         }
+    }
+
+    private fun offerImage(image: Uri) {
+        val address = image.toString()
+        if (composingActive || session?.isComposing() == true) {
+            dropClipOffer()
+            clipOfferDone = address
+        } else if (address != clipOfferDone) {
+            clipOfferDone = null
+            clipOffer = address
+            clipOfferImage = image
+            clipOfferSeen = SystemClock.elapsedRealtime()
+        }
+        refreshCandidates()
+    }
+
+    /** Hands the image to the app: directly if the field takes images, else with its own paste. */
+    private fun pasteImage(image: Uri) {
+        val connection = currentInputConnection ?: return
+        val type = contentResolver.getType(image) ?: return
+        val accepted = currentInputEditorInfo?.contentMimeTypes ?: emptyArray()
+        if (accepted.any { ClipDescription.compareMimeTypes(type, it) }) {
+            val content = InputContentInfo(image, ClipDescription("more_keyboard", arrayOf(type)))
+            if (connection.commitContent(content, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)) return
+        }
+        connection.performContextMenuAction(android.R.id.paste)
+        // A field for text only takes the address of the image instead: that is of no use.
+        val address = image.toString()
+        val view = keyboard ?: return
+        view.postDelayed({
+            val now = currentInputConnection
+            if (now?.getTextBeforeCursor(address.length, 0)?.toString() == address) {
+                now.deleteSurroundingText(address.length, 0)
+                Toast.makeText(this, R.string.clip_image_refused, Toast.LENGTH_SHORT).show()
+            }
+        }, PASTE_CHECK_MS)
     }
 
     private fun offerVisible(): Boolean {
@@ -721,9 +772,10 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     private fun pasteOffer() {
         val text = clipOffer ?: return
+        val image = clipOfferImage
         clipOfferDone = text
         clearClipOffer()
-        commitText(text)
+        if (image != null) pasteImage(image) else commitText(text)
         refreshCandidates()
     }
 
@@ -742,6 +794,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
 
     private fun clearClipOffer() {
         clipOffer = null
+        clipOfferImage = null
         clipOfferSeen = 0L
         clipOfferShown = false
     }
@@ -828,6 +881,7 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener {
         const val DELETE_BEFORE_CHUNK = 10_000
         const val DELETE_BEFORE_ROUNDS = 64
         const val OFFER_MS = 180_000L
+        private const val PASTE_CHECK_MS = 300L
         const val CLIP_MAX_BYTES = 256 * 1024
         const val SENSITIVE_EXTRA = "android.content.extra.IS_SENSITIVE"
 

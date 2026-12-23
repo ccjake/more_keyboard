@@ -84,6 +84,8 @@
     <string name="settings_version">版本 %1$s</string>
     <string name="settings_about_line">GPL-3.0 · github.com/ccjake/more_keyboard</string>
     <string name="clip_expand">展开剪贴板</string>
+    <string name="clip_image">[复制的图片]</string>
+    <string name="clip_image_refused">这个输入框不能粘贴图片</string>
     <string name="clip_back">返回</string>
     <string name="clip_paste_selected">粘贴所选</string>
     <string name="settings_height_title">键盘高度</string>
