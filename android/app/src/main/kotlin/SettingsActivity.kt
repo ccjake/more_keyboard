@@ -42,6 +42,7 @@ class SettingsActivity : Activity() {
     private var voiceEntry: LinearLayout? = null
     private var voiceModelRow: LinearLayout? = null
     private var voiceAgainRow: LinearLayout? = null
+    private var voiceMarksRow: LinearLayout? = null
     private var voicePermissionRow: LinearLayout? = null
     private var langZh: CheckBox? = null
     private var langDe: CheckBox? = null
@@ -281,9 +282,13 @@ class SettingsActivity : Activity() {
             }
         }
         voiceAgainRow = again
+        val marks = ui.row(getString(R.string.voice_marks), null) {
+            tapVoiceModel(VoiceModel.MARKS, R.string.voice_marks_ask)
+        }
+        voiceMarksRow = marks
         val permission = ui.row(getString(R.string.voice_permission), null) { askForMicrophone() }
         voicePermissionRow = permission
-        ui.addRows(card, model, again, permission)
+        ui.addRows(card, model, again, marks, permission)
         root.addView(card)
         root.addView(ui.section(getString(R.string.settings_voice_credit)))
     }
@@ -341,6 +346,7 @@ class SettingsActivity : Activity() {
         voiceEntry?.let { ui.setValue(it, shown(VoiceModel.LIVE)) }
         voiceModelRow?.let { ui.setValue(it, shown(VoiceModel.LIVE)) }
         voiceAgainRow?.let { ui.setValue(it, shown(VoiceModel.WHOLE)) }
+        voiceMarksRow?.let { ui.setValue(it, shown(VoiceModel.MARKS)) }
         voicePermissionRow?.let {
             val text = if (microphoneAllowed()) R.string.voice_permission_on else R.string.voice_permission_off
             ui.setValue(it, getString(text))

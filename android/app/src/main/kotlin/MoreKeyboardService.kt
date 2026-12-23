@@ -433,7 +433,9 @@ class MoreKeyboardService : InputMethodService(), KeyboardView.Listener, VoiceIn
 
     override fun onVoiceText(text: String, done: Boolean) {
         if (!voiceOn) return
-        val shown = VoiceInput.tidy(text, KeyboardPrefs.englishPunct(this))
+        var shown = VoiceInput.tidy(text, KeyboardPrefs.englishPunct(this))
+        val action = (currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+        if (action == EditorInfo.IME_ACTION_SEARCH || action == EditorInfo.IME_ACTION_GO) shown = shown.trimEnd('。', '.')
         currentInputConnection?.setComposingText(shown, 1)
         if (done) endVoice()
     }

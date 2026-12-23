@@ -52,10 +52,12 @@ internal class SpeechEngine<T : Any>(name: String, private val load: (File) -> T
         private const val KEEP_MS = 180_000L
         val live = SpeechEngine("voice", ::loadLive) { it.release() }
         val whole = SpeechEngine("voice again", WholeRecognizer::load) { it.release() }
+        val marks = SpeechEngine("voice marks", Punctuator::load) { it.release() }
 
         fun unloadAll() {
             live.unload()
             whole.unload()
+            marks.unload()
         }
 
         /** Null as well if the library cannot work here; some of what goes wrong in it would end the process. */
@@ -171,6 +173,7 @@ internal class VoiceInput(private val context: Context, private val listener: Li
             SpeechEngine.live.use(VoiceModel.LIVE.folder(context)) { recognise(it) }
             // Loads while the user speaks.
             if (hearsAgain()) SpeechEngine.whole.use(VoiceModel.WHOLE.folder(context)) {}
+            if (addsMarks()) SpeechEngine.marks.use(VoiceModel.MARKS.folder(context)) {}
         }
 
         private fun record() {
@@ -207,6 +210,21 @@ internal class VoiceInput(private val context: Context, private val listener: Li
             return !memory.lowMemory && canHearAgain(context)
         }
 
+        private fun addsMarks() = VoiceModel.MARKS.installed(context) && !memory(context).lowMemory
+
+        /** [text] is all that was said; only marks may be missing. */
+        private fun finish(text: String) {
+            if (text.isBlank() || !addsMarks()) {
+                report { listener.onVoiceText(text, done = true) }
+                return
+            }
+            SpeechEngine.marks.use(VoiceModel.MARKS.folder(context)) { punctuator ->
+                if (cancelled) return@use
+                val marked = punctuator?.add(text) ?: text
+                report { listener.onVoiceText(marked, done = true) }
+            }
+        }
+
         /** The whole recording again, with the better model and the words of the user. */
         private fun hearAgain(first: String) {
             val samples = FloatArray(all.sumOf { it.size })
@@ -219,7 +237,7 @@ internal class VoiceInput(private val context: Context, private val listener: Li
                 if (cancelled) return@use
                 val store = Words.get(context)
                 val text = recognizer?.recognise(samples, store.phrases().map { it.text }, store.liveTexts()) { cancelled }
-                report { listener.onVoiceText(if (text.isNullOrBlank()) first else text, done = true) }
+                finish(if (text.isNullOrBlank()) first else text)
             }
         }
 
@@ -247,16 +265,11 @@ internal class VoiceInput(private val context: Context, private val listener: Li
                     while (!cancelled && recognizer.isReady(stream)) recognizer.decode(stream)
                     val text = recognizer.getResult(stream).text
                     if (end) {
-                        val again = text.isNotBlank() && hearsAgain()
-                        if (again) hearAgain(text)
-                        report {
-                            if (again) {
-                                listener.onVoiceText(text, done = false)
-                            } else if (microphoneFailed && text.isBlank()) {
-                                listener.onVoiceFailed(microphone = true)
-                            } else {
-                                listener.onVoiceText(text, done = true)
-                            }
+                        if (microphoneFailed && text.isBlank()) {
+                            report { listener.onVoiceFailed(microphone = true) }
+                        } else {
+                            report { listener.onVoiceText(text, done = false) }
+                            if (text.isNotBlank() && hearsAgain()) hearAgain(text) else finish(text)
                         }
                         break
                     }

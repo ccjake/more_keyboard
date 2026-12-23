@@ -18,20 +18,21 @@
     <string name="key_emoji">表情</string>
     <string name="key_emoji_icon" translatable="false">😊</string>
     <string name="key_undo_delete">撤销删除</string>
-    <string name="key_voice">语音输入</string>
     <string name="voice_loading">正在加载，可以先说话…</string>
     <string name="voice_listening">正在听，松开结束</string>
     <string name="voice_finishing">正在识别…</string>
-    <string name="voice_hold">按住话筒说话，松开结束</string>
+    <string name="voice_hold">按住回车键说话，松开结束</string>
     <string name="voice_no_microphone">用不了麦克风，可能正被其他应用占用</string>
     <string name="voice_no_model">语音识别无法启动，请稍后再试。还不行就在设置里重新下载语音模型</string>
     <string name="settings_voice">语音输入</string>
-    <string name="settings_voice_note">按住键盘右上角的话筒说话，松开结束。支持中文和英语，不支持德语。识别在手机上进行，录音不会上传，也不会保存。</string>
-    <string name="settings_voice_credit">语音模型 X-ASR-zh-en，识别程序 sherpa-onnx，都使用 Apache-2.0 许可证</string>
+    <string name="settings_voice_note">长按回车键，震动后开始说话，松开结束。支持中文和英语，不支持德语。识别在手机上进行，录音不会上传，也不会保存。</string>
+    <string name="settings_voice_credit">语音模型 X-ASR-zh-en，标点模型 CT-Transformer（FunASR），识别程序 sherpa-onnx，都使用 Apache-2.0 许可证</string>
     <string name="voice_model">语音模型</string>
     <string name="voice_again">松手后再听一遍</string>
-    <string name="voice_again_ask">松开话筒后，用更准的模型把整段话重新识别一遍，并优先选用你的自造词和常用词。测试录音里错字少了约四分之一。要下载 %1$d MB，解压后占用约 180 MB，说话时也会多占内存。建议使用 Wi-Fi。</string>
+    <string name="voice_again_ask">松开回车键后，用更准的模型把整段话重新识别一遍，并优先选用你的自造词和常用词。测试录音里错字少了约四分之一。要下载 %1$d MB，解压后占用约 180 MB，说话时也会多占内存。建议使用 Wi-Fi。</string>
     <string name="voice_again_no_memory">这部手机的内存不到 6 GB，不能同时用两个语音模型</string>
+    <string name="voice_marks">自动补标点</string>
+    <string name="voice_marks_ask">松开回车键后，把漏掉的逗号、句号和问号补上。要下载 %1$d MB，解压后占用约 75 MB。建议使用 Wi-Fi。</string>
     <string name="voice_model_missing">未下载</string>
     <string name="voice_model_downloading">正在下载 %1$d%%</string>
     <string name="voice_model_unpacking">正在解压…</string>

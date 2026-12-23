@@ -1495,7 +1495,7 @@ class KeyboardTest {
             for (round in 0..1) {
                 set("前")
                 SystemClock.sleep(300)
-                val button = find("语音输入")
+                val button = find("回车")
                 val down = SystemClock.uptimeMillis()
                 touch(down, MotionEvent.ACTION_DOWN, button)
                 waitFor("listening") { candidate("正在听，松开结束") != null }
@@ -1511,13 +1511,14 @@ class KeyboardTest {
                 val said = text(first)
                 Log.i("KeyboardTest", "recognised $said")
                 assertTrue(said, said.startsWith("前这是第一种，第二种叫") && said.trimEnd('？').endsWith("什么意思啊"))
-                // Only the model that hears all of it again notices the question.
-                assertEquals(said, VoiceModel.WHOLE.installed(context) && VoiceInput.canHearAgain(context), said.endsWith("？"))
+                // The first model does not notice the question.
+                val again = VoiceModel.WHOLE.installed(context) && VoiceInput.canHearAgain(context)
+                assertEquals(said, again || VoiceModel.MARKS.installed(context), said.endsWith("？"))
             }
             // A key ends it at once, and typing goes on behind the words.
             set("")
             SystemClock.sleep(300)
-            val button = find("语音输入")
+            val button = find("回车")
             val n = find("n")
             val down = SystemClock.uptimeMillis()
             touch(down, MotionEvent.ACTION_DOWN, button)
@@ -1540,7 +1541,7 @@ class KeyboardTest {
         assumeTrue(VoiceModel.LIVE.installed(context))
         allowMicrophone()
         val audio = context.getSystemService(android.media.AudioManager::class.java)
-        val button = find("语音输入")
+        val button = find("回车")
         val down = SystemClock.uptimeMillis()
         touch(down, MotionEvent.ACTION_DOWN, button)
         try {
@@ -1554,21 +1555,18 @@ class KeyboardTest {
     }
 
     @Test
-    fun voiceButtonOnlyWhereItIsOfUse() {
-        waitFor("voice button at first") { key("语音输入") != null }
+    fun holdingEnterWhileComposingIsEnter() {
         type("ni")
         waitFor("candidates") { candidate("你") != null }
-        assertEquals(null, key("语音输入"))
-        tap("删除"); tap("删除")
-        waitFor("voice button") { key("语音输入") != null }
-        useField(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        waitFor("no voice button") { key("语音输入") == null }
+        tap("回车", hold = 900)
+        expect("ni")
+        assertEquals(null, candidate("正在听，松开结束"))
     }
 
     @Test
-    fun voiceButtonLeadsToTheModel() {
+    fun holdingEnterLeadsToTheModel() {
         assumeTrue(!VoiceModel.LIVE.installed(instrumentation.targetContext))
-        tap("语音输入", hold = 400)
+        tap("回车", hold = 900)
         waitFor("voice page") {
             var open = false
             instrumentation.runOnMainSync {

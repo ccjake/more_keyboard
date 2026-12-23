@@ -139,6 +139,40 @@ class VoiceModelTest {
     }
 
     @Test
+    fun addsOnlyTheMissingMarks() {
+        assertEquals("我用 iPhone 3.5 寸的", Punctuator.withoutMarks("我用 iPhone， 3.5 寸的。"))
+        assertEquals("好的走吧", Punctuator.withoutMarks("好的， 走吧。 "))
+        assertEquals("", Punctuator.withoutMarks("。 "))
+        assertEquals("为啥呀？他拉不住， 也不行啊。", Punctuator.merge("为啥呀他拉不住， 也不行啊", "为啥呀？他拉不住也不行啊。"))
+        assertEquals("开始 talk about topics.", Punctuator.merge("开始 talk about topics", "开始talk about topics。"))
+        assertEquals("hello, how are you?", Punctuator.merge("hello how are you", "hello，how are you？"))
+        assertEquals("打 3.5 折吧。", Punctuator.merge("打 3.5 折吧", "打3 . 5折吧。"))
+        assertEquals("it's fine today.", Punctuator.merge("it's fine today", "it ， s fine today。"))
+        assertEquals("好的", Punctuator.merge("好的", "好的。"))
+        assertEquals("在吗？", Punctuator.merge("在吗", "在吗？"))
+        assertEquals("不一样的字", Punctuator.merge("不一样的字", "不一样字。"))
+    }
+
+    /** Needs the model. */
+    @Test
+    fun punctuatesAsTheModelSays() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue(VoiceModel.MARKS.installed(context))
+        val punctuator = Punctuator.load(VoiceModel.MARKS.folder(context))!!
+        try {
+            assertEquals("你们很熟悉吗？", punctuator.add("你们很熟悉吗"))
+            assertEquals("为啥呀？他拉不住也不行啊。", punctuator.add("为啥呀他拉不住也不行啊"))
+            for (text in listOf("", "。", " ", "嗯", "a", "😀", "3.5")) punctuator.add(text)
+            val long = "今天天气很好我们一起去公园走走吧".repeat(100)
+            val start = SystemClock.uptimeMillis()
+            assertEquals(long, punctuator.add(long).filter { it.isLetterOrDigit() })
+            Log.i("VoiceModelTest", "marks for ${long.length} characters in ${SystemClock.uptimeMillis() - start} ms")
+        } finally {
+            punctuator.release()
+        }
+    }
+
+    @Test
     fun marksWithoutSpaces() {
         assertEquals("这是第一种，第二种 always 什么意思？", VoiceInput.tidy(" 这是第一种， 第二种 always 什么意思？ ", false))
         assertEquals("这是第一种, 第二种 always 什么意思?", VoiceInput.tidy(" 这是第一种， 第二种 always 什么意思？ ", true))

@@ -10,30 +10,31 @@ import java.security.MessageDigest
 import kotlin.concurrent.thread
 
 /**
- * A version of the speech model X-ASR-zh-en (Apache-2.0), as int8 from the sherpa-onnx project. Too big for
- * the app: it is downloaded once, when the user asks for it.
+ * A model for the voice input, as int8 from the sherpa-onnx project: two versions of X-ASR-zh-en and
+ * CT-Transformer, all Apache-2.0. Too big for the app: each is downloaded once, when the user asks for it.
  */
 internal class VoiceModel private constructor(
-    name: String,
+    path: String,
     size: Long,
     sha256: String,
     private val folderName: String,
-    val encoder: String,
-    val decoder: String,
-    val joiner: String,
-    hashes: List<String>,
+    /** The files that are needed, and their SHA-256. */
+    val files: Map<String, String>,
 ) {
     private val archive = Updater.Release(
         version = "",
-        url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$name.tar.bz2",
+        url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/$path.tar.bz2",
         size = size,
         sha256 = sha256,
         notes = "",
     )
     val downloadMegabytes = (size / 1_000_000).toInt()
 
-    /** The files that are needed, and their SHA-256. */
-    val files = listOf(encoder, decoder, joiner, TOKENS).zip(hashes).toMap()
+    val encoder get() = file("encoder")
+    val decoder get() = file("decoder")
+    val joiner get() = file("joiner")
+
+    private fun file(start: String) = files.keys.first { it.startsWith(start) }
 
     sealed interface State {
         data object Missing : State
@@ -122,36 +123,41 @@ internal class VoiceModel private constructor(
 
         /** Recognises 480 ms at a time, while the user speaks. */
         val LIVE = VoiceModel(
-            "sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05",
+            "asr-models/sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05",
             133_895_136,
             "fa5f63d618e5a01526e275a358bb7772e403f84808a4769fba52cffd8160bf74",
             "x-asr-480ms-1",
-            "encoder.int8.onnx",
-            "decoder.onnx",
-            "joiner.int8.onnx",
-            listOf(
-                "908596dcc137a73b95be908ca55e88caa1b3dbbe8027c171615f4b0609c5eb1e",
-                "a1cbc9eac2d5e3fb6617a218c67ad6daaa7f4e0fd225f08b2c22ab0413c8c257",
-                JOINER_HASH,
-                TOKENS_HASH,
+            mapOf(
+                "encoder.int8.onnx" to "908596dcc137a73b95be908ca55e88caa1b3dbbe8027c171615f4b0609c5eb1e",
+                "decoder.onnx" to "a1cbc9eac2d5e3fb6617a218c67ad6daaa7f4e0fd225f08b2c22ab0413c8c257",
+                "joiner.int8.onnx" to JOINER_HASH,
+                TOKENS to TOKENS_HASH,
             ),
         )
 
         /** Hears whole sentences, and gets more of them right. */
         val WHOLE = VoiceModel(
-            "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03",
+            "asr-models/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03",
             136_396_739,
             "5d02c36d7b44e886b7c8f0d8e051f8713acab96c264bb6ef9e718be39a6a2224",
             "x-asr-whole-1",
-            "encoder-epoch-99-avg-1.int8.onnx",
-            "decoder-epoch-99-avg-1.onnx",
-            "joiner-epoch-99-avg-1.int8.onnx",
-            listOf(
-                "7f6aa62056efd8af9da13e0faa81cd3f284d2fb2e3b63de56fd2dfd3450910dc",
-                "72f47405d3c1033bebccbef82f90071e7b4ba3e71b9c986f2b74244b25723aed",
-                JOINER_HASH,
-                TOKENS_HASH,
+            mapOf(
+                "encoder-epoch-99-avg-1.int8.onnx" to "7f6aa62056efd8af9da13e0faa81cd3f284d2fb2e3b63de56fd2dfd3450910dc",
+                "decoder-epoch-99-avg-1.onnx" to "72f47405d3c1033bebccbef82f90071e7b4ba3e71b9c986f2b74244b25723aed",
+                "joiner-epoch-99-avg-1.int8.onnx" to JOINER_HASH,
+                TOKENS to TOKENS_HASH,
             ),
+        )
+
+        const val MARKS_FILE = "model.int8.onnx"
+
+        /** Puts marks into a text that has too few. */
+        val MARKS = VoiceModel(
+            "punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8",
+            64_717_756,
+            "c0d5aa5f8eeb686032345e180bedf39319dc2e0556781c6264bcadba8328a6e1",
+            "ct-punct-1",
+            mapOf(MARKS_FILE to "65a3fb9f5ad7bfb96bf69e0dc4481df97f6ee60513c1d94ce981ba6effd524b1"),
         )
 
         /** Called on the main thread after every change of a model; the failure is null if there is none. */
