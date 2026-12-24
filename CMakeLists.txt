@@ -15,6 +15,7 @@ add_library(mk_core STATIC
   core/src/lm.cpp
   core/src/pinyin.cpp
   core/src/session.cpp
+  core/src/shuangpin.cpp
   core/src/sync.cpp
   core/src/image_transfer.cpp
   core/src/group.cpp

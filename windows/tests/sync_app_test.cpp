@@ -170,13 +170,24 @@ int main(int argc, char** argv) {
     click(mk::win::kSetLangEn, false);
     check(app.languages() == mk::Languages{true, true, false} && i.readLanguagesSetting() == app.languages(),
           "back to Chinese and German");
+    // Double pinyin.
+    check(!ticked(mk::win::kSetShuangpin) && i.readSchemeSetting() == mk::PinyinScheme::Full, "full pinyin at first");
+    click(mk::win::kSetShuangpin, true);
+    check(ticked(mk::win::kSetShuangpin) && i.readSchemeSetting() == mk::PinyinScheme::Xiaohe, "Xiaohe switched on and stored");
+    {
+      std::vector<mk::PinyinScheme> told;
+      mk::win::SyncApp again(folder, nullptr, {}, [&](mk::PinyinScheme x) { told.push_back(x); });
+      check(told == std::vector<mk::PinyinScheme>{mk::PinyinScheme::Xiaohe}, "the scheme is read and passed on at start");
+    }
+    click(mk::win::kSetShuangpin, false);
+    check(!ticked(mk::win::kSetShuangpin) && i.readSchemeSetting() == mk::PinyinScheme::Full, "back to full pinyin");
     check(textOf(s, mk::win::kSetAbout).find(L"版本 ") != std::wstring::npos, "the version is shown");
     {  // nothing overlaps, everything is inside
       RECT all{};
       GetClientRect(s, &all);
       std::vector<RECT> rows;
       for (UINT id : {mk::win::kSetSync, mk::win::kSetSyncHint, mk::win::kSetImages, mk::win::kSetWords, mk::win::kSetSelf, mk::win::kSetTray, mk::win::kSetPhrasesLabel, mk::win::kSetPhrases, mk::win::kSetLearnedLabel, mk::win::kSetForget,
-                      mk::win::kSetEnglishPunct, mk::win::kSetLangLabel, mk::win::kSetLangZh, mk::win::kSetLangDe,
+                      mk::win::kSetShuangpin, mk::win::kSetEnglishPunct, mk::win::kSetLangLabel, mk::win::kSetLangZh, mk::win::kSetLangDe,
                       mk::win::kSetLangEn, mk::win::kSetGroupBox, mk::win::kSetAddBox, mk::win::kSetStatus,
                       mk::win::kSetAbout, mk::win::kSetUpdate, mk::win::kSetTitleInput, mk::win::kSetTitleSync,
                       mk::win::kSetTitleDevices, mk::win::kSetMembers, mk::win::kSetFound, mk::win::kSetRemove,

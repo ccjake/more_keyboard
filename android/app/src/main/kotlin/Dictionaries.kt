@@ -40,7 +40,7 @@ internal object Dictionaries {
         }
     }
 
-    /** If the engine is ready, passes the stored languages to it. */
+    /** If the engine is ready, passes the stored languages and the pinyin scheme to it. */
     fun applyLanguages(context: Context) {
         val ready = synchronized(this) { if (finished) engine else 0L }
         if (ready == 0L) return
@@ -76,5 +76,6 @@ internal object Dictionaries {
             CandidateLanguage.German in langs,
             CandidateLanguage.English in langs,
         )
+        Native.setShuangpin(engine, KeyboardPrefs.shuangpin(context))
     }
 }

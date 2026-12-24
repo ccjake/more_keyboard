@@ -276,7 +276,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
       const std::wstring data = localAppFolder();
       if (!data.empty()) {
         sync = std::make_unique<mk::win::SyncApp>(data, words.get(),
-                                                 [&engine](const mk::Languages& l) { engine.setLanguages(l); });
+                                                 [&engine](const mk::Languages& l) { engine.setLanguages(l); },
+                                                 [&engine](mk::PinyinScheme s) { engine.setPinyinScheme(s); });
       }
     } catch (...) {
     }

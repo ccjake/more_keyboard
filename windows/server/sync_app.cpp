@@ -109,6 +109,7 @@ constexpr UINT kSetPhrasesLabel = 726;  // static: 自造词
 constexpr UINT kSetPhrases = 727;       // button: opens the window with the phrases
 constexpr UINT kSetLearnedLabel = 728;  // static: 学到的词
 constexpr UINT kSetForget = 729;        // button: back to the words of the dictionaries
+constexpr UINT kSetShuangpin = 730;     // checkbox: 小鹤双拼
 constexpr UINT kPhraseHint = 740;       // the window with the phrases
 constexpr UINT kPhraseCodeLabel = 741;
 constexpr UINT kPhraseCode = 742;       // edit: letters to type
@@ -413,6 +414,8 @@ struct SyncApp::Impl {
   WordStore* words = nullptr;
   std::function<void(const mk::Languages&)> onLanguages;
   mk::Languages languagesOn;
+  std::function<void(mk::PinyinScheme)> onScheme;
+  mk::PinyinScheme schemeOn = mk::PinyinScheme::Full;
   std::mutex wordsMu;
   HWND hwnd = nullptr;
   HWND pairHwnd = nullptr;
@@ -528,6 +531,18 @@ struct SyncApp::Impl {
     WritePrivateProfileStringW(L"more_keyboard", L"lang_de", languages.german ? L"1" : L"0", settingsPath.c_str());
     WritePrivateProfileStringW(L"more_keyboard", L"lang_en", languages.english ? L"1" : L"0", settingsPath.c_str());
     if (onLanguages) onLanguages(languagesOn);
+  }
+
+  mk::PinyinScheme readSchemeSetting() const {
+    return GetPrivateProfileIntW(L"more_keyboard", L"shuangpin", 0, settingsPath.c_str()) != 0 ? mk::PinyinScheme::Xiaohe
+                                                                                               : mk::PinyinScheme::Full;
+  }
+
+  void setScheme(mk::PinyinScheme scheme) {
+    schemeOn = scheme;
+    WritePrivateProfileStringW(L"more_keyboard", L"shuangpin", scheme == mk::PinyinScheme::Xiaohe ? L"1" : L"0",
+                               settingsPath.c_str());
+    if (onScheme) onScheme(scheme);
   }
 
   bool readSyncWordsSetting() const {
@@ -1192,7 +1207,8 @@ struct SyncApp::Impl {
     move(kSetLangDe, 361, 38, 62, 28);
     move(kSetLangEn, 430, 38, 62, 28);
     line(69);
-    move(kSetEnglishPunct, 28, 71, 464, 30);
+    move(kSetShuangpin, 28, 71, 216, 30);
+    move(kSetEnglishPunct, 276, 71, 216, 30);
     line(103);
     move(kSetTray, 28, 105, 464, 30);
     line(137);
@@ -1267,6 +1283,8 @@ struct SyncApp::Impl {
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetTray), trayOn ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetEnglishPunct),
                    englishPunctOn.load() ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(settingsHwnd, static_cast<int>(kSetShuangpin),
+                   schemeOn == mk::PinyinScheme::Xiaohe ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetLangZh), languagesOn.chinese ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetLangDe), languagesOn.german ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(settingsHwnd, static_cast<int>(kSetLangEn), languagesOn.english ? BST_CHECKED : BST_UNCHECKED);
@@ -1349,7 +1367,8 @@ struct SyncApp::Impl {
     makeButton(L"中文", kSetLangZh, Look::Chip);
     makeButton(L"德语", kSetLangDe, Look::Chip);
     makeButton(L"英语", kSetLangEn, Look::Chip);
-    makeButton(L"只用英语标点（不转成中文标点）", kSetEnglishPunct, Look::Switch);
+    makeButton(L"小鹤双拼", kSetShuangpin, Look::Switch);
+    makeButton(L"只用英语标点", kSetEnglishPunct, Look::Switch);
     makeButton(L"在任务栏右下角显示图标", kSetTray, Look::Switch);
     makeChild(L"STATIC", L"自造词（输入匹配码，文字排第一）", label | SS_CENTERIMAGE, kSetPhrasesLabel);
     makeButton(L"管理…", kSetPhrases, Look::Button);
@@ -1750,6 +1769,12 @@ struct SyncApp::Impl {
     if (id == kSetEnglishPunct && code == BN_CLICKED) {
       setEnglishPunct(SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetEnglishPunct), BM_GETCHECK, 0, 0) ==
                       BST_CHECKED);
+      refreshSettings();
+      return;
+    }
+    if (id == kSetShuangpin && code == BN_CLICKED) {
+      const bool on = SendDlgItemMessageW(settingsHwnd, static_cast<int>(kSetShuangpin), BM_GETCHECK, 0, 0) == BST_CHECKED;
+      setScheme(on ? mk::PinyinScheme::Xiaohe : mk::PinyinScheme::Full);
       refreshSettings();
       return;
     }
@@ -2184,7 +2209,8 @@ struct SyncApp::Impl {
   }
 };
 
-SyncApp::SyncApp(std::wstring folder, WordStore* words, std::function<void(const mk::Languages&)> onLanguages) {
+SyncApp::SyncApp(std::wstring folder, WordStore* words, std::function<void(const mk::Languages&)> onLanguages,
+                 std::function<void(mk::PinyinScheme)> onScheme) {
   try {
     impl_ = std::make_unique<Impl>();
     impl_->folder = std::move(folder);
@@ -2197,6 +2223,9 @@ SyncApp::SyncApp(std::wstring folder, WordStore* words, std::function<void(const
     impl_->englishPunctOn.store(impl_->readEnglishPunctSetting());
     impl_->languagesOn = impl_->readLanguagesSetting();
     if (impl_->onLanguages) impl_->onLanguages(impl_->languagesOn);
+    impl_->onScheme = std::move(onScheme);
+    impl_->schemeOn = impl_->readSchemeSetting();
+    if (impl_->onScheme) impl_->onScheme(impl_->schemeOn);
     impl_->taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
     WNDCLASSEXW wc{};
