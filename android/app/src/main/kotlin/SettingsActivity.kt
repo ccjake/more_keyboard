@@ -36,6 +36,7 @@ class SettingsActivity : Activity() {
     private var page = PAGE_MAIN
     private var heightEntry: LinearLayout? = null
     private var englishPunctSwitch: Switch? = null
+    private var shuangpinSwitch: Switch? = null
     private var numberRowSwitch: Switch? = null
     private var phraseEntry: LinearLayout? = null
     private var phraseList: LinearLayout? = null
@@ -117,12 +118,25 @@ class SettingsActivity : Activity() {
             KeyboardPrefs.setEnglishPunct(this, on)
             toggle.isChecked = on
         }
+        val doublePinyin = Switch(this)
+        doublePinyin.isChecked = KeyboardPrefs.shuangpin(this)
+        shuangpinSwitch = doublePinyin
+        val shuangpin = ui.switchRow(
+            getString(R.string.settings_shuangpin),
+            getString(R.string.settings_shuangpin_note),
+            doublePinyin,
+        ) {
+            val on = !KeyboardPrefs.shuangpin(this)
+            KeyboardPrefs.setShuangpin(this, on)
+            doublePinyin.isChecked = on
+            Dictionaries.applyLanguages(this)
+        }
         val phrases = ui.row(getString(R.string.settings_phrases), null) { open(PAGE_PHRASES) }
         phraseEntry = phrases
         val voice = ui.row(getString(R.string.settings_voice), null) { open(PAGE_VOICE) }
         voiceEntry = voice
         val forget = ui.row(getString(R.string.settings_forget), null) { askToForget() }
-        ui.addRows(typing, languages, phrases, forget, voice, punct)
+        ui.addRows(typing, languages, shuangpin, phrases, forget, voice, punct)
         root.addView(typing)
 
         root.addView(ui.section(getString(R.string.settings_group)))
@@ -638,6 +652,7 @@ class SettingsActivity : Activity() {
         layoutEntry?.let { ui.setValue(it, layoutSummary()) }
         languageEntry?.let { ui.setValue(it, languageSummary()) }
         englishPunctSwitch?.isChecked = KeyboardPrefs.englishPunct(this)
+        shuangpinSwitch?.isChecked = KeyboardPrefs.shuangpin(this)
         numberRowSwitch?.isChecked = KeyboardPrefs.numberRow(this)
         phraseEntry?.let { entry ->
             val count = Words.get(this).phrases().size

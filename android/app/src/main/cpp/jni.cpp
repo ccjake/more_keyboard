@@ -273,6 +273,16 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_Native_setL
   }
 }
 
+extern "C" JNIEXPORT void JNICALL Java_io_github_ccjake_morekeyboard_Native_setShuangpin(
+    JNIEnv*, jclass, jlong engine, jboolean on) {
+  try {
+    EngineHolder* holder = findEngine(engine);
+    if (holder == nullptr) return;
+    holder->engine.setPinyinScheme(on == JNI_TRUE ? mk::PinyinScheme::Xiaohe : mk::PinyinScheme::Full);
+  } catch (...) {
+  }
+}
+
 extern "C" JNIEXPORT jlong JNICALL Java_io_github_ccjake_morekeyboard_Native_createSession(JNIEnv*,
                                                                                          jclass) {
   try {

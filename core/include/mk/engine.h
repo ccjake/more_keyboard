@@ -23,6 +23,9 @@ struct Languages {
   bool operator!=(const Languages& o) const { return !(*this == o); }
 };
 
+// How Chinese is typed. Xiaohe (小鹤双拼): every syllable is two keys, "ui" is shi, "vs" is zhong.
+enum class PinyinScheme { Full, Xiaohe };
+
 // The text committed before the input, for ranking. Empty: no context.
 struct Context {
   Lang last = Lang::None;
@@ -86,6 +89,12 @@ class Engine {
   // off: ignored. Default: Chinese and German.
   void setLanguages(const Languages& languages);
   Languages languages() const;
+
+  // One scheme at a time; codes of words stay full pinyin in both. In double pinyin only the
+  // last syllable may be unfinished, and nothing is guessed from initials or swapped letters.
+  // Safe while another thread queries. Default: Full.
+  void setPinyinScheme(PinyinScheme scheme);
+  PinyinScheme pinyinScheme() const;
 
   // How likely Chinese words follow each other, a file made by tools/build_lm.py.
   // Without it sentences are ranked by the words alone. Call it after loadPinyin,

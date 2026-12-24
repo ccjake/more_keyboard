@@ -87,4 +87,7 @@ internal object Native {
 
     /** Safe while queries run. Does not wait for a query. All off is ignored. */
     external fun setLanguages(engine: Long, chinese: Boolean, german: Boolean, english: Boolean)
+
+    /** Chinese is typed in Xiaohe double pinyin instead of full pinyin. Safe while queries run. */
+    external fun setShuangpin(engine: Long, on: Boolean)
 }

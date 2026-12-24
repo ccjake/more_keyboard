@@ -1,8 +1,10 @@
 #pragma once
 
 #include "lm.h"
+#include "mk/engine.h"
 #include "utf8.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -42,9 +44,11 @@ class PinyinDict {
 
   void query(const std::vector<Unit>& units, std::size_t inputSize, std::size_t limit,
              std::vector<ChineseHit>& out, const LanguageModel* model = nullptr,
-             int previousWord = -1, const PinyinDict* learned = nullptr) const;
+             int previousWord = -1, const PinyinDict* learned = nullptr,
+             PinyinScheme scheme = PinyinScheme::Full) const;
   // Only words, no sentences.
-  void queryWords(const std::vector<Unit>& units, std::size_t inputSize, std::vector<ChineseHit>& out) const;
+  void queryWords(const std::vector<Unit>& units, std::size_t inputSize, std::vector<ChineseHit>& out,
+                  PinyinScheme scheme = PinyinScheme::Full) const;
 
   static bool parseSyllables(std::string_view field, std::vector<std::string>& out);
 
@@ -109,8 +113,10 @@ class PinyinDict {
     std::vector<std::vector<SylMatch>> swapped;
     std::vector<std::vector<std::uint16_t>> prefixes;
     std::vector<char> suffixClean;
+    bool guesses = true;  // initials and swapped letters
   };
-  Tables tablesFor(const std::vector<Unit>& units) const;
+  Tables tablesFor(const std::vector<Unit>& units, PinyinScheme scheme) const;
+  Tables shuangpinTables(const std::vector<Unit>& units) const;
   void addWords(const std::vector<Unit>& units, std::size_t inputSize, const std::vector<Match>& matches,
                 std::vector<ChineseHit>& out, const LanguageModel* model = nullptr, int previousWord = -1) const;
   int childOf(int node, std::uint16_t syl) const;
@@ -129,6 +135,7 @@ class PinyinDict {
   std::vector<std::uint8_t> sylLetters_;
   std::vector<std::uint8_t> sylLen_;
   std::vector<std::uint32_t> sylOff_;
+  std::vector<std::array<char, 2>> sylKeys_;  // in double pinyin
   std::vector<NodeStart> nodes_;  // one more than there are nodes
   std::vector<std::uint16_t> edges_;  // syllable ids
   std::vector<int> words_;

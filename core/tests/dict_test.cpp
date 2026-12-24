@@ -205,27 +205,55 @@ int main(int argc, char** argv) {
   check(e.languages() == mk::Languages{true, false, false}, "no language at all is ignored");
   e.setLanguages({true, true, true});
 
+  // Xiaohe double pinyin with the same dictionaries: German stays in front of Chinese made of the same keys.
+  e.setPinyinScheme(mk::PinyinScheme::Xiaohe);
+  e.setLanguages({true, true, false});
+  for (Lang last : {Lang::None, Lang::Chinese, Lang::German}) {
+    e.setLastLang(last);
+    for (const auto& p : Pairs{{"nihc", "你好"},   {"womf", "我们"},   {"mktm", "明天"},   {"vsgo", "中国"},
+                               {"xpxp", "谢谢"},   {"uurufa", "输入法"}, {"wwxb", "微信"},  {"uzji", "手机"},
+                               {"pgyzqr", "朋友圈"}, {"lvxk", "旅行"},  {"jbtm", "今天"},   {"ufme", "什么"},
+                               {"keyi", "可以"},   {"mwyz", "没有"},   {"xmzd", "现在"},   {"vidc", "知道"},
+                               {"gszo", "工作"},   {"vege", "这个"},   {"womfmktmqu", "我们明天去"}}) {
+      within(e, p.first, p.second, 1);
+    }
+    for (const auto& p : german) within(e, p.first, p.second, 1);
+    for (const auto& p : Pairs{{"dann", "dann"}, {"also", "also"}, {"aber", "aber"}, {"wenn", "wenn"}}) {
+      within(e, p.first, p.second, 1);
+    }
+    for (const auto& p : Pairs{{"ui", "是"}, {"vs", "中"}, {"wo", "我"}, {"wo", "wo"}, {"da", "大"}, {"da", "da"},
+                               {"nih", "你好"}}) {
+      within(e, p.first, p.second, 3);
+    }
+  }
+  e.setLastLang(Lang::None);
+  e.setLanguages({true, true, true});
+  e.setPinyinScheme(mk::PinyinScheme::Full);
+
   // Every key press asks the engine; the keyboard waits 100 ms at most.
   double slowest = 0.0;
   std::string slowInput;
-  for (const char* input : {"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
-                            "shshshshshshshshshshshshshshshshshshshshshshshshshshshshshshshsh",
-                            "wmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzz",
-                            "bpmfdtnlgkhjqxrzcsywbpmfdtnlgkhjqxrzcsywbpmfdtnlgkhjqxrzcsywbpmf",
-                            "nihoanihoanihoanihoanihoanihoanihoanihoanihoanihoanihoanihoaniho",
-                            "jintiantianqizenmeyangwomenmingtianquzhongguoxuexizhongwenhaobuh",
-                            "aoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoea"}) {
-    for (std::size_t n : {std::size_t{8}, std::size_t{16}, std::size_t{32}, std::size_t{64}}) {
-      const std::string part = std::string(input).substr(0, n);
-      double ms = 1e9;  // best of three, so that a cold start does not count
-      for (int run = 0; run < 3; ++run) {
-        const auto t = std::chrono::steady_clock::now();
-        e.query(part);
-        ms = std::min(ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count());
-      }
-      if (ms > slowest) {
-        slowest = ms;
-        slowInput = part;
+  for (mk::PinyinScheme scheme : {mk::PinyinScheme::Full, mk::PinyinScheme::Xiaohe}) {
+    e.setPinyinScheme(scheme);
+    for (const char* input : {"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+                              "shshshshshshshshshshshshshshshshshshshshshshshshshshshshshshshsh",
+                              "wmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzzlwmzz",
+                              "bpmfdtnlgkhjqxrzcsywbpmfdtnlgkhjqxrzcsywbpmfdtnlgkhjqxrzcsywbpmf",
+                              "nihoanihoanihoanihoanihoanihoanihoanihoanihoanihoanihoanihoaniho",
+                              "jintiantianqizenmeyangwomenmingtianquzhongguoxuexizhongwenhaobuh",
+                              "aoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoeaoea"}) {
+      for (std::size_t n : {std::size_t{8}, std::size_t{16}, std::size_t{32}, std::size_t{64}}) {
+        const std::string part = std::string(input).substr(0, n);
+        double ms = 1e9;  // best of three, so that a cold start does not count
+        for (int run = 0; run < 3; ++run) {
+          const auto t = std::chrono::steady_clock::now();
+          e.query(part);
+          ms = std::min(ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count());
+        }
+        if (ms > slowest) {
+          slowest = ms;
+          slowInput = part;
+        }
       }
     }
   }

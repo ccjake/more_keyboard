@@ -1,5 +1,7 @@
 #include "pinyin.h"
 
+#include "shuangpin.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -300,6 +302,7 @@ void PinyinDict::rebuild() {
   sylLetters_.clear();
   sylLen_.clear();
   sylOff_.clear();
+  sylKeys_.clear();
 
   std::vector<std::uint8_t> packed;
   for (const std::string& syl : syllables_) {
@@ -307,6 +310,9 @@ void PinyinDict::rebuild() {
     sylOff_.push_back(static_cast<std::uint32_t>(sylLetters_.size()));
     sylLen_.push_back(static_cast<std::uint8_t>(packed.size()));
     sylLetters_.insert(sylLetters_.end(), packed.begin(), packed.end());
+    std::string letters;
+    for (std::uint8_t letter : packed) letters.push_back(packedLetter(letter));
+    sylKeys_.push_back(xiaoheKeys(letters));
   }
 
   if (entries_.empty()) {
@@ -510,6 +516,19 @@ void PinyinDict::collectFrom(const std::vector<Unit>& units, std::size_t start, 
     for (const SylMatch& m : complete[st.pos]) follow(m, 0, 0);
     for (const SylMatch& m : swapped[st.pos]) follow(m, 0, 1);
 
+    auto addUnfinished = [&] {
+      if (!allowIncomplete || !suffixClean[st.pos]) return;
+      for (std::uint16_t syl : prefixes[st.pos]) {
+        int child = childOf(st.node, syl);
+        if (child < 0) continue;
+        emitWords(child, units.size(), true, st.nInit, st.nSwap);
+      }
+    };
+    if (!tables.guesses) {
+      addUnfinished();
+      continue;
+    }
+
     const Node node = nodeAt(static_cast<std::size_t>(st.node));
     if (units[st.pos].kind == UnitKind::Letter) {
       const char lead = units[st.pos].letter;
@@ -569,13 +588,7 @@ void PinyinDict::collectFrom(const std::vector<Unit>& units, std::size_t start, 
       }
     }
 
-    if (allowIncomplete && suffixClean[st.pos]) {
-      for (std::uint16_t syl : prefixes[st.pos]) {
-        int child = childOf(st.node, syl);
-        if (child < 0) continue;
-        emitWords(child, units.size(), true, st.nInit, st.nSwap);
-      }
-    }
+    addUnfinished();
   }
 }
 
@@ -590,7 +603,38 @@ std::size_t PinyinDict::consumedBytes(const std::vector<Unit>& units, std::size_
   return bytes;
 }
 
-PinyinDict::Tables PinyinDict::tablesFor(const std::vector<Unit>& units) const {
+PinyinDict::Tables PinyinDict::shuangpinTables(const std::vector<Unit>& units) const {
+  const std::size_t n = units.size();
+  Tables tables;
+  tables.guesses = false;
+  tables.complete.resize(n);
+  tables.swapped.resize(n);
+  tables.prefixes.resize(n);
+  tables.suffixClean.assign(n, 0);
+  if (n > 0) tables.suffixClean[n - 1] = 1;  // only one key can be left over
+  for (std::size_t pos = 0; pos < n; ++pos) {
+    if (units[pos].kind != UnitKind::Letter) continue;
+    for (std::size_t sid = 0; sid < sylKeys_.size(); ++sid) {
+      const std::array<char, 2>& keys = sylKeys_[sid];
+      if (keys[0] != units[pos].letter) continue;
+      const std::uint16_t id = static_cast<std::uint16_t>(sid);
+      if (pos + 1 == n) {
+        tables.prefixes[pos].push_back(id);
+        continue;
+      }
+      const Unit& next = units[pos + 1];
+      // A key that types ü is the final of nü and lü, but not the v of dui.
+      const bool umlaut = next.kind == UnitKind::UmlU && keys[1] == 'v' && (keys[0] == 'n' || keys[0] == 'l');
+      if (umlaut || (next.kind == UnitKind::Letter && next.letter == keys[1])) {
+        tables.complete[pos].push_back(SylMatch{id, static_cast<std::uint32_t>(pos + 2)});
+      }
+    }
+  }
+  return tables;
+}
+
+PinyinDict::Tables PinyinDict::tablesFor(const std::vector<Unit>& units, PinyinScheme scheme) const {
+  if (scheme == PinyinScheme::Xiaohe) return shuangpinTables(units);
   const std::size_t n = units.size();
   Tables tables;
   tables.complete.resize(n);
@@ -680,23 +724,23 @@ void PinyinDict::addWords(const std::vector<Unit>& units, std::size_t inputSize,
 }
 
 void PinyinDict::queryWords(const std::vector<Unit>& units, std::size_t inputSize,
-                            std::vector<ChineseHit>& out) const {
+                            std::vector<ChineseHit>& out, PinyinScheme scheme) const {
   out.clear();
   if (entries_.empty() || units.empty() || !chineseUnitsOk(units) || nodes_.empty()) return;
   std::vector<Match> matches;
   int fuzzyBudget = kFuzzyQueryBudget;
-  collectFrom(units, 0, true, tablesFor(units), fuzzyBudget, matches);
+  collectFrom(units, 0, true, tablesFor(units, scheme), fuzzyBudget, matches);
   addWords(units, inputSize, matches, out);
 }
 
 void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, std::size_t limit,
                        std::vector<ChineseHit>& out, const LanguageModel* model,
-                       int previousWord, const PinyinDict* learned) const {
+                       int previousWord, const PinyinDict* learned, PinyinScheme scheme) const {
   out.clear();
   if (entries_.empty() || units.empty() || !chineseUnitsOk(units) || nodes_.empty()) return;
 
   const std::size_t n = units.size();
-  const Tables tables = tablesFor(units);
+  const Tables tables = tablesFor(units, scheme);
   const double total = total_ > 0 ? static_cast<double>(total_) : 1.0;
   std::vector<Match> matches;
   int fuzzyBudget = kFuzzyQueryBudget;
@@ -724,7 +768,7 @@ void PinyinDict::query(const std::vector<Unit>& units, std::size_t inputSize, st
   };
   auto textAt = [&](int id) { return id < own ? textOf(id) : learned->textOf(id - own); };
   auto codeAt = [&](int id) { return id < own ? codeOf(id) : learned->codeOf(id - own); };
-  const Tables learnedTables = useLearned ? learned->tablesFor(units) : Tables{};
+  const Tables learnedTables = useLearned ? learned->tablesFor(units, scheme) : Tables{};
   int learnedBudget = kFuzzyQueryBudget;
   std::vector<std::vector<DpMatch>> from(n);
   auto pruneMatches = [&](const std::vector<Match>& src, std::vector<DpMatch>& dst) {

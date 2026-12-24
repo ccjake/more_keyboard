@@ -265,6 +265,7 @@ struct Engine::Impl {
   detail::LanguageModel model;
   std::atomic<Lang> lastLang{Lang::None};
   std::atomic<unsigned> languages{kLangZh | kLangDe};
+  std::atomic<PinyinScheme> scheme{PinyinScheme::Full};
   mutable std::mutex usersMutex;
   std::shared_ptr<const UserIndex> users;
   std::vector<LearnedWord> learnedWords;
@@ -436,6 +437,10 @@ Languages Engine::languages() const {
   return languagesFromMask(impl_->languages.load(std::memory_order_relaxed));
 }
 
+void Engine::setPinyinScheme(PinyinScheme scheme) { impl_->scheme.store(scheme, std::memory_order_relaxed); }
+
+PinyinScheme Engine::pinyinScheme() const { return impl_->scheme.load(std::memory_order_relaxed); }
+
 bool Engine::loadLanguageModel(std::istream& in, std::string* error) {
   const detail::PinyinDict& dict = impl_->pinyin;
   return impl_->model.load(in, dict.entryCount(), [&](std::string_view text) { return dict.wordId(text); }, error);
@@ -479,6 +484,7 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
   const bool useUsers = users && users->active;
   const std::vector<Unit> units = detail::tokenize(input);
   const unsigned langMask = impl_->languages.load(std::memory_order_relaxed);
+  const PinyinScheme scheme = impl_->scheme.load(std::memory_order_relaxed);
   Lang last = context.last;
   detail::LanguageShares shares = detail::sharesOf(last);
   const bool fromText = !context.before.empty() &&
@@ -560,7 +566,7 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
   std::vector<ChineseHit> zhHits;
   if (zhOn) {
     zhDict.query(units, input.size(), limit, zhHits, model, prevId,
-                 useUsers && users->hasChinese ? &users->chinese : nullptr);
+                 useUsers && users->hasChinese ? &users->chinese : nullptr, scheme);
   }
 
   // Keys the dictionary itself offers for this input; a learned word among them
@@ -573,7 +579,7 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
   }
   if (zhOn && useUsers && users->hasChinese) {
     std::vector<ChineseHit> learnedHits;
-    users->chinese.queryWords(units, input.size(), learnedHits);
+    users->chinese.queryWords(units, input.size(), learnedHits, scheme);
     for (ChineseHit& z : learnedHits) {
       if (dictKeys.count(keyId(WordKey{Lang::Chinese, z.code, z.text})) != 0) continue;
       z.prob = 1.0 / zTotal;
@@ -582,8 +588,9 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
       zhHits.push_back(std::move(z));
     }
   }
+  // In double pinyin a single key left over says only how the syllable starts.
   const bool endsWithVowel =
-      !input.empty() && std::string_view("aeiouv").find(static_cast<char>(std::tolower(
+      scheme == PinyinScheme::Full && !input.empty() && std::string_view("aeiouv").find(static_cast<char>(std::tolower(
                             static_cast<unsigned char>(input.back())))) != std::string_view::npos;
   for (const ChineseHit& z : zhHits) {
     Hit h;
@@ -672,7 +679,8 @@ std::vector<Candidate> Engine::query(std::string_view input, std::size_t limit, 
     };
     std::vector<Place> places;
     // The input as it stands is a Chinese word ("shuo"). "n" or "ng" alone mostly abbreviates another.
-    bool chineseExact = input.find_first_of("aeiouvAEIOUV") != std::string_view::npos;
+    // In double pinyin an exact match has whole syllables, with or without a vowel key ("vs").
+    bool chineseExact = scheme != PinyinScheme::Full || input.find_first_of("aeiouvAEIOUV") != std::string_view::npos;
     if (chineseExact) chineseExact = findBestLang(hits, Lang::Chinese) >= 0;
     for (const Hit& h : hits) {
       const std::string id = keyId(h.cand.key());

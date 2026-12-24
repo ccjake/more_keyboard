@@ -20,6 +20,7 @@ object KeyboardPrefs {
     const val LAYOUT_QWERTZ = "qwertz"
     const val KEY_HEIGHT = "key_height"
     const val KEY_ENGLISH_PUNCT = "english_punct"
+    const val KEY_SHUANGPIN = "shuangpin"
     const val KEY_NUMBER_ROW = "number_row"
     const val KEY_VIBRATION = "vibration"
     const val DEFAULT_VIBRATION = 40
@@ -147,6 +148,13 @@ object KeyboardPrefs {
 
     fun setEnglishPunct(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENGLISH_PUNCT, on).commit()
+    }
+
+    /** Chinese in Xiaohe double pinyin (小鹤双拼) instead of full pinyin. */
+    fun shuangpin(context: Context): Boolean = prefs(context).getBoolean(KEY_SHUANGPIN, false)
+
+    fun setShuangpin(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SHUANGPIN, on).commit()
     }
 
     /** Never empty: if nothing is on, Chinese and German. */

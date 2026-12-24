@@ -157,6 +157,24 @@ class SettingsTest {
     }
 
     @Test
+    fun shuangpinSwitch() {
+        KeyboardPrefs.setShuangpin(context, false)
+        openPage(SettingsActivity.PAGE_MAIN)
+        val entry = waitView("小鹤双拼")
+        try {
+            instrumentation.runOnMainSync { (entry.parent as View).performClick() }
+            instrumentation.waitForIdleSync()
+            assertEquals(true, KeyboardPrefs.shuangpin(context))
+            instrumentation.runOnMainSync { (entry.parent as View).performClick() }
+            instrumentation.waitForIdleSync()
+            assertEquals(false, KeyboardPrefs.shuangpin(context))
+        } finally {
+            KeyboardPrefs.setShuangpin(context, false)
+            Dictionaries.applyLanguages(context)
+        }
+    }
+
+    @Test
     fun englishPunctuationSwitch() {
         KeyboardPrefs.setEnglishPunct(context, false)
         openPage(SettingsActivity.PAGE_MAIN)

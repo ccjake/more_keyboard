@@ -119,6 +119,40 @@ void chinese(const Engine& e) {
   check(i > 0 && r[i].consumed == 5, "sentence also offers its first word", r);
 }
 
+void shuangpin(Engine& e) {
+  e.setPinyinScheme(mk::PinyinScheme::Xiaohe);
+  check(e.pinyinScheme() == mk::PinyinScheme::Xiaohe, "Xiaohe is on");
+  first(e, "nihc", "你好");
+  first(e, "NiHc", "你好");
+  first(e, "womf", "我们");
+  first(e, "womfmktmqu", "我们明天去");
+  first(e, "wo'mf", "我们");
+  contains(e, "nih", "你好");
+  contains(e, "nv", "女");
+  contains(e, "nü", "女");
+  contains(e, "lvxk", "旅行");
+  contains(e, "xm", "先");
+  contains(e, "xian", "西安");
+  lacks(e, "xian", "先");
+  lacks(e, "nihao", "你好");  // one scheme at a time
+  lacks(e, "nh", "你好");     // no initials
+  lacks(e, "inhc", "你好");   // no swapped letters
+  first(e, "schoen", "schön");
+  first(e, "danke", "danke");
+  auto r = e.query("nihcgut");
+  const int i = rank(r, "你好");
+  check(i >= 0 && r[i].consumed == 4 && r[i].code == "ni hao", "nihcgut: 你好 consumes 4 and is stored in full pinyin", r);
+
+  mk::UserWords words("0123456789abcdef0123456789abcdef");
+  words.learn(mk::WordKey{Lang::Chinese, "tang ping", "躺平"}, 1);
+  e.setUserWords(words);
+  first(e, "thpk", "躺平");
+  e.setPinyinScheme(mk::PinyinScheme::Full);
+  first(e, "tangping", "躺平");
+  lacks(e, "thpk", "躺平");
+  e.setUserWords(mk::UserWords("0123456789abcdef0123456789abcdef"));
+}
+
 void ranking(Engine& e) {
   auto r = e.query("danke");
   check(rank(r, "但可") > 0, "danke: 但可 offered after danke", r);
@@ -441,6 +475,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   german(e);
+  chinese(e);
+  shuangpin(e);
   chinese(e);
   ranking(e);
   for (Lang lang : {Lang::Chinese, Lang::German, Lang::None}) {
